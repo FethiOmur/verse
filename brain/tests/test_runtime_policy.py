@@ -233,7 +233,8 @@ def test_refusal_and_429():
         return lines_script("SAY: I", stop_reason="refusal")
 
     async def s_refusal():
-        b, t, em = make(refuse_s)
+        # the S on the 4-word partial stays the turn's S (the S coverage rule, engine `s_covers`, is relaxed: this is about refusal)
+        b, t, em = make(refuse_s, s_keep_max_edit_share=1.0)
         await start(b)
         await speak(b, "q1", WORDS[:6], every=0.1)
         await asyncio.sleep(0.2)

@@ -66,6 +66,24 @@ TURN_KINDS = {"question", "statement", "fragment"}
 # Absent or unknown values mean the behaviour of older senders. On `continues` the brain answers the joined text of the chain
 # and discards the previous piece's unfinished calls (engine `_on_turn`). Brain -> Swift: a `delta` of a statement
 # acknowledgement line carries `ack: true` (absent on every other delta); events.jsonl logs it as `card{kind:"ack"}`.
+# A remote `partial` may carry the same `continues` (same meaning as on its `turn`: the id of the earlier remote turn this still
+# open piece continues; absent = not a continuation). The paraphrase matcher does not score the partials of such a piece (its own
+# few words carry none of the question it continues); the final pass scores the joined text when the turn closes. The brain
+# logs that once per turn as events.jsonl `embed_skip{turn,reason:"continues",of}`.
+# Bank matcher decisions in events.jsonl (engine `_on_embed_result`), one line per evaluated job (a partial, or the final pass of a
+# closed turn): `embed{turn,final,lang,words,ms,lanes,hit?,lane?,outcome?}`. `lanes` is a list, one object per scored text:
+# `{lane:"whole"|"clause"|"head", at, words, top, s1, second, s2, support, isolation, gate, hit?}`, where `at` is the word index in
+# the job's text where the lane's text starts (0 for the whole text), `top`/`second` the two best entries and `s1`/`s2` their
+# cosines, `support` the top entry's second-best phrase, `isolation` top-1 minus the 4th-best entry, `gate` the first gate that
+# rejected the lane ("threshold" | "margin" | "support" | "isolation"; "ok" when all passed, "empty" for an empty bank) and `hit`
+# the bank id that lane hit with on this job. `hit` / `lane` on the event: the id shown and the lane it came from; `outcome`: why
+# the job decided nothing ("ngram_hit", "newer_turn", "fragment", "for_others", "unknown_turn"; absent when it was decided).
+# Heads (`lane:"head"`) are scored on final passes only. eval/rescore_bank.py --events re-decides a call from these lines.
+# A statement probe whose `KIND: question` came for a turn with too few content words (Config.probe_question_min_content_words) is
+# logged as `probe{verdict:"statement",demoted:true,content_words}` and shows nothing. An S call left out at the endpoint because its
+# input does not cover the final text (engine `s_covers`, Config.s_keep_max_edit_share) is `call_dropped{tier:"S",reason:"s_uncovered"}`.
+# A tail (`call_dropped{reason:"tail"}`) carries `why`: "no_new_content" | "anaphoric_ask" | "statement_no_cue" (engine
+# `tail_reason`).
 TURN_CLOSED_BY = {"quiet", "gap", "me", "me_hold", "flush"}
 STATUS_STATES = {"warming", "ready", "offline", "rate_limited", "credit_exhausted", "refusal", "error"}
 # Ask this meeting (docs/specs/2026-10-20-verse-five-features-design.md 3.2), additive. A process whose first message is `ask_start`

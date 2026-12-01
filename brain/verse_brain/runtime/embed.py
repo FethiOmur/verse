@@ -20,6 +20,11 @@ Clause anchoring (`question_clause`): real turns are long and unpunctuated, with
 words of preamble, and the whole turn never reaches the threshold against a short prepared question. A job therefore also
 scores the text from the last mid-turn question cue to the end of the turn, with its own accept-rule state and the same
 gates; the engine takes the better of the two hits.
+
+Question heads (`question_heads`, final pass only): the clause still runs to the end of the turn, and talk after the question
+dilutes it. The final text of a closed turn is also scored as short heads (the first `HEAD_WORDS` words from each of the last
+question anchors), with the same gates; the best passing lane wins. Every text is put through `spoken_form` before it is
+embedded ("C sharp" -> "C#"), queries and bank phrases alike.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ import asyncio
 import logging
 import math
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -154,17 +160,26 @@ def entry_scores(phrase_scores: list[float], doc_entry: list[int], ids: list[str
     return Scores([(ids[i], best[i]) for i in order[:Scores.RANKED]], sup)
 
 
+def gate_failed(rule: AcceptRule, s1: float, s2: float, support: float | None = None,
+                isolation: float | None = None) -> str | None:
+    """The first per-evaluation gate of `rule` that rejects the evaluation ("threshold", "margin", "support", "isolation"), or
+    None when every gate passes (the events.jsonl `embed` event records it, so a call's decisions can be read afterwards)."""
+    if s1 < rule.threshold:
+        return "threshold"
+    if s1 - s2 < rule.margin:
+        return "margin"
+    if rule.support is not None and (support is None or support < rule.support):
+        return "support"
+    if rule.isolation is not None and (isolation is None or isolation < rule.isolation):
+        return "isolation"
+    return None
+
+
 def gates_ok(rule: AcceptRule, s1: float, s2: float, support: float | None = None, isolation: float | None = None) -> bool:
     """Every per-evaluation gate of `rule`: cosine, margin, and (when the rule has them) support and isolation. A gate the rule
     has but whose value is missing (None) fails: an evaluation that cannot be checked is not accepted. Shared by the engine and
     the offline tools (eval/rescore_bank.py, bench/embed/ml_calib.py), which re-decide stored evaluations with it."""
-    if not accepted(s1, s2, rule.threshold, rule.margin):
-        return False
-    if rule.support is not None and (support is None or support < rule.support):
-        return False
-    if rule.isolation is not None and (isolation is None or isolation < rule.isolation):
-        return False
-    return True
+    return gate_failed(rule, s1, s2, support, isolation) is None
 
 
 @dataclass
@@ -265,6 +280,85 @@ def question_clause(text: str, lang: str, min_words: int) -> tuple[int, str] | N
     return anchor, " ".join(words[anchor:])
 
 
+HEAD_WORDS = 9      # words of a question head (question_heads)
+HEAD_CAP = 4        # ... from at most this many anchors, the last ones of the turn
+HEAD_MIN_TRAIL = 3  # ... each followed by at least this many words of the turn
+
+
+def question_anchors(text: str, lang: str) -> list[int]:
+    """Word indices where a question starts: the first word of every run of question cue words, word 0 included when it is a
+    cue (the cue definition of `question_clause`; a question-order auxiliary a few words after a question word moves the
+    anchor back to that word). Empty for a language without a cue set."""
+    wh, ask, aux = _CLAUSE_WH.get(lang), _CLAUSE_ASK.get(lang), _CLAUSE_AUX.get(lang)
+    if wh is None or ask is None or aux is None:
+        return []
+    subjects, after_wh = _CLAUSE_SUBJECTS[lang], _CLAUSE_AFTER_WH[lang]
+    low = [_word(w) for w in text.split()]
+
+    def asks_wh(i: int) -> bool:
+        return low[i] in wh and ("'" in low[i] or i + 1 >= len(low) or low[i + 1] not in after_wh)
+
+    def cue(i: int) -> bool:
+        w = low[i]
+        return asks_wh(i) or w in ask or (w in aux and i + 1 < len(low) and low[i + 1] in subjects)
+
+    out: set[int] = set()
+    for i in range(len(low)):
+        if cue(i) and (i == 0 or not cue(i - 1)):
+            a = i
+            if low[a] in aux:
+                for j in range(a - 1, max(0, a - _CLAUSE_WH_REACH) - 1, -1):
+                    if asks_wh(j):
+                        a = j
+                        break
+            out.add(a)
+    return sorted(out)
+
+
+def question_heads(text: str, lang: str, min_words: int, n: int = HEAD_WORDS, cap: int | None = HEAD_CAP,
+                   min_trail: int = HEAD_MIN_TRAIL, first: int = 0) -> list[tuple[int, str]]:
+    """Short question heads of a closed turn: the first `n` words from each of the last `cap` question anchors
+    (`question_anchors`; None = every anchor), as (word index, text). The clause lane runs to the end of the turn, and the
+    talk that follows a question dilutes it under the threshold ("can you start in March because the team is small and the
+    project is already late" passes as the head "can you start in March because the team is", not as the whole clause). A head
+    shorter than `min_words` is left out, and so is one followed by fewer than `min_trail` words of the turn: heads are for
+    the talk after a question, and a head that is nearly the whole turn is a prefix of it. Prefixes of an off-bank question
+    spike above the threshold ("What would you change about X if you" over "... if you joined"); the partial lanes keep them
+    out with the consecutive gate, and a final pass has a single evaluation. Scored on the final pass only (engine
+    `_embed_final`), with the same gates as the other lanes. Anchors before word `first` are left out (the engine passes the
+    start of a continuation piece that asks a question of its own: a head from an earlier piece's question can only hit that
+    older question's entry)."""
+    words = text.split()
+    anchors = [a for a in question_anchors(text, lang) if a >= first]
+    if cap is not None:
+        anchors = anchors[-cap:] if cap > 0 else []
+    out = []
+    for a in anchors:
+        head = words[a:a + n]
+        if len(head) >= min_words and len(words) - (a + len(head)) >= max(1, min_trail):
+            out.append((a, " ".join(head)))
+    return out
+
+
+# Spoken forms of names the bank writes in symbols: the recogniser writes "C sharp" where the prepared question says "C#", and
+# on a recorded call that cost the right entry about 0.045 of cosine (enough to fail the threshold). Applied to every text before it is embedded
+# (queries and bank phrases alike); word positions (clause, heads) are counted on the text as heard.
+_SPOKEN_FORMS = tuple((re.compile(p, re.IGNORECASE), r) for p, r in (
+    (r"\bc[\s-]+sharp\b", "C#"),
+    (r"\bf[\s-]+sharp\b", "F#"),
+    (r"\bc[\s-]+plus[\s-]+plus\b", "C++"),
+    (r"\basp[\s-]+dot[\s-]*net\b", "ASP.NET"),
+    (r"(?<![\w.])dot[\s-]*net\b", ".NET"),
+))
+
+
+def spoken_form(text: str) -> str:
+    """`text` with the spoken forms of _SPOKEN_FORMS written as the bank writes them (unchanged when it has none)."""
+    for rx, rep in _SPOKEN_FORMS:
+        text = rx.sub(rep, text)
+    return text
+
+
 def unit(v: list[float]) -> list[float]:
     n = math.sqrt(sum(x * x for x in v))
     return [x / n for x in v] if n > 0 else list(v)
@@ -293,7 +387,7 @@ class BankIndex:
         self.vecs: list[list[float]] = []
         for ei, bid in enumerate(self.ids):
             for p in bank_phrases(bank[bid], lang):
-                self.vecs.append(unit(embedder.embed(PREFIX + p.strip())))
+                self.vecs.append(unit(embedder.embed(PREFIX + spoken_form(p.strip()))))
                 self.doc_entry.append(ei)
 
     def __len__(self) -> int:
@@ -314,6 +408,7 @@ class Job:
     final: bool = False    # the closed turn's final text (one pass at the endpoint), not a growing partial
     clause: str | None = None   # the question clause at the end of `text` (question_clause), scored in the same job
     clause_at: int = -1         # its first word's index in `text`
+    heads: tuple[tuple[int, str], ...] = ()   # question heads of a final text (question_heads): (word index, text)
 
 
 @dataclass
@@ -324,6 +419,7 @@ class Result:
     lang: str = ""          # the language of the index that scored it
     scores: Scores | None = None    # support / isolation of the same evaluation (None from callers that only have top-2)
     clause: Scores | None = None    # the job's question clause scored on its own (None when the job has no clause)
+    heads: list[Scores] | None = None   # each of the job's question heads, in the job's order (None when it has none)
 
 
 class EmbedPath:
@@ -397,13 +493,15 @@ class EmbedPath:
             self._metric("", "embed_unavailable", reason=reason[:200])
 
     # ---- partials
-    def submit(self, turn_id: str, text: str, final: bool = False, clause: tuple[int, str] | None = None) -> None:
+    def submit(self, turn_id: str, text: str, final: bool = False, clause: tuple[int, str] | None = None,
+               heads: list[tuple[int, str]] | None = None) -> None:
         """Queue a partial (or, with `final`, the text of a closed turn), with its question clause when it has one
-        (`question_clause`); a queued, not yet started job is replaced (only the newest runs)."""
+        (`question_clause`) and, for a final text, its question heads (`question_heads`); a queued, not yet started job is
+        replaced (only the newest runs)."""
         if self.state not in ("ready", "loading"):
             return
         at, ctext = clause if clause is not None else (-1, None)
-        self._pending = Job(turn_id, text, time.perf_counter(), final, ctext, at)
+        self._pending = Job(turn_id, text, time.perf_counter(), final, ctext, at, tuple(heads or ()))
         self._kick()
 
     def drop(self, turn_id: str) -> None:
@@ -420,10 +518,14 @@ class EmbedPath:
         # The index and the engine are captured on the event loop when the job is dispatched: a restart (language change)
         # replaces self._index while this runs, and the result is then dropped by the generation check (review P4).
         t0 = time.perf_counter()
-        qv = unit(embedder.embed(PREFIX + job.text.strip()))
-        sc = index.score(qv)
-        cs = index.score(unit(embedder.embed(PREFIX + job.clause.strip()))) if job.clause else None
-        return Result(sc.top, (time.perf_counter() - t0) * 1000, (t0 - job.queued) * 1000, index.lang, sc, cs)
+
+        def score(text: str) -> Scores:
+            return index.score(unit(embedder.embed(PREFIX + spoken_form(text.strip()))))
+
+        sc = score(job.text)
+        cs = score(job.clause) if job.clause else None
+        hs = [score(h) for _, h in job.heads] if job.heads else None
+        return Result(sc.top, (time.perf_counter() - t0) * 1000, (t0 - job.queued) * 1000, index.lang, sc, cs, hs)
 
     async def _drain(self) -> None:
         loop = asyncio.get_running_loop()

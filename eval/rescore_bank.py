@@ -22,6 +22,11 @@ Approximations (printed with the result):
   the pass's own evaluation (`final: true`), which is used instead (only when nothing was shown before it, as in the engine);
 - the late-hit / newer-turn gates of the engine are not replayed.
 A run recorded without the embedding path (live1: no `stage:"embed"` lines) cannot change: its paraphrase hits stay n-gram.
+
+    PYTHONPATH=../brain python rescore_bank.py --events "<session folder>/events.jsonl"
+
+re-decides a live call instead: the brain writes every evaluation (whole turn, clause, question heads: top entry, cosines,
+support, isolation, gate) to the session's events.jsonl as `embed` lines since 2026-12-02 (`events_redecide`).
 """
 
 from __future__ import annotations
@@ -38,7 +43,7 @@ sys.path.insert(1, str(HERE.parent / "brain"))
 import labels  # noqa: E402
 import report  # noqa: E402
 import score  # noqa: E402
-from verse_brain.runtime.embed import AcceptRule, MatchState, step  # noqa: E402
+from verse_brain.runtime.embed import AcceptRule, MatchState, gates_ok, step  # noqa: E402
 from verse_brain.runtime.engine import tokens  # noqa: E402
 from verse_brain.runtime.settings import Config  # noqa: E402
 
@@ -199,11 +204,64 @@ def row(name: str, b: dict) -> str:
             f"{b['wrong_hits_transient']} | {lat} | {g['status']} |")
 
 
+def events_redecide(rows: list[dict], rule: AcceptRule) -> list[dict]:
+    """Re-decide a live call's bank matcher from its events.jsonl `embed` lines (one per evaluated job, every lane's scores;
+    runtime/protocol.py documents the line) under `rule`, with the engine's own step and gates. -> one row per turn that was
+    evaluated: {turn, recorded: (id, lane) | None, redecided: (id, lane, s1, final) | None}. A job the engine decided nothing on
+    (`outcome`: a Swift hit, a newer turn, a fragment ...) is skipped as the engine skipped it."""
+    out: dict[str, dict] = {}
+    state: dict[str, tuple[MatchState, MatchState, list]] = {}
+    for o in rows:
+        if o.get("ev") != "embed" or not o.get("turn"):
+            continue
+        tid = o["turn"]
+        row = out.setdefault(tid, {"turn": tid, "recorded": None, "redecided": None})
+        if o.get("hit") and row["recorded"] is None:
+            row["recorded"] = (o["hit"], o.get("lane"))
+        if o.get("outcome") or row["redecided"] is not None:
+            continue
+        whole_st, clause_st, clause_at = state.setdefault(tid, (MatchState(), MatchState(), [-1]))
+        final = o.get("final") is True
+        best = None
+        for ln in o.get("lanes", []):
+            top, s1, s2 = ln.get("top"), float(ln.get("s1", -1.0)), float(ln.get("s2", -1.0))
+            g = {"support": ln.get("support"), "isolation": ln.get("isolation")}
+            if ln.get("lane") == "whole":
+                hit = step(whole_st, rule, top, s1, s2, final=final, **g)
+            elif ln.get("lane") == "clause":
+                if ln.get("at") != clause_at[0]:
+                    clause_st.reset()
+                    clause_at[0] = ln.get("at")
+                hit = step(clause_st, rule, top, s1, s2, final=final, **g)
+            elif ln.get("lane") == "head" and final:
+                hit = top if top is not None and gates_ok(rule, s1, s2, **g) else None
+            else:
+                hit = None
+            if hit is not None and (best is None or s1 > best[2]):
+                best = (hit, ln.get("lane"), round(s1, 4), final)
+        if best is not None:
+            row["redecided"] = best
+    return list(out.values())
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default="f3-embed")
     ap.add_argument("--dialogues-dir", default=str(labels.DIALOGUES_DIR), help="label folder (eval/dialogues_it for the Italian set)")
+    ap.add_argument("--events", help="a live session's events.jsonl: re-decide its recorded `embed` lines under the current rule")
     a = ap.parse_args()
+    if a.events:
+        rule = Config().embed_rule("en")
+        rows = [json.loads(x) for x in Path(a.events).expanduser().read_text(encoding="utf-8").splitlines() if x.strip()]
+        res = events_redecide(rows, rule)
+        print("| turn | recorded hit | re-decided hit (current rule) |")
+        print("|---|---|---|")
+        for r in res:
+            if r["recorded"] or r["redecided"]:
+                print(f"| {r['turn']} | {r['recorded'] or '-'} | {r['redecided'] or '-'} |")
+        print(f"\n{len(res)} evaluated turns; {sum(1 for r in res if r['recorded'])} recorded hits, "
+              f"{sum(1 for r in res if r['redecided'])} re-decided hits")
+        return 0
     global bank_scores
     bank_scores = functools.partial(bank_scores, dialogues_dir=Path(a.dialogues_dir))
     from paths import OUT

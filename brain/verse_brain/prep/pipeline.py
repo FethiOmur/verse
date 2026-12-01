@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .conflicts import apply_conflicts
 from .git_digest import Commit, GitError, read_commits
-from .ground import Grounded, do_not_say, ground
+from .ground import Grounded, do_not_say, fixed_positions, ground
 from .model import MAX_OUTPUT_TOKENS, PREP_MODEL, PRICES, ModelOutput, PrepError, PrepModel, Usage, spend_usd
 from .nudges import model_lines, model_note, parse_nudges, write_nudges
 from .pack import TOKEN_CAP, fit_pack, heading_entry_ids
@@ -305,10 +305,12 @@ async def build_async(
         warnings.append(f"conflict check failed ({type(e).__name__}: {e}); the pack has no conflict marks")
     voice = load_voice(voice_path)  # None (no path, no file) leaves the pack exactly as before
     # RC2: the note's prohibitions and OWNER TO CONFIRM facts go into the pack (a note without them changes nothing),
-    # and the "### Q" entries are the last ones the cap may shrink or drop
+    # its "Fixed positions" bullets become the POSITIONS section, and the "### Q" entries are the last ones the cap may shrink
+    # or drop
     rules = do_not_say(book.prep_lines)
     pack, pack_tokens, trimmed = await fit_pack(g.facts, g.glossary, g.bank, snippets, model.count_tokens, TOKEN_CAP, voice,
-                                                do_not_say=rules, first=heading_entry_ids(g.bank, book.prep_lines))
+                                                do_not_say=rules, first=heading_entry_ids(g.bank, book.prep_lines),
+                                                positions=fixed_positions(book.prep_lines))
     if trimmed["bank_ids"]:
         warnings.append(f"pack cap: {len(trimmed['bank_ids'])} bank entries are not in the cached pack (the live matchers "
                         f"still have them): {', '.join(trimmed['bank_ids'])}")

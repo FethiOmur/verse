@@ -233,8 +233,8 @@ def checks(b) -> list:
     return [c for c in b.calls if c.tier == "V"]
 
 
-async def s_then_turn(responder, partial_text: str, final_text: str, *, hit_before_partial: bool):
-    b, t, em = make(responder)
+async def s_then_turn(responder, partial_text: str, final_text: str, *, hit_before_partial: bool, **cfg):
+    b, t, em = make(responder, **cfg)
     await start(b)
     if hit_before_partial:
         await b.handle({"type": "bank_hit", "turn_id": "q1", "bank_id": "b001", "score": 0.7})
@@ -283,7 +283,10 @@ def test_verdict_check_is_the_f_request_cut_short_and_the_card_is_not_delayed():
 def test_s_on_a_cut_off_partial_does_not_pull_the_card():
     """A true paraphrase judged on a prefix: the S saw the check but not the question. Its `none` must not pull the card."""
     partial_text, final_text = "Can you tell me about", "Can you tell me about yourself please"
-    b, t, em = run(s_then_turn(by_call(S_REJECTS, "BANK: b001\nSAY: x"), partial_text, final_text, hit_before_partial=True))
+    # the S on the prefix stays the turn's card, as this test needs (the S coverage rule, engine `s_covers`, would launch F
+    # for the missing "yourself"; it has its own tests in test_runtime_tailrules.py)
+    b, t, em = run(s_then_turn(by_call(S_REJECTS, "BANK: b001\nSAY: x"), partial_text, final_text, hit_before_partial=True,
+                               s_keep_max_edit_share=1.0))
     s = next(c for c in b.calls if c.id == em.of("select", turn_id="q1")[0]["id"])
     assert s.check_id == "b001" and s.bank_id == "none"
     (v,) = em.of("bank_verdict", turn_id="q1")

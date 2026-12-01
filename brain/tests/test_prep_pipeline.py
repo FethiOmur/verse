@@ -100,6 +100,26 @@ def test_second_build_gets_its_own_folder(tmp_path):
     assert a != b and a.exists() and b.exists()
 
 
+def test_fixed_positions_of_the_note_reach_the_pack(tmp_path):
+    """The build reads the note's "Fixed positions" block (ground.fixed_positions) into the pack's POSITIONS section."""
+    from verse_brain.prep.pack import POSITIONS_HEADER
+    note = tmp_path / "note.md"
+    base = NOTE.read_text(encoding="utf-8").rstrip("\n").splitlines()
+    note.write_text("\n".join(base + ["", "Fixed positions:", "- Invoices go through my own one-person company.",
+                                      "- Travel to the client office twice a month at most."]) + "\n", encoding="utf-8")
+    model = FakeModel()
+    session = build(note, [], ["en"], tmp_path / "out", max_questions=80, model=model, vault=FakeVault(), now=NOW)
+    pack = (session / "pack.md").read_text(encoding="utf-8")
+    assert POSITIONS_HEADER in pack
+    section = pack[pack.index(POSITIONS_HEADER):].split("\n\n")[0].splitlines()[1:]
+    n = len(base)
+    assert section == [f"- Invoices go through my own one-person company. | prep:L{n + 3}",
+                       f"- Travel to the client office twice a month at most. | prep:L{n + 4}"]
+    # the note without the block builds a pack without the section
+    plain, _, _ = _build(tmp_path, "plain")
+    assert POSITIONS_HEADER not in (plain / "pack.md").read_text(encoding="utf-8")
+
+
 def _mk(prefix, n, extra=""):
     return [{"id": f"{prefix}{i:03d}", **extra_fields(prefix, i, extra)} for i in range(1, n + 1)]
 

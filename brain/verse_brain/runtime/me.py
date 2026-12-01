@@ -158,9 +158,15 @@ _WORD = re.compile(r"[\w']+", re.UNICODE)
 _PACK_FACT = re.compile(r"^\[(f\d+)\]\s+(\w+)\s+\|\s+(.*?)\s+\|\s+(.*?)\s+\|\s+.*$")
 
 
+# Contraction and possessive endings folded off before the stopword check ("that's" -> "that", a stopword; "client's" ->
+# "client"). Without it "that's" stayed a content word of its own ("that'" after the plural fold).
+_CONTRACTION = re.compile(r"(?:'s|'re|'ve|'ll|'d|'m|n't)$")
+
+
 def content_words(text: str) -> set[str]:
     out = set()
     for w in _WORD.findall(text.lower()):
+        w = _CONTRACTION.sub("", w).strip("'")
         if len(w) < 3 or w in _STOP or w.isdigit():
             continue
         if len(w) > 4 and w.endswith("s") and not w.endswith("ss"):

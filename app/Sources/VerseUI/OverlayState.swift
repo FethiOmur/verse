@@ -355,6 +355,11 @@ public struct OverlayConfig: Equatable, Sendable {
     public var audibleHold: TimeInterval = 2.5
     /// How long a "reconnected" notice stays (`OverlayStatus.reconnected`).
     public var noticeDuration: TimeInterval = 4
+    /// A continuation whose only SAY line is a bank opener waits at most this long for its own S/F answer before the opener
+    /// takes the card anyway (`OverlayReducer.promoteContinuation`). The brain hedges a slow F at 1.5 s (`hedge_after_s`) and
+    /// D waits 3 s for F's BANK line (`bank_verdict_wait_s`): an F that has no SAY line by then is not coming soon. The clock
+    /// runs once a second (`OverlayModel.startClock`), so the opener shows 3 to 4 s after it was held back at the latest.
+    public var continuationOpenerWait: TimeInterval = 3
 
     public init(cardTimeout: TimeInterval = .infinity, otherNames: [String] = []) {
         self.cardTimeout = cardTimeout
@@ -477,8 +482,20 @@ public struct OverlayReducer: Sendable {
     /// Turns that got a card of their own (`openCard`), for `OverlayState.newestUnansweredRemoteTurnID`.
     private var cardTurns: Set<String> = []
     /// A question turn that continues the turn whose card is on screen (`continues`): that card keeps its text until this turn's
-    /// first SAY line, then becomes its card (`promoteContinuation`). Only the newest such turn waits.
-    private var pendingContinuation: (turnID: String, question: String, addressee: String)?
+    /// first SAY line, then becomes its card (`promoteContinuation`; a bank opener alone does not replace an answer the card
+    /// already shows). Only the newest such turn waits.
+    private var pendingContinuation: PendingContinuation?
+
+    private struct PendingContinuation {
+        var turnID: String
+        var question: String
+        var addressee: String
+        /// When its bank opener was first held back from a card that shows an answer (`promoteContinuation`).
+        var openerHeldSince: TimeInterval?
+        /// Its fast answer is over without a SAY line it could show: its F (or selected S) call finished, or F was never
+        /// launched (the brain's `done` / `dropped_rate_bucket` metrics). No S/F SAY line is coming.
+        var fastOver = false
+    }
     /// Cards a regenerated card took the island from, by turn id: they keep streaming off screen (the history records them),
     /// so the answer to a newer question is neither frozen nor lost while the regenerated one is shown.
     private(set) var backgroundCards: [String: OverlayCard] = [:]
@@ -621,6 +638,8 @@ public struct OverlayReducer: Sendable {
             state.remoteSpeaking = false
             state.remoteBars = [0, 0, 0]
         }
+        // A continuation opener held back for its own S/F answer takes the card once `continuationOpenerWait` has passed.
+        if let p = pendingContinuation, p.openerHeldSince != nil { promoteContinuation(p.turnID, now: now) }
         if state.card != nil, now - lastContent >= config.cardTimeout {
             state.card = nil
             pendingContinuation = nil
@@ -881,7 +900,7 @@ public struct OverlayReducer: Sendable {
             }
             // The next piece of the question on screen (`continues`): the card keeps its text until this turn's first SAY line.
             if let c = o[string: "continues"], state.card != nil, c == state.card?.turnID || c == pendingContinuation?.turnID {
-                pendingContinuation = (tid, text, who)
+                pendingContinuation = PendingContinuation(turnID: tid, question: text, addressee: who)
                 return
             }
             openCard(turnID: tid, question: text, addressee: who, now: now)
@@ -895,10 +914,58 @@ public struct OverlayReducer: Sendable {
     private func mayOpenLate(_ tid: String) -> Bool { tid == lastRemoteTurnID || tid == newestRemoteTurnID }
 
     /// The waiting continuation takes the card once it has a SAY line of its own (P, the selected S, F, or D's correction).
+    ///
+    /// A bank opener alone (P) does not take the card from a card that already shows an answer of its own (S, F, D or a
+    /// follow line): the next piece of a question is often only a tail ("can you tell me a bit about that"), and the brain's
+    /// paraphrase matcher sees that piece without the question it belongs to, so its prepared opener can be for a different
+    /// question. The continuation then waits for its own S/F answer. A card that shows a P opener itself, or no SAY line
+    /// yet, still gives way to the continuation's P opener as before.
+    ///
+    /// The wait ends once no S/F SAY line is coming soon (`openerMayTakeCard`): its fast call finished without one or was
+    /// never launched, its D has started streaming (D is decided after F and answers later), or `continuationOpenerWait`
+    /// passed since the opener was held back (`tick`). Then the opener takes the card after all: the turn is a new question
+    /// (the brain did not drop it as a tail: `dropped_tail` ends the wait with the old card kept), and an opener for it is
+    /// better than the previous question's answer.
     private mutating func promoteContinuation(_ tid: String?, now: TimeInterval) {
-        guard let p = pendingContinuation, tid == p.turnID, state.card != nil,
-              assemble(OverlayCard(turnID: p.turnID, question: p.question))?.say != nil else { return }
+        guard var p = pendingContinuation, tid == p.turnID, let shown = state.card,
+              let next = assemble(OverlayCard(turnID: p.turnID, question: p.question)), next.say != nil else { return }
+        if next.sayTier == "P", let shownTier = shown.sayTier, shown.say != nil, shownTier != "P", !openerMayTakeCard(p, now: now) {
+            if p.openerHeldSince == nil {
+                p.openerHeldSince = now
+                pendingContinuation = p
+            }
+            return
+        }
         openCard(turnID: p.turnID, question: p.question, addressee: p.addressee, now: now)
+    }
+
+    /// A held-back continuation opener may take the card: no S/F SAY line of its turn is coming soon.
+    private func openerMayTakeCard(_ p: PendingContinuation, now: TimeInterval) -> Bool {
+        if p.fastOver || turns[p.turnID]?.dID != nil { return true }
+        guard let since = p.openerHeldSince else { return false }
+        return now - since >= config.continuationOpenerWait
+    }
+
+    /// The brain's per-call metrics for the waiting continuation: its fast call is over (`done` of its F, or of the S it
+    /// selected) or was never launched (`dropped_rate_bucket` for F); a `dropped_tail` turn asks nothing new, so nothing is
+    /// launched for it and the card on screen stays (its opener, if any, never takes over).
+    private mutating func continuationMetric(_ o: [String: JSONValue], stage: String) {
+        guard var p = pendingContinuation, o[string: "turn_id"] == p.turnID else { return }
+        let tier = o[string: "tier"]
+        switch stage {
+        case "done":
+            let selected = turns[p.turnID]?.selectedS
+            guard tier == "F" || (tier == "S" && selected != nil && o[string: "id"] == selected) else { return }
+        case "dropped_rate_bucket":
+            guard tier == "F" else { return }
+        case "dropped_tail":
+            pendingContinuation = nil
+            return
+        default:
+            return
+        }
+        p.fastOver = true
+        pendingContinuation = p
     }
 
     /// `nudgeTurn`: the turn the card answers, for the nudge rule (nil: `tid`). `keepNudge`: a regenerated card answers an
@@ -1080,6 +1147,9 @@ public struct OverlayReducer: Sendable {
                 // Kept apart from `turns`: a card-now turn opens its card on its first delta only while `turns` does not know it.
                 answerLangs[tid] = l
                 if state.card?.turnID == tid { refreshCard(now: now) }
+            case let stage? where stage == "done" || stage == "dropped_rate_bucket" || stage == "dropped_tail":
+                // `apply` then calls `promoteContinuation` for the same turn
+                continuationMetric(o, stage: stage)
             default:
                 break
             }

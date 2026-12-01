@@ -4,7 +4,8 @@ The engine owns the I/O (the tier-K call, the `nudge` / `nudge_clear` events); t
 
 - `load(path)`: the session's `nudges.jsonl`, tolerant: a missing or malformed file means no nudges, never an error.
 - `NudgeTracker.on_turn`: every final turn of `me` and `remote` (never `room`). It runs the money rule (`Until: number`
-  retires a nudge once an amount of money is said, and asks to clear it when it is on screen) and stage A, the local gate: a
+  retires a nudge once an amount of money is said, and asks to clear it when it is on screen; `money_amounts`: thousand /
+  million and bare amounts need money context, counted non-money nouns never count) and stage A, the local gate: a
   still-armed nudge whose `Keys` occur in the words the newest turn added and whose `Who` / `After` / `Until` gates pass is a
   candidate; every `sweep_every` utterances (of SWEEP_MIN_WORDS words or more) without an evaluation all armed nudges are
   nominated. At most `max_candidates` go to one evaluation, with the window.
@@ -19,6 +20,10 @@ The engine owns the I/O (the tier-K call, the `nudge` / `nudge_clear` events); t
   that speaker is the one the judge stated and the one its `Who` allows, the gates still pass, no nudge fired in the last
   `cooldown_s` of audio, and the result came within `max_age_s` of the launch. Each nudge fires once per call. The sweep is
   off by default (SWEEP_EVERY 0): a nudge then needs a key in the words a turn added.
+- The floor guard (`floor_s` > 0; the engine sets FLOOR_S): a nudge fired by the other side's words is held while they may
+  still be explaining, and `release` shows it once their utterance closed and `floor_s` passed with no new remote speech, or
+  the owner took the floor. It is dropped (and armed again) when the money rule retires it, when `max_age_s` passes since its
+  evaluation launched, or when a newer nudge fires. A nudge fired by the owner's own words shows at once.
 
 Times: the audio clock is the turns' `t_audio_end` (seconds since the run started, Swift VerseRunner); without one the tracker's
 own clock since it was made stands in. The result age is measured on the tracker's clock (wall, monotonic).
@@ -36,6 +41,7 @@ from typing import Callable
 TTL_S = 25          # seconds; an int on the wire (`nudge.ttl_s`)
 COOLDOWN_S = 60.0
 MAX_AGE_S = 8.0
+HOLD_MAX_S = 30.0        # a held fire (floor guard) stays valid this long from the moment it was held; MAX_AGE_S does not apply to it
 SWEEP_EVERY = 0          # 0: no sweep, a nudge needs a key in the new words (VERSE_NUDGE_SWEEP=N turns it on)
 MAX_CANDIDATES = 3
 WINDOW_TURNS = 2
@@ -48,6 +54,8 @@ QUOTE_MAX_WORDS = 30
 QUOTE_MISS_EVERY = 8     # one quoted word in eight may be missing from the window (none below eight words)
 QUOTE_PART_MIN = 3       # words; a shorter part around an ellipsis is not checked
 MAX_NUDGES = 8
+FLOOR_S = 1.5            # the floor guard's continuation window (Swift TurnEngine continueWithinMs); the engine turns it on
+FLOOR_MIN_WORDS = 3      # an owner's turn this long takes the floor (a backchannel does not)
 SPEAKERS = ("me", "remote")
 WHO_SPEAKER = {"me": "me", "them": "remote"}
 
@@ -72,6 +80,156 @@ def says_money(text: str) -> bool:
     """True when the text names an amount of money (digits with a currency word or symbol, k, thousand, or number words
     followed by thousand / a currency word). Deterministic, English."""
     return bool(_MONEY.search(text or ""))
+
+
+# The tracker's money rule (`money_amounts` + `NudgeTracker._money`) is stricter than `says_money`: only digits with a currency
+# symbol or word, number words with a currency word, and digits with a k / m suffix count by themselves. Digits or number words
+# with thousand / million ("ninety thousand") and bare amounts ("one hundred seventy", "850") count only in money context (a
+# money word or one of the nudge's own keys in the same turn or in the last remote turn of MONEY_CTX_MIN_WORDS words or more).
+# An amount followed by a countable noun that is not money ("four thousand nightly checks", "80k downloads") never counts.
+MONEY_CTX_MIN_WORDS = 3
+_NUMW = r"(?:" + _NUMWORD + r")\b"
+_NUMSEQ = r"\b" + _NUMW + r"(?:[\s-]+(?:" + _NUMW + r"|and\b))*"
+_SCALE = r"(?:thousand|grand|million|billion)\b"
+_CURRENCY_MONEY = re.compile(                                  # "150 thousand dollars", "one hundred fifty thousand dollars"
+    r"[$€£¥₺]\s?\d|\d[\d.,']*\s*(?:" + _SCALE + r"\s*)?" + _CURWORD + r"\b|\b" + _CURWORD + r"\s?\d[\d.,']*|"
+    + _NUMSEQ + r"(?:\s+" + _SCALE + r")?\s+" + _CURWORD + r"\b",
+    re.IGNORECASE)
+_KM_MONEY = re.compile(r"\d[\d.,']*\s?(?:k|m|mn|bn)\b", re.IGNORECASE)
+_MORE_NUMBER = re.compile(r"(?:[\s-]+(?:" + _NUMW + r"|and\b))*", re.IGNORECASE)
+_YEAR_BEFORE = frozenset({"in", "since", "until", "till"})
+_UNITS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+                                     "fifteen sixteen seventeen eighteen nineteen".split())}
+_UNITS.update({w: 10 * (i + 2) for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split())})
+_UNITS["a"] = 1
+_SCALED_MONEY = re.compile(r"\d[\d.,']*\s*" + _SCALE + r"|" + _NUMSEQ + r"\s+" + _SCALE, re.IGNORECASE)
+_BARE_DIGITS = re.compile(r"(?<![\w.,'])\d[\d.,']*\d(?![\w%])")
+_BARE_WORDS = re.compile(_NUMSEQ, re.IGNORECASE)
+_NUMBER_TOKENS = frozenset(
+    "a one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen "
+    "nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand grand million billion and".split())
+_BIG_WORDS = frozenset("twenty thirty forty fifty sixty seventy eighty ninety hundred".split())
+# Counted things that are not money (singular forms; plurals are reduced before the lookup).
+_NOT_MONEY_NOUNS = frozenset(
+    "test testcase case check user line download commit people person employee engineer developer dev customer client "
+    "student member follower subscriber file app application game project repo repository function request record row item "
+    "product country city language year month week day hour minute second time percent mile kilometer km kilo page word "
+    "star view install transaction order message call meeting interview team company step point screen endpoint service "
+    "server machine device unit piece model parameter token image video post ticket bug issue story sprint release feature "
+    "module class query table account patient visitor session event location office partner vendor seat license question "
+    "chunk validator".split())
+# Words after an amount that end the look for a counted noun ("eighty thousand a year", "seven fifty per day").
+_AMOUNT_STOP = frozenset("a an the per plus or for in on at of to with from is was each every base gross net".split())
+# Money words for the context gate (word prefixes, as `key_hits` matches them).
+MONEY_WORDS = ("rate", "salar", "pay", "paid", "budget", "compensat", "remunerat", "expect", "price", "pricing", "cost",
+               "fee", "money", "income", "earn", "wage", "package", "gross", "hourly", "daily", "monthly", "annual", "bonus",
+               "invoice", "charge", "offer")
+
+
+def _singular(w: str) -> set[str]:
+    out = {w}
+    if w.endswith("ies") and len(w) > 4:
+        out.add(w[:-3] + "y")
+    if w.endswith("es") and len(w) > 3:
+        out.add(w[:-2])
+    if w.endswith("s") and len(w) > 2:
+        out.add(w[:-1])
+    return out
+
+
+def _counted(text: str, end: int) -> bool:
+    """True when the amount ending at `end` counts something that is not money: after more number words ("three thousand and
+    two hundred"), the next word, or the one after a single describing word ("four thousand nightly checks"), is a counted
+    noun; or a percent sign follows."""
+    rest = text[end:]
+    if rest.lstrip().startswith("%"):
+        return True
+    toks = [t for t in words(rest) if t not in FILLERS]
+    i = 0
+    while i < len(toks) and toks[i] != "a" and (toks[i] in _NUMBER_TOKENS or toks[i].isdigit()):   # "a day" ends it
+        i += 1
+    nxt = toks[i:i + 2]
+    if nxt == ["per", "cent"]:
+        return True
+    if not nxt or nxt[0] in _AMOUNT_STOP:
+        return False
+    if _singular(nxt[0]) & _NOT_MONEY_NOUNS:
+        return True
+    return len(nxt) > 1 and bool(_singular(nxt[1]) & _NOT_MONEY_NOUNS)
+
+
+def _words_value(toks: list[str]) -> int | None:
+    """The value of English number words ("nineteen ninety eight" -> 1998), or None for a word that is not one."""
+    total = cur = 0
+    for t in toks:
+        if t == "and":
+            continue
+        if t in _UNITS:
+            cur += _UNITS[t]
+        elif t == "hundred":
+            cur = (cur or 1) * 100
+        elif t in ("thousand", "million", "billion"):
+            total += (cur or 1) * {"thousand": 1000, "million": 10 ** 6, "billion": 10 ** 9}[t]
+            cur = 0
+        else:
+            return None
+    return total + cur
+
+
+def _is_year(text: str, a: int, toks: list[str]) -> bool:
+    """Number words read as a year after "in" / "since" / "until": "in nineteen ninety eight", "since twenty twelve"."""
+    before = words(text[:a])
+    if not before or before[-1] not in _YEAR_BEFORE or not toks:
+        return False
+    v = _words_value(toks)
+    if v is not None and 1900 <= v <= 2099:
+        return True
+    rest = _words_value(toks[1:]) if toks[0] in ("nineteen", "twenty") and len(toks) > 1 else None
+    return rest is not None and 0 < rest < 100
+
+
+def money_amounts(text: str) -> list[tuple[str, str]]:
+    """The amounts in `text` that may be money, as (kind, span), in order. Kinds: "currency" (a currency symbol or word: money
+    whatever follows), "km" (digits with a k / m suffix), "scaled" (digits or number words with thousand / million) and "bare"
+    (a bare number of two digits or more, not a year, or number words with a tens or hundred word: "one hundred seventy",
+    "seven fifty"; not digit by digit, not a percentile "P ninety five", not a year after "in" / "since" / "until").
+    Amounts that count a non-money noun (`_counted`) are left out. Only "currency" and "km" are money without context."""
+    text = text or ""
+    taken: list[tuple[int, int]] = []
+    out: list[tuple[int, str, str]] = []
+
+    def free(a: int, b: int) -> bool:
+        return all(b <= s or a >= e for s, e in taken)
+
+    for kind, rx in (("currency", _CURRENCY_MONEY), ("km", _KM_MONEY), ("scaled", _SCALED_MONEY),
+                     ("bare", _BARE_DIGITS), ("bare", _BARE_WORDS)):
+        for m in rx.finditer(text):
+            a, b = m.span()
+            if not free(a, b):
+                continue
+            span = m.group(0)
+            if kind != "currency" and (words(text[:a])[-1:] or [""])[0] == "p":
+                taken.append((a, b))                                 # a percentile: "P ninety five latency"
+                continue
+            if kind in ("scaled", "bare") and not span[:1].isdigit():
+                end = _MORE_NUMBER.match(text, b).end()              # the whole number: "two thousand" + " and fourteen"
+                if _is_year(text, a, words(text[a:end])):
+                    taken.append((a, end))
+                    continue
+            if kind == "bare":
+                span = re.sub(r"(?:[\s-]+(?:and|a))+$", "", span, flags=re.IGNORECASE)    # "fifty a day": "a" is the article
+                b = a + len(span)
+                toks = [t for t in words(span) if t not in ("a", "and")]
+                if span[:1].isdigit():
+                    if re.fullmatch(r"(?:19|20)\d\d", span):          # a year
+                        continue
+                elif not any(t in _BIG_WORDS for t in toks):
+                    continue                                         # "three of them", digit by digit ("nine two five")
+            taken.append((a, b))
+            if kind != "currency" and _counted(text, b):
+                continue
+            out.append((a, kind, span))
+    return [(k, s) for _, k, s in sorted(out)]
 
 
 # --------------------------------------------------------------------------------------------- records
@@ -147,7 +305,7 @@ def words(text: str) -> list[str]:
 
 
 def _collapse(items: list, keys: list[str]) -> list:
-    """Drops an immediate repeat of the last 1-3 words ("if if if" -> "if", "yeah yeah" -> "yeah", "the the" -> "the"):
+    """Drops an immediate repeat of the last 1-3 words ("so so so" -> "so", "well well" -> "well", "and and" -> "and"):
     recogniser stutter. `keys` are the normalised forms of `items`."""
     out, ok = [], []
     i = 0
@@ -325,12 +483,13 @@ class Fire:
     turn_id: str
     quote: str
     speaker: str
+    held: bool = False          # waiting for the floor (the floor guard): not shown until `NudgeTracker.release` says so
 
 
 @dataclass
 class _Utt:
-    """Consecutive final turns of one speaker, merged: the recogniser sends growing and repeated rows ("I think you can" then
-    "I think you can understand it"), so a row's words are appended only where they extend what is already there."""
+    """Consecutive final turns of one speaker, merged: the recogniser sends growing and repeated rows ("we could try" then
+    "we could try the second one"), so a row's words are appended only where they extend what is already there."""
     speaker: str
     words: list[str]
     norms: list[str]
@@ -341,8 +500,18 @@ class _Utt:
 class NudgeTracker:
     def __init__(self, nudges: list[Nudge], clock: Callable[[], float] = time.monotonic, *, ttl_s: float = TTL_S,
                  cooldown_s: float = COOLDOWN_S, max_age_s: float = MAX_AGE_S, sweep_every: int = SWEEP_EVERY,
-                 max_candidates: int = MAX_CANDIDATES) -> None:
+                 max_candidates: int = MAX_CANDIDATES, floor_s: float = 0.0, hold_max_s: float = HOLD_MAX_S) -> None:
         self.nudges = {n.id: n for n in nudges}
+        self.floor_s = floor_s                   # the floor guard's continuation window; 0: off (a fire shows at once)
+        self.held: Fire | None = None            # a fire waiting for the other side to finish (`release`)
+        self.held_t0 = 0.0                      # its evaluation's launch time (for the held_s metric)
+        self.held_since = 0.0                   # tracker clock when it was held (the hold ceiling)
+        self.hold_max_s = hold_max_s
+        self._held_prev_fire: float | None = None
+        self.dropped: list[tuple[str, str, str]] = []   # (id, turn, why) of held fires dropped inside `judge`; the engine drains it
+        self._floor = ""                         # who spoke last: "remote" (closed at `_remote_closed_at`) or "me"
+        self._remote_closed_at: float | None = None
+        self._money_ctx = ""                     # the last remote turn of MONEY_CTX_MIN_WORDS words or more
         self.armed: set[str] = set(self.nudges)
         self.fired: list[str] = []
         self.retired: set[str] = set()
@@ -353,6 +522,7 @@ class NudgeTracker:
         self.utts: list[_Utt] = []
         self._seen: set[str] = set()
         self.last_turn_id = ""
+        self.last_remote_turn_id = ""
         self.finals_since_eval = 0               # utterances (speaker changes) since the last evaluation: the sweep counter
         self.audio_now: float | None = None
         self.last_fire_audio: float | None = None
@@ -385,13 +555,24 @@ class NudgeTracker:
             return False
         return True
 
-    def _money(self, text: str) -> tuple[list[str], list[str]]:
+    def _money(self, text: str, speaker: str) -> tuple[list[str], list[str]]:
+        """The `Until: number` rule for one final turn (`money_amounts`): a currency or k / m amount retires every such nudge;
+        a scaled or bare amount retires only a nudge with money context, i.e. a money word or one of its own keys in this turn
+        or in the last remote turn of MONEY_CTX_MIN_WORDS words or more (not simply the previous turn: a one-word turn can sit
+        in between)."""
         retired, clear = [], []
-        if not says_money(text):
+        ctx = [text] + ([self._money_ctx] if self._money_ctx else [])
+        if speaker == "remote" and len(words(text)) >= MONEY_CTX_MIN_WORDS:
+            self._money_ctx = text
+        kinds = {k for k, _ in money_amounts(text)}
+        if not kinds:
             return retired, clear
+        anyone = bool(kinds & {"currency", "km"}) or any(key_hits(MONEY_WORDS, t) for t in ctx)
         now = self.clock()
         for n in self.nudges.values():
             if n.until != "number" or n.id in self.retired:
+                continue
+            if not (anyone or any(key_hits(n.keys, t) for t in ctx)):
                 continue
             self.retired.add(n.id)
             if n.id in self.armed:
@@ -453,17 +634,22 @@ class NudgeTracker:
         if speaker not in SPEAKERS:
             return []
         self._add(speaker, text, self._note_audio(t_audio_end))
-        return self._money(text)[0]
+        return self._money(text, speaker)[0]
 
-    def on_turn(self, turn_id: str, speaker: str, text: str, t_audio_end: object = None) -> TurnResult:
+    def on_turn(self, turn_id: str, speaker: str, text: str, t_audio_end: object = None,
+                closed_by: str | None = None) -> TurnResult:
+        """`closed_by`: the turn's `closed_by` (protocol TURN_CLOSED_BY), for the floor guard."""
         res = TurnResult()
         if speaker not in SPEAKERS or (turn_id and turn_id in self._seen):
             return res        # a repeated final of the same turn counts once
         if turn_id:
             self._seen.add(turn_id)
             self.last_turn_id = turn_id
+            if speaker == "remote":
+                self.last_remote_turn_id = turn_id
+        self._note_floor(speaker, text, closed_by)
         t = self._note_audio(t_audio_end)
-        res.retired, res.clear = self._money(text)
+        res.retired, res.clear = self._money(text, speaker)
         added, joined, _ = self._add(speaker, text, t)
         u = self.utts[-1] if self.utts else None
         if u is not None and not u.counted and len(u.words) >= SWEEP_MIN_WORDS:
@@ -535,8 +721,10 @@ class NudgeTracker:
             return None, "who_mismatch"
         return speakers.pop(), ""
 
-    def judge(self, ev: Evaluation, output: str) -> tuple[Fire | None, str, dict]:
-        """(fire | None, reason, details) for the K call's output. A fire is already recorded (the nudge is spent).
+    def judge(self, ev: Evaluation, output: str, remote_open: bool = False) -> tuple[Fire | None, str, dict]:
+        """(fire | None, reason, details) for the K call's output. A fire is already recorded (the nudge is spent). With the
+        floor guard on, a fire from the other side's words while they may still be speaking comes back with `fire.held` (and
+        `details["held"]`): not shown yet, `release` decides (`remote_open`: a remote utterance is open now).
         Reasons without a pick: none, garbage, not_quotation, unclosed, negated. Rejected picks: not_candidate, retired,
         not_armed, no_who (the who field is missing), quote_too_long, quote_not_in_window, who_mismatch (the stated speaker is
         not the one whose words hold the quote), who (the nudge's `Who` excludes that speaker), gates, stale, cooldown."""
@@ -569,11 +757,76 @@ class NudgeTracker:
             return None, "stale", info
         if self.cooling():
             return None, "cooldown", info
+        if self.held is not None:              # a newer nudge fires: the one waiting for the floor is dropped
+            self.dropped.append((self.held.nudge.id, self.held.turn_id, "superseded"))
+            self._unhold()
+        prev = self.last_fire_audio
         self.armed.discard(nid)
         self.fired.append(nid)
-        self.shown[nid] = self.clock()
         self.last_fire_audio = self._audio()
-        return Fire(n, ev.turn_id, quote, where), "fired", info
+        fire = Fire(n, ev.turn_id, quote, where)
+        if where == "remote" and not self.floor_free(remote_open):
+            # the other side's words fired it and they may still be explaining: it waits for the floor (`release`). It counts
+            # as a fire for the cooldown meanwhile; dropped, it is armed again and the cooldown undone.
+            fire.held = info["held"] = True
+            self.held, self.held_t0, self.held_since, self._held_prev_fire = fire, ev.t0, self.clock(), prev
+            return fire, "fired", info
+        self.shown[nid] = self.clock()
+        return fire, "fired", info
+
+    # ---- the floor guard
+    def _note_floor(self, speaker: str, text: str, closed_by: str | None) -> None:
+        if speaker == "remote":
+            if closed_by in ("me", "me_hold"):          # Swift closed it because the owner started to speak
+                self._floor, self._remote_closed_at = "me", None
+            else:
+                self._floor, self._remote_closed_at = "remote", self.clock()
+        elif speaker == "me" and len(norm_tokens(text)) >= FLOOR_MIN_WORDS:   # a backchannel does not take the floor
+            self._floor, self._remote_closed_at = "me", None
+
+    def floor_free(self, remote_open: bool = False) -> bool:
+        """May a nudge fired by the other side's words show now? Always with the guard off (`floor_s` 0). Otherwise not while a
+        remote utterance is open (`remote_open`, from the engine's partials), and not within `floor_s` of the last remote
+        turn's close unless the owner has taken the floor since."""
+        if self.floor_s <= 0:
+            return True
+        if remote_open:
+            return False
+        if self._floor == "remote" and self._remote_closed_at is not None:
+            return self.clock() - self._remote_closed_at >= self.floor_s
+        return True
+
+    def _unhold(self) -> None:
+        h, self.held = self.held, None
+        if h is None:
+            return
+        nid = h.nudge.id
+        if nid in self.fired:
+            self.fired.remove(nid)
+        if nid not in self.retired:
+            self.armed.add(nid)
+        self.last_fire_audio = self._held_prev_fire
+
+    def release(self, remote_open: bool = False) -> tuple[Fire | None, str]:
+        """The held fire's fate now: (fire, "released") shows it (its `turn_id` becomes the newest remote turn, so the card
+        of the utterance that freed the floor keeps it on screen instead of taking it down); (fire, "retired" | "stale") drops it (the money rule retired it, or it has been
+        held longer than `hold_max_s`; `max_age_s` only bounds the judge call, not the hold); (None, "holding") or (None, "") when nothing is held."""
+        h = self.held
+        if h is None:
+            return None, ""
+        if h.nudge.id in self.retired:
+            self._unhold()
+            return h, "retired"
+        if self.clock() - self.held_since > self.hold_max_s:
+            self._unhold()
+            return h, "stale"
+        if not self.floor_free(remote_open):
+            return None, "holding"
+        self.held, h.held = None, False
+        self.shown[h.nudge.id] = self.clock()
+        if self.last_remote_turn_id:
+            h.turn_id = self.last_remote_turn_id
+        return h, "released"
 
 
 # --------------------------------------------------------------------------------------------- fakes

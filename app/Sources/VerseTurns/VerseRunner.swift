@@ -1340,13 +1340,20 @@ public final class VerseRunner: @unchecked Sendable {
     }
 
     /// The utterance-assembly fields of a `turn` (wire contract): `continues` when it goes on with an earlier remote turn,
-    /// `closed_by` with why it closed. Empty for every other event, which keeps their lines as they were.
+    /// `closed_by` with why it closed. A `partial` carries the same `continues` as its turn will (never `closed_by`). Empty for
+    /// every other event, which keeps their lines as they were.
     static func turnFields(_ t: TurnEngine.Timed) -> [String: String] {
-        guard case .turn = t.event else { return [:] }
-        var f: [String: String] = [:]
-        if let c = t.continues { f["continues"] = c }
-        if let r = t.closedBy { f["closed_by"] = r.rawValue }
-        return f
+        switch t.event {
+        case .turn:
+            var f: [String: String] = [:]
+            if let c = t.continues { f["continues"] = c }
+            if let r = t.closedBy { f["closed_by"] = r.rawValue }
+            return f
+        case .partial:
+            return t.continues.map { ["continues": $0] } ?? [:]
+        default:
+            return [:]
+        }
     }
 
     /// The JSON line of `ev` (as `OutboundEvent.jsonLine(lang:cue:)` makes it) with `fields` added as string members.

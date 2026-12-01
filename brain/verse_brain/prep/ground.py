@@ -327,16 +327,28 @@ def _rule_lines(lines: list[str]) -> list[tuple[int, str]]:
     return out
 
 
+def _clip(s: str) -> str:
+    s = _SENTENCES.split(s.strip())[0]
+    return " ".join(s.split()).rstrip(" .:,")
+
+
 def _confirm_fact(tail: str) -> str:
     """The fact an OWNER TO CONFIRM marker names: the text up to its first ";", without references in brackets."""
-    fact = re.sub(r"\s*\([^)]*\)", "", tail).split(";")[0]  # brackets first: a reference may hold a ";"
-    fact = _SENTENCES.split(fact.strip())[0]
-    return " ".join(fact.split()).rstrip(" .:,")
+    return _confirm_parts(tail)[0]
+
+
+def _confirm_parts(tail: str) -> tuple[str, str]:
+    """(fact, remedy) of an OWNER TO CONFIRM marker: the fact up to its first ";" and the first sentence after it, which
+    says what to give instead ("keep the dated roles instead of a year count", "the answer names no number"); references in
+    brackets are left out of both. The remedy is "" when the marker has none."""
+    head, _, rest = re.sub(r"\s*\([^)]*\)", "", tail).partition(";")  # brackets first: a reference may hold a ";"
+    return _clip(head), _clip(rest)
 
 
 def do_not_say(lines: list[str]) -> list[dict]:
-    """The DO NOT SAY records of a prep note, in line order: {"kind": "rule" | "unconfirmed", "text", "ref"}.
-    Pure function of the note's lines (same note, same records)."""
+    """The DO NOT SAY records of a prep note, in line order: {"kind": "rule" | "unconfirmed", "text", "ref"}. An
+    unconfirmed record whose marker says what to give instead also has "instead" (pack.py renders it after the fact, so
+    the model gets a positive instruction, not only a ban). Pure function of the note's lines (same note, same records)."""
     found: list[tuple[int, int, dict]] = []
     seen: set[str] = set()
     for n, t in _rule_lines(lines):
@@ -350,11 +362,54 @@ def do_not_say(lines: list[str]) -> list[dict]:
         m = _CONFIRM.search(t)
         if not m:
             continue
-        fact = _confirm_fact(m.group(1))
+        fact, instead = _confirm_parts(m.group(1))
         if fact and norm(fact) not in seen:
             seen.add(norm(fact))
-            found.append((n, 10_000, {"kind": "unconfirmed", "text": fact, "ref": f"prep:L{n}"}))
+            rec = {"kind": "unconfirmed", "text": fact, "ref": f"prep:L{n}"}
+            if instead:
+                rec["instead"] = instead
+            found.append((n, 10_000, rec))
     return [r for _, _, r in sorted(found, key=lambda x: (x[0], x[1]))]
+
+
+# The prep note's "Fixed positions:" block (a line of its own, or a heading, then "- " bullets): the stances the owner holds for
+# this meeting (contract route, how a rate is handled, which tools he claims). pack.py renders them as the POSITIONS section.
+_POSITIONS_START = re.compile(r"^\s*(?:#{1,6}\s*)?fixed positions\s*:?\s*$", re.IGNORECASE)
+_BULLET = re.compile(r"^\s*[-*]\s+(.*)$")
+
+
+def fixed_positions(lines: list[str]) -> list[dict]:
+    """The bullets of every "Fixed positions" block of a prep note, in line order: {"text", "ref"}. A block ends at the
+    first blank line, heading or non-bullet line after its bullets; an indented line continues the bullet above it.
+    Pure function of the note's lines."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    i = 0
+    while i < len(lines):
+        if not _POSITIONS_START.match(lines[i]):
+            i += 1
+            continue
+        i += 1
+        while i < len(lines) and not lines[i].strip():
+            i += 1
+        cur: dict | None = None
+        while i < len(lines):
+            t = lines[i]
+            m = _BULLET.match(t)
+            if m and not t.lstrip().startswith("#"):
+                cur = {"text": " ".join(m.group(1).split()), "ref": f"prep:L{i + 1}"}
+                out.append(cur)
+            elif cur is not None and t.strip() and t[:1] in (" ", "\t") and not t.lstrip().startswith("#"):
+                cur["text"] = " ".join((cur["text"] + " " + t).split())
+            else:
+                break
+            i += 1
+    kept: list[dict] = []
+    for r in out:
+        if r["text"] and norm(r["text"]) not in seen:
+            seen.add(norm(r["text"]))
+            kept.append(r)
+    return kept
 
 
 def _dedupe(xs: list[str]) -> list[str]:

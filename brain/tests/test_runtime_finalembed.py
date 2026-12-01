@@ -167,7 +167,9 @@ def test_double_answer_is_impossible_when_the_probe_already_escalated():
         fe = FakeEmbedder(PARA, delay=0.3)
         resp = late_responder("KIND: question\nSAY: Sure, here is the short version.\n- I led Lantern.\n"
                               "- It cut entry to 2 minutes.\nBANK: b001")
-        b, t, em = embed_make(fe, resp)
+        # the turn has one content word: the probe's content-word gate (tested in test_runtime_tailrules.py) is
+        # lowered so the escalation this test is about happens
+        b, t, em = embed_make(fe, resp, probe_question_min_content_words=1)
         await embed_start(b)
         await close_turn(b, "q1", QUESTION_TEXT, "statement")
         await idle(b)

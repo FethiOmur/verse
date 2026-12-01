@@ -14,10 +14,12 @@ the uncached tail as FROM <OWNER>'S FILES. With the me layer off and a real pack
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 from .. import extensions
 from ..owner import OWNER
-from ..prep.voice import DO_NOT_SAY_HEADING, VOICE_HEADING, render_voice_section
+from ..prep.pack import upgrade_do_not_say_header
+from ..prep.voice import DO_NOT_SAY_HEADING, VOICE_HEADING, render_voice_section, without_deferral_openers
 from .size import deep_size_line, size_line
 
 BP2_EVERY = 4
@@ -173,10 +175,13 @@ def pack_has_said_before(pack: str) -> bool:
 # A pack built from a prep note with prohibitions or unconfirmed facts ends with a DO NOT SAY section (prep/pack.py). Such a pack
 # gets one more rule in every answer tier's system text (S/F/C share it, D has it too: a pure function of the pack, so the
 # requests of one call keep one cached prefix per tier). A pack without the section keeps every byte of the system text.
-_DO_NOT_SAY_RULE = """
+_DO_NOT_SAY_RULE = OWNER.fill("""
 
-Never state, suggest or guess anything listed under DO NOT SAY in the MEETING PACK, in any line. If the question asks about \
-one of those items, say you will confirm it in writing."""
+Never state, suggest or guess anything listed under DO NOT SAY in the MEETING PACK, in any line. If the question asks for one \
+of those items, give no value for it and answer with what the meeting pack does say about the topic (an item's "instead:" \
+says what to give). A question that an answer-bank entry answers is not a DO NOT SAY item: answer it from that entry. Never \
+open the SAY line with a deferral: the SAY line answers. DO NOT SAY wins over every other source, ABOUT {OWNER} and FROM \
+{OWNER}'S FILES included. Never compute a total (years of experience, a count) from dates.""")
 
 
 def pack_has_do_not_say(pack: str) -> bool:
@@ -209,9 +214,19 @@ def bp2_index(n_turns: int, every: int = BP2_EVERY) -> int | None:
     return k - 1 if k > 0 else None
 
 
+@lru_cache(maxsize=8)
+def model_pack(pack: str) -> str:
+    """The pack as the model reads it. A pack prepared before the current wording gets it here, without a paid re-prep: an
+    old DO NOT SAY header (it told the model to defer) becomes the current one, and the STYLE GUIDE loses its hedging openers.
+    A pure function of the pack, applied to every request of a call (every tier), so the cached prefix stays one byte string;
+    a pack written with the current code comes back unchanged."""
+    return without_deferral_openers(upgrade_do_not_say_header(pack))
+
+
 def build_messages(pack: str, turns: list[Turn], tail: str) -> list[dict]:
     if not pack.strip():     # an unprepared call: a fixed line, so the block is the same bytes in every session
         pack = NO_PACK_LINE
+    pack = model_pack(pack)
     content: list[dict] = [{"type": "text", "text": PACK_HEADER + pack + TRANSCRIPT_HEADER, "cache_control": dict(EPHEMERAL)}]
     bp2 = bp2_index(len(turns))
     for i, t in enumerate(turns):
@@ -402,10 +417,13 @@ def statement_tail(text: str, lang: str, files: str = "", room: bool = False, ca
         f"Language: {LANG_NAME.get(lang, lang)}\n{_files(files)}"
         "STATEMENT CHECK. The turn below is probably not a question. The answer format above does not apply until "
         "you have decided what the turn is. Write as the first line either KIND: question or KIND: statement.\n"
-        + OWNER.fill("KIND: question when the speaker asks or invites {owner} to explain, describe or tell something, even without "
+        + OWNER.fill("Decide from the CURRENT TURN alone, never from an earlier question in the transcript: an earlier question "
+                     "does not make this turn a question.\n"
+                     "KIND: question when the speaker asks or invites {owner} to explain, describe or tell something, even without "
                      "a question mark (\"tell me about ...\", \"walk me through ...\", \"I would like to hear how ...\"). Then "
                      "continue with the normal answer lines: SAY, two \"- \" lines, BANK.\n"
-                     "KIND: statement for everything else: a greeting, a pleasantry, an announcement, a remark, thanks, small talk. "
+                     "KIND: statement for everything else: a greeting, a pleasantry, an announcement, a remark, thanks, small talk, "
+                     "a goodbye, a cut-off phrase that asks nothing yet, and an answer to a question {owner} asked. "
                      "Then write one line only: SAY: <a brief acknowledgement {owner} can say, first person, at most ")
         + f"{STATEMENT_SAY_WORDS} words>, or the single word NONE. Write NONE unless the speaker expects a reply "
         "(a greeting, a thank-you, a request for permission, a how-are-you). No points, no BANK line.\n"

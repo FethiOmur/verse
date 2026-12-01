@@ -103,6 +103,14 @@ class Config:
     s_min_gap_s: float = 0.300
     s_max_per_turn: int = 6          # cost bound per turn (not in the plan; ~$0.0004 per extra call)
     match_max_edit: int = 3          # token edit distance for "S input fits the endpoint text"
+    # ... and the S input must cover the final text: hold every one of its content words (me.content_words), or, on a final text
+    # of 8+ words (engine S_COVER_RESPELL_MIN_WORDS), lack just one of them and be within this share of its length in token
+    # edits (engine `s_covers`: a respelled word). A 4-word partial is within 3 edits of a 7-word question whose last words carry
+    # its meaning ("so do you still" vs "so do you still use Kotlin daily"); then F answers.
+    s_keep_max_edit_share: float = 0.2
+    # Statement probe: a `KIND: question` verdict is taken only when the turn has at least this many content words; a cut-off
+    # phrase ("and then we we can") has nothing to answer, and an answer to it comes from an older question.
+    probe_question_min_content_words: int = 3
     # D
     d_stable_s: float = 0.700
     d_min_words: int = 4
@@ -245,6 +253,20 @@ class Config:
     # statement/fragment whose cue never showed). A single evaluation is enough there (the consecutive-partials gate
     # exists against premature locks on short prefixes; a closed turn has no prefix). The hit goes through `_late_hit`.
     embed_final_pass: bool = True
+    # Question heads on the final pass (embed.question_heads, 2026-12-02): the first `embed_head_words` words from each of the
+    # last `embed_head_cap` question anchors of the closed turn, each followed by at least `embed_head_min_trail` more words,
+    # scored with the same gates as the whole turn and the clause. Long spoken turns keep talking after the question, and the
+    # clause (which runs to the end of the turn) falls under the threshold while a short head passes. Chosen by replay over
+    # three recorded calls (real model; every closed turn's final text, partials approximated by word prefixes; 319 remote
+    # turns, hand labels). Added final-pass hits right / wrong over the current rule (cap 4, 3 trailing words):
+    #   6 words 2/0 (with every anchor instead of 4: 3/1) | 7 words 2/1 | 8 words 2/0 | 9 words 3/0 | 10 words 2/0
+    # 9 words with 0-2 trailing words adds a near miss on a turn that ends with its question; the trailing floor also keeps out
+    # the prefix spikes of off-bank questions (embed.question_heads). The scores move by about 0.03 per word, so the length is
+    # a measured choice, not a round number. About 19 ms per head on the GPU, at most 4 heads per closed turn.
+    embed_heads: bool = True
+    embed_head_words: int = 9
+    embed_head_cap: int | None = 4
+    embed_head_min_trail: int = 3      # words of the turn after a head: a head that is nearly the whole turn is a prefix of it
     # The me layer (docs/specs/2026-10-16-verse-anytime-calls-design.md 2.2): retrieval of chunks of his files for a remote turn
     # (same partials as the bank matcher, on the same embedding thread), and the unprepared / room / card-now rules.
     # cosine floor of a chunk. The real model's background similarity is high: on the Dana fixtures (13 chunks, 9 questions

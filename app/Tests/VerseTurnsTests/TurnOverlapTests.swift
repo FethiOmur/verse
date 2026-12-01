@@ -187,6 +187,37 @@ final class TurnAssemblyTests: XCTestCase {
         XCTAssertEqual(remote[1].continues, "r1")
     }
 
+    /// Every partial of a piece carries the `continues` its closing turn carries (decided when the piece opens); the partials
+    /// of a turn that continues nothing carry none.
+    func testPartialsCarryTheSameContinuesAsTheirTurn() async {
+        let engine = TurnEngine(config: TurnConfig(), bank: .empty, facts: .empty)
+        var out: [TurnEngine.Timed] = []
+        // the first update of each piece is cut off mid-clause (a fragment waits 1.2 s), so the next one lands in the same turn
+        out += await engine.ingestTimed(ev("what was the hardest part of", at: 1.2, start: 0.0))
+        out += await engine.ingestTimed(ev("what was the hardest part of that project", at: 2.0, start: 0.0))
+        out += await engine.advance(to: 2.9)
+        out += await engine.ingestTimed(ev("for your own work and", at: 3.5, start: 3.0))
+        out += await engine.ingestTimed(ev("for your own work specifically", at: 4.0, start: 3.0))
+        out += await engine.advance(to: 6.0)
+        let turnContinues = Dictionary(uniqueKeysWithValues: out.turnFields.map { ($0.id, $0.continues) })
+        XCTAssertEqual(turnContinues.count, 2)
+        let partials = out.compactMap { t -> (id: String, continues: String?)? in
+            if case .partial(let id, _, _, _, _) = t.event { return (id, t.continues) }
+            return nil
+        }
+        XCTAssertEqual(partials.filter { $0.id == "r1" }.count, 2)
+        XCTAssertEqual(partials.filter { $0.id == "r2" }.count, 2)
+        for p in partials {
+            XCTAssertEqual(p.continues, turnContinues[p.id] ?? nil, "partial of \(p.id)")
+        }
+        XCTAssertEqual(partials.last?.continues, "r1")
+        XCTAssertNil(partials.first?.continues)
+        XCTAssertTrue(out.allSatisfy { t in
+            if case .partial = t.event { return t.closedBy == nil }
+            return true
+        }, "a partial never carries closed_by")
+    }
+
     /// The same with a backchannel me turn in between: still a continuation.
     func testBackchannelMeTurnInBetweenKeepsTheContinuation() async {
         let engine = TurnEngine(config: TurnConfig(), bank: .empty, facts: .empty)
@@ -327,15 +358,23 @@ final class TurnAssemblyWireTests: XCTestCase {
         XCTAssertEqual(row?["closed_by"] as? String, "me_hold")
     }
 
-    /// No fields: the line is exactly today's; a partial never carries them.
+    /// No fields: the line is exactly today's. A partial carries `continues` (never `closed_by`), and nothing without it.
     func testLinesWithoutFieldsAreUnchanged() {
         let ev = OutboundEvent.turn(turnID: "r1", speaker: .remote, text: "what is your notice period", addressee: .me, tAudioEnd: 2.0, kind: .question)
         let plain = TurnEngine.Timed(at: 2.3, event: ev, lang: "en")
         XCTAssertTrue(VerseRunner.turnFields(plain).isEmpty)
         XCTAssertEqual(VerseRunner.wireLine(ev, lang: "en", fields: [:]), ev.jsonLine(lang: "en"))
-        let partial = TurnEngine.Timed(at: 1.0, event: .partial(turnID: "r1", speaker: .remote, text: "what is", cue: true, tAudioEnd: 1.0),
-                                       continues: "r0", closedBy: .quiet)
-        XCTAssertTrue(VerseRunner.turnFields(partial).isEmpty)
+        let partialEvent = OutboundEvent.partial(turnID: "r1", speaker: .remote, text: "what is", cue: true, tAudioEnd: 1.0)
+        let partial = TurnEngine.Timed(at: 1.0, event: partialEvent, continues: "r0", closedBy: .quiet)
+        XCTAssertEqual(VerseRunner.turnFields(partial), ["continues": "r0"], "a partial never says why it closed")
+        let po = object(VerseRunner.wireLine(partialEvent, lang: "en", fields: VerseRunner.turnFields(partial)))
+        XCTAssertEqual(po["continues"] as? String, "r0")
+        XCTAssertEqual(po["type"] as? String, "partial")
+        XCTAssertNil(po["closed_by"])
+        let plainPartial = TurnEngine.Timed(at: 1.0, event: partialEvent, lang: "en")
+        XCTAssertTrue(VerseRunner.turnFields(plainPartial).isEmpty)
+        XCTAssertEqual(VerseRunner.wireLine(partialEvent, lang: "en", fields: VerseRunner.turnFields(plainPartial)), partialEvent.jsonLine(lang: "en"),
+                       "a partial that continues nothing is today's line")
         let closed = TurnEngine.Timed(at: 2.3, event: ev, lang: "en", closedBy: .quiet)
         let o = object(VerseRunner.wireLine(ev, lang: "en", fields: VerseRunner.turnFields(closed)))
         XCTAssertEqual(o["closed_by"] as? String, "quiet")

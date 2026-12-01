@@ -205,7 +205,8 @@ public actor TurnEngine {
         /// The words that set the question cue of a `partial` or `turn`, and whether the cue is unambiguous (nil: no cue).
         public var cue: CueMatch? = nil
         /// A remote `turn` that goes on with the previous remote turn (`continues` on the wire): it started soon after that
-        /// turn's audio ended and the owner said nothing of substance in between. nil for every other event.
+        /// turn's audio ended and the owner said nothing of substance in between. The `partial`s of that turn carry the same
+        /// value (decided when the turn opens). nil for every other event.
         public var continues: String? = nil
         /// Why a `turn` closed (`closed_by` on the wire); nil for every other event.
         public var closedBy: TurnCloseReason? = nil
@@ -270,6 +271,9 @@ public actor TurnEngine {
     private var remote: Turn?
     private var me: Turn?
     private var closedRemote: Closed?
+    /// The same memory for the microphone channel: its recognizer also repeats a closed me turn's words at the start of
+    /// later results.
+    private var closedMe: Closed?
     private var remoteCount = 0
     private var meCount = 0
     private var lastMeEnd: TimeInterval?
@@ -324,7 +328,7 @@ public actor TurnEngine {
     ///
     /// Call `flush(at:)` first: it closes the turns that are open, so no partial of the old pipeline is left to be continued
     /// by the new one. What this drops is only what could mistake the new recognizer's first words for a continuation of the
-    /// old one: the memory of the last closed remote turn (`closedRemote`, which strips repeated words) and an unsent follow
+    /// old one: the memory of the last closed turn of each channel (`closedRemote`, `closedMe`, which strip repeated words) and an unsent follow
     /// partial. Nil leaves a setting as it is.
     public func reconfigure(lang: String? = nil, roomMode: Bool? = nil, roomAuto: RoomAuto? = nil, emitMePartials: Bool? = nil) {
         let langChanged = lang.map { $0 != config.lang } ?? false
@@ -338,6 +342,7 @@ public actor TurnEngine {
             topic = TopicTrigger(config: config, bank: bank, bankMatches: matcher, facts: facts)
         }
         closedRemote = nil
+        closedMe = nil
         lastRemoteSent = nil
         mePartialSent = ""
     }
@@ -490,37 +495,8 @@ public actor TurnEngine {
         // when both talk at once, every event of one side used to close the other side's turn, which chopped a question
         // into pieces and the owner's answer into duplicate me turns (two-track replay, eval/twotrack/t01.json).
 
-        var (start, end, body) = (e.audioStart, e.audioEnd, text)
-
-        // Which earlier words does this result repeat? Cumulative results keep the words of a turn that is already
-        // closed at their start; a turn opened by such a result remembers them and strips them from every update.
-        var prefix: (tokens: [String], below: Double)?
-        var fromClosed = false
-        if let turn = remote, let p = turn.stripPrefix {
-            prefix = (p, turn.stripBelow)
-        } else if remote == nil, let closed = closedRemote {
-            // Late recognizer output for a turn that is already closed (the final that settles it, a correction).
-            if end <= closed.audioEnd + Self.slack { return out }
-            prefix = (closed.tokens, closed.audioEnd)
-            fromClosed = true
-        }
-        var stripped: (tokens: [String], below: Double)?
-        if let p = prefix, start < p.below - Self.slack {
-            // The result repeats the closed turn from its first word, or (late output that starts inside it) its last words.
-            var cut: (tokens: [String], rest: String)?
-            if let rest = Self.dropPrefix(body, prefix: p.tokens, lang: config.lang) {
-                cut = (p.tokens, rest)
-            } else if fromClosed, let tail = Self.dropTailOverlap(body, closed: p.tokens, lang: config.lang) {
-                cut = (tail.overlap, tail.rest)
-            }
-            if let cut {
-                if cut.rest.isEmpty { return out }          // nothing new beyond the closed turn
-                body = cut.rest
-                start = max(start, p.below)
-                end = max(end, start)
-                stripped = (cut.tokens, p.below)
-            }
-        }
+        guard case let .new(start, end, body, stripped) = stripRepeated(start: e.audioStart, end: e.audioEnd, body: text,
+                                                                         open: remote, closed: closedRemote) else { return out }
 
         if remote == nil {
             remoteCount += 1
@@ -550,6 +526,51 @@ public actor TurnEngine {
         return out + applyRemote(&turn, start: start, end: end, body: body, e: e)
     }
 
+    /// What a recognizer result adds beyond the words of the channel's last closed turn (`stripRepeated`).
+    private enum Fresh {
+        /// Nothing: late output of the closed turn (the final that settles it, a correction), or only its words again.
+        case repeated
+        /// The result's new words and their audio range; `stripped` is the closed turn's words cut from its start, which the
+        /// turn it opens keeps cutting from every later update of the same cumulative result.
+        case new(start: Double, end: Double, body: String, stripped: (tokens: [String], below: Double)?)
+    }
+
+    /// Which earlier words does this result repeat? A recognizer's cumulative results keep the words of a turn that is
+    /// already closed at their start (the turn closed in a pause, the recognizer went on with the same segment); a turn
+    /// opened by such a result remembers them and strips them from every update. Both channels use it: `open` and `closed`
+    /// are the channel's open turn and the memory of its last closed one.
+    private func stripRepeated(start: Double, end: Double, body: String, open: Turn?, closed: Closed?) -> Fresh {
+        var (start, end, body) = (start, end, body)
+        var prefix: (tokens: [String], below: Double)?
+        var fromClosed = false
+        if let turn = open, let p = turn.stripPrefix {
+            prefix = (p, turn.stripBelow)
+        } else if open == nil, let closed {
+            // Late recognizer output for a turn that is already closed (the final that settles it, a correction).
+            if end <= closed.audioEnd + Self.slack { return .repeated }
+            prefix = (closed.tokens, closed.audioEnd)
+            fromClosed = true
+        }
+        var stripped: (tokens: [String], below: Double)?
+        if let p = prefix, start < p.below - Self.slack {
+            // The result repeats the closed turn from its first word, or (late output that starts inside it) its last words.
+            var cut: (tokens: [String], rest: String)?
+            if let rest = Self.dropPrefix(body, prefix: p.tokens, lang: config.lang) {
+                cut = (p.tokens, rest)
+            } else if fromClosed, let tail = Self.dropTailOverlap(body, closed: p.tokens, lang: config.lang) {
+                cut = (tail.overlap, tail.rest)
+            }
+            if let cut {
+                if cut.rest.isEmpty { return .repeated }    // nothing new beyond the closed turn
+                body = cut.rest
+                start = max(start, p.below)
+                end = max(end, start)
+                stripped = (cut.tokens, p.below)
+            }
+        }
+        return .new(start: start, end: end, body: body, stripped: stripped)
+    }
+
     private func applyRemote(_ turn: inout Turn, start: Double, end: Double, body: String, e: TranscriptEvent) -> [Timed] {
         let changed = Self.apply(&turn, start: start, end: end, text: body, isFinal: e.isFinal, now: now)
         turn.lastResult = max(turn.lastResult, e.emittedAt)
@@ -561,8 +582,11 @@ public actor TurnEngine {
         turn.cue = match != nil
         remote = turn
         let sendsCue = turn.cue && roomAutoAllows(turn.text, lang: lang)
+        // `continues` is decided when the turn opens (`continuation(startingAt:)`) and never changes, so every partial carries
+        // the same value its closing `turn` will.
         out.append(Timed(at: now, event: .partial(turnID: turn.id, speaker: remoteSpeaker, text: turn.text,
-                                                  cue: sendsCue, tAudioEnd: e.audioEnd), lang: lang, cue: sendsCue ? match : nil))
+                                                  cue: sendsCue, tAudioEnd: e.audioEnd), lang: lang, cue: sendsCue ? match : nil,
+                         continues: turn.continues))
         // Fact chips: once per fact per turn.
         for c in facts.chips(in: turn.text) where !turn.chipIDs.contains(c.id) {
             turn.chipIDs.insert(c.id)
@@ -736,6 +760,11 @@ public actor TurnEngine {
             if let m = me, let first = m.segments.first, abs(first.start - e.audioStart) < 0.4 { discardMe() }
             return out
         }
+        // The microphone recognizer goes on delivering cumulative text for the segment of a me turn that already closed (it
+        // closes after `meEndpointMs` without a result, in a pause): only the words beyond that turn are new. Late output with
+        // nothing new is neither a new me turn nor the owner starting to talk.
+        guard case let .new(start, end, body, stripped) = stripRepeated(start: e.audioStart, end: e.audioEnd, body: text,
+                                                                         open: me, closed: closedMe) else { return out }
         // The owner starts talking: the remote question is over, right now. Only the first event of a me turn does this;
         // the later events of the same utterance (the owner talking over the interviewer) leave the remote turn alone.
         // Exception: a result that is mostly words the remote channel said nearby may be the remote voice coming out of the
@@ -745,19 +774,21 @@ public actor TurnEngine {
         // A backchannel ("yeah"), or one word while her audio is still going, is not the owner taking the floor: the remote
         // turn stays open until the me turn grows into more (then the same rule as for a first result applies).
         if me == nil, remote != nil {
-            if isSoftOwnerResult(text) {
+            if isSoftOwnerResult(body) {
                 remoteCloseDeferred = true
             } else {
-                out += ownerStarts(text: text, start: e.audioStart, end: e.audioEnd)
+                out += ownerStarts(text: body, start: start, end: end)
             }
         }
         if me == nil {
             meCount += 1
-            me = Turn(id: "m\(meCount)", startedAt: now, lastChange: now, lastResult: now)
+            var t = Turn(id: "m\(meCount)", startedAt: now, lastChange: now, lastResult: now)
+            if let p = stripped { t.stripPrefix = p.tokens; t.stripBelow = p.below }
+            me = t
             mePartialSent = ""
         }
         guard var turn = me else { return out }
-        _ = Self.apply(&turn, start: e.audioStart, end: e.audioEnd, text: text, isFinal: e.isFinal, now: now)
+        _ = Self.apply(&turn, start: start, end: end, text: body, isFinal: e.isFinal, now: now)
         turn.lastResult = max(turn.lastResult, e.emittedAt)
         me = turn
         if remoteCloseDeferred, remote != nil, let first = turn.segments.first, !isSoftOwnerResult(turn.text) {
@@ -809,7 +840,11 @@ public actor TurnEngine {
         remoteCloseDeferred = false
         lastMeEnd = turn.lastChange
         remoteSinceMe = 0
-        guard !Text.tokens(turn.text, lang: config.lang).isEmpty else { return [] }
+        let tokens = Text.tokens(turn.text, lang: config.lang)
+        // As `closeRemote`: the words the turn stripped stay in front, so a chain of me turns cut from one cumulative
+        // recognizer result is stripped again.
+        closedMe = Closed(tokens: (turn.stripPrefix ?? []) + tokens, audioEnd: turn.audioEnd)
+        guard !tokens.isEmpty else { return [] }
         if substantiveWords(turn.text) >= config.continueBreakWords { ownerSpokeSinceRemote = true }
         let lang = turnLang(turn.text)
         return [Timed(at: t, event: .turn(turnID: turn.id, speaker: .me, text: turn.text, addressee: .unknown, tAudioEnd: turn.audioEnd,

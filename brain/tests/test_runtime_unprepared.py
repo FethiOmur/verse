@@ -225,7 +225,9 @@ def test_room_turn_needs_six_words_and_the_setting_on(tmp_path):
 
 def test_room_partials_with_a_cue_speculate_and_the_turn_selects(tmp_path):
     async def go():
-        b, t, em, _ = make(tmp_path, embedder=False)
+        # the S on an early partial stays selectable (the S coverage rule, engine `s_covers`, is relaxed: this is about the room
+        # mic feeding the remote pipeline)
+        b, t, em, _ = make(tmp_path, embedder=False, s_keep_max_edit_share=1.0)
         await start(b, session_dir(tmp_path), me=me_spec(), **room())
         words = "what is the hardest bug you fixed in production".split()
         for n in range(4, len(words) + 1):

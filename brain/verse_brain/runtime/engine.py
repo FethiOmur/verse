@@ -76,8 +76,8 @@ from pathlib import Path
 from typing import Callable
 
 from ..prep.model import Usage, spend_usd
-from .embed import (PREFIX, Embedder, EmbedPath, EmbedUnavailable, Job, MatchState, Result, Scores, gates_ok, question_clause,
-                    step)
+from .embed import (PREFIX, Embedder, EmbedPath, EmbedUnavailable, Job, MatchState, Result, Scores, gate_failed, gates_ok,
+                    question_anchors, question_clause, question_heads, step)
 from .events import CARD_CHARS, CARD_FULL_CHARS, EventLog, clip
 from .follow import (Covered, Diverged, Ended, FollowMachine, NeedEmbed, Refresh, clean_line, score_matrix)
 from .lines import LineAssembler
@@ -155,18 +155,129 @@ TAIL_CUE_AUX = frozenset("do does did can could would will is are have has shoul
 TAIL_CUE_SUBJECTS = frozenset("you we they i he she it there".split())
 
 
-def adds_content(piece: str, chain: str) -> bool:
-    """True when `piece`, a continuation of the utterance `chain`, says something the chain does not: at least TAIL_MIN_NEW_WORDS
-    content words (me.content_words: stopwords and words under 3 letters left out, plurals folded) that the chain does not hold,
-    or a question cue the chain does not have yet (a TAIL_CUE_WORDS word, or an auxiliary followed by a subject)."""
+# An anaphoric request for more on what was just asked ("could you say a bit more about that", "tell me more about it"): the
+# piece points back with an anaphor, asks with an elaboration word, and every content word it adds is a generic-ask word. The
+# card on screen already answers it (D's points go deeper), so it is a tail even though "can you" / "tell" count as cues. Kept
+# to elaboration words: "why is that" (a new question word, no elaboration word) still re-answers.
+TAIL_ANAPHORS = frozenset("that it this those them".split())
+TAIL_ELABORATE = frozenset("tell explain describe elaborate talk share expand more example examples detail details".split())
+TAIL_GENERIC_ASK = TAIL_ELABORATE | frozenset("bit little give say know please quick quickly briefly".split())
+# A piece Swift sent as statement or fragment with no question cue of its own ("okay so that all works for you then that's
+# good", a remark cut off by a pause) continues the question on screen without asking anything: the card stays. That holds for
+# a piece with fewer than TAIL_MIN_NEW_WORDS new content words, and for one with up to TAIL_STATEMENT_MAX_NEW that reads as a
+# remark (`_remark`: a first-person word or an acknowledgement after its leading fillers). A piece with 4+ new content words and
+# neither ("and then Docker Kubernetes and Terraform as well") may be an elliptical follow-up: it re-answers, as before the rule.
+# A long statement full of new content moved on and gets its own card (a recorded call had both: two short remarks that
+# re-answered the old question, and a 50-word closing statement whose new card fitted it). English only: an Italian or Turkish
+# yes/no question has no cue word the rule could see ("ha avuto esperienza con ...").
+TAIL_STATEMENT_MAX_NEW = 8
+TAIL_STATEMENT_LANGS = ("en",)
+TAIL_REMARK_WORDS = frozenset("""i i'm i'll i've i'd me my myself
+okay ok good great perfect exactly nice cool fine sure understood alright yeah yes awesome excellent""".split())
+# Leading fillers a piece may open with before what it says ("okay so", "um and then"); `_remark` and `elliptical_opener`
+# look past them.
+TAIL_LEAD_FILLERS = frozenset("okay ok so um uh er erm hmm yeah yes well alright then now and also or plus".split())
+# An elliptical follow-up addressed to the listener asks a new question without a question word or an auxiliary: "and your
+# experience with X", "what about the frontend", "and then the same for the backend", "as for the salary". After the leading
+# fillers the piece opens with one of TAIL_OPENERS, or with "your"/"yourself" right after a conjunction (TAIL_OPENER_CONJ: "and
+# your", not "okay so your CV is with us"). Counts as the piece's own question cue (`own_cue`).
+TAIL_OPENERS = frozenset({("what", "about"), ("how", "about"), ("same", "for"), ("same", "with"), ("as", "for")})
+TAIL_OPENER_CONJ = frozenset("and or also plus".split())
+# ... and a request for permission is a question even without a cue word ("I'll send it over if that's okay with you").
+TAIL_PERMISSION = tuple(tuple(p.split()) for p in (
+    "okay for you", "ok for you", "fine for you", "okay with you", "ok with you", "fine with you", "if you don't mind",
+    "if that's okay", "if that's ok", "if that's fine", "if that's alright",
+    "is that okay", "is that ok", "is that fine", "is that alright", "would that be okay", "would that work"))
+
+
+def _aux_pairs(words: list[str]) -> list[tuple[str, str]]:
+    """The (auxiliary, subject) pairs in question order ("do you", "is there"). A stutter in statement order is no question:
+    in "I should I should check" the pair ("should", "i") follows the same subject ("I should | I"), so it is left out."""
+    out = []
+    for i, (a, s) in enumerate(zip(words, words[1:])):
+        if a in TAIL_CUE_AUX and s in TAIL_CUE_SUBJECTS and not (i > 0 and words[i - 1] == s):
+            out.append((a, s))
+    return out
+
+
+def _permission(words: list[str]) -> set[tuple[str, ...]]:
+    """The TAIL_PERMISSION phrases in `words`."""
+    return {p for p in TAIL_PERMISSION for i in range(len(words) - len(p) + 1) if tuple(words[i:i + len(p)]) == p}
+
+
+def _lead(words: list[str]) -> int:
+    """The number of leading TAIL_LEAD_FILLERS words of `words`."""
+    i = 0
+    while i < len(words) and words[i] in TAIL_LEAD_FILLERS:
+        i += 1
+    return i
+
+
+def elliptical_opener(text: str) -> bool:
+    """`text` opens, after its leading fillers, as an elliptical follow-up addressed to the listener (TAIL_OPENERS, or a
+    conjunction followed by "your"/"yourself"): "and your notice period", "okay what about the frontend", "and then the same
+    for the backend"."""
+    words = tokens(text)
+    i = _lead(words)
+    rest = words[i:]
+    if rest[:2] == ["the", "same"]:
+        rest = rest[1:]
+    if tuple(rest[:2]) in TAIL_OPENERS:
+        return True
+    return i > 0 and words[i - 1] in TAIL_OPENER_CONJ and rest[:1] in (["your"], ["yourself"])
+
+
+def _remark(words: list[str]) -> bool:
+    """`words` read as a remark: a TAIL_REMARK_WORDS word (first person, acknowledgement) after the leading fillers."""
+    return any(w in TAIL_REMARK_WORDS for w in words[_lead(words):])
+
+
+def own_cue(piece: str) -> bool:
+    """`piece` carries a question cue of its own (whatever the chain before it holds): a TAIL_CUE_WORDS word, an auxiliary in
+    question order (`_aux_pairs`), a request for permission (TAIL_PERMISSION) or an elliptical opener (`elliptical_opener`)."""
+    words = tokens(piece)
+    return (any(w in TAIL_CUE_WORDS for w in words) or bool(_aux_pairs(words)) or bool(_permission(words))
+            or elliptical_opener(piece))
+
+
+def tail_reason(piece: str, chain: str, piece_kind: str | None = None, lang: str | None = "en") -> str | None:
+    """Why `piece`, a continuation of the utterance `chain` whose answer is on screen, is a tail that keeps that card, or None
+    when it says something new and the joined question is answered again:
+    - "anaphoric_ask": an anaphoric request for elaboration (TAIL_ANAPHORS + TAIL_ELABORATE, every new content word generic);
+    - "statement_no_cue": Swift sent the piece as statement or fragment (`piece_kind`), it has no question cue of its own
+      (`own_cue`, elliptical openers included) and either fewer than TAIL_MIN_NEW_WORDS new content words, or fewer than
+      TAIL_STATEMENT_MAX_NEW and it reads as a remark (`_remark`) (English only);
+    - "no_new_content": fewer than TAIL_MIN_NEW_WORDS content words (me.content_words: stopwords and words under 3 letters left
+      out, plurals and contractions folded) that the chain does not hold, and no question cue the chain does not have yet (a
+      TAIL_CUE_WORDS word, an auxiliary followed by a subject (`_aux_pairs`), a request for permission, or an elliptical opener
+      with at least one new content word: "and your salary")."""
     new = content_words(piece) - content_words(chain)
-    if len(new) >= TAIL_MIN_NEW_WORDS:
-        return True
     words, seen = tokens(piece), tokens(chain)
-    seen_set, seen_pairs = set(seen), set(zip(seen, seen[1:]))
+    seen_set = set(seen)
+    new_wh = any(w in TAIL_CUE_WORDS and w not in TAIL_ELABORATE and w not in seen_set for w in words)
+    if (not new_wh and any(w in TAIL_ANAPHORS for w in words) and any(w in TAIL_ELABORATE for w in words)
+            and new <= TAIL_GENERIC_ASK):
+        return "anaphoric_ask"
+    if (piece_kind in ("statement", "fragment") and (lang or "en") in TAIL_STATEMENT_LANGS and not own_cue(piece)
+            and (len(new) < TAIL_MIN_NEW_WORDS or (len(new) < TAIL_STATEMENT_MAX_NEW and _remark(words)))):
+        return "statement_no_cue"
+    if len(new) >= TAIL_MIN_NEW_WORDS:
+        return None
     if any(w in TAIL_CUE_WORDS and w not in seen_set for w in words):
-        return True
-    return any(a in TAIL_CUE_AUX and s in TAIL_CUE_SUBJECTS and (a, s) not in seen_pairs for a, s in zip(words, words[1:]))
+        return None
+    if new and elliptical_opener(piece):
+        return None
+    seen_pairs = set(zip(seen, seen[1:]))
+    if any(p not in seen_pairs for p in _aux_pairs(words)):
+        return None
+    if _permission(words) - _permission(seen):
+        return None
+    return "no_new_content"
+
+
+def adds_content(piece: str, chain: str, piece_kind: str | None = None, lang: str | None = "en") -> bool:
+    """True when `piece`, a continuation of the utterance `chain`, says something the chain does not (`tail_reason` is None)."""
+    return tail_reason(piece, chain, piece_kind, lang) is None
 
 _WORD = re.compile(r"[\w']+", re.UNICODE)
 
@@ -243,6 +354,29 @@ def verdict_text_ok(judged: str, final: str) -> bool:
     return True
 
 
+# `s_covers`: a final text shorter than this is covered only when the S input holds every one of its content words
+S_COVER_RESPELL_MIN_WORDS = 8
+
+
+def s_covers(s_input: str, final: str, max_edit_share: float) -> bool:
+    """True when a speculative call's input `s_input` covers the turn's final text. An S card is kept at the endpoint only then.
+    Rule: the S input holds every content word of the final text (me.content_words); or the final text has at least
+    S_COVER_RESPELL_MIN_WORDS words, the S input lacks exactly one of its content words, and the token edit distance between
+    the two is at most `max_edit_share` of the final text's length. On a question that long a single differing word within
+    the share is the recognizer respelling a word between partial and final ("Cotlin" / "Kotlin"); on a shorter one the missing
+    word may be what it asks ("how long have you used" for "how long have you used Kotlin": 1 edit of 6 words, but the
+    question is about Kotlin), and a partial that lacks several content words ("so do you still" for "so do you still use
+    Kotlin daily") lacks the question. A `max_edit_share` of 1 or more turns the rule off: every S input covers (tests about
+    something else than coverage relax it so)."""
+    missing = content_words(final) - content_words(s_input)
+    if not missing or max_edit_share >= 1.0:
+        return True
+    a, b = tokens(s_input), tokens(final)
+    if len(missing) > 1 or len(b) < S_COVER_RESPELL_MIN_WORDS:
+        return False
+    return edit_distance(a, b) <= max_edit_share * len(b)
+
+
 def _num(v: object) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
@@ -287,6 +421,10 @@ class Call:
         self.quiet = quiet                    # a probe that shows nothing unless it says KIND: question (the room route: no acknowledgements)
         self.kind: str | None = None          # None until the KIND line (or, without one, the first text line)
         self.kind_explicit = False            # the kind came from a KIND line (not assumed for a reply without one)
+        # a `KIND: question` verdict is taken only when this is True (engine `_endpoint_statement`: the turn has enough content
+        # words); otherwise the probe is demoted to a silent statement (`demoted`)
+        self.question_ok = True
+        self.demoted = False
         self.kind_known = asyncio.Event()
         self.points: list[str] = []
         # the size class of the question (runtime/size.py): the points beyond its cap are dropped when the lines are parsed
@@ -480,6 +618,10 @@ class Call:
                 verdict = line[5:].strip().lower()
                 self.kind = "question" if verdict.startswith("question") else "statement"
                 self.kind_explicit = verdict.startswith(("question", "statement"))   # `KIND: unsure` is no statement verdict
+                if self.kind == "question" and not self.question_ok:
+                    # too few content words to ask anything (a cut-off phrase): no answer card, and no acknowledgement either
+                    # (what follows the verdict is an answer, not an acknowledgement line)
+                    self.kind, self.kind_explicit, self.quiet, self.demoted = "statement", False, True, True
                 self.kind_known.set()
                 if self.kind == "question":
                     # the SAY and point lines may follow in the same chunk, before any waiter runs: the follow machine must
@@ -615,6 +757,11 @@ class TurnState:
     piece_text: str = ""                # this piece's own words (`final_text` is the joined chain)
     chain_text: str = ""                # the earlier pieces' joined words
     tail_of: str | None = None          # a continuation that added nothing: the turn whose card on screen answers it
+    piece_kind: str | None = None       # the kind Swift sent for this piece alone (`kind` becomes the chain's strongest)
+    # `partial.continues`: the earlier remote turn this still open piece continues. Its partials hold only the piece's own few
+    # words, so the paraphrase matcher does not score them (`_embed_partial`); the final pass judges the joined text.
+    continues: str | None = None
+    embed_skip_logged: bool = False
 
 
 def _follow_safe(fn):
@@ -1592,6 +1739,7 @@ class Brain:
         st.cue = bool(msg.get("cue"))
         st.room = st.room or msg.get("speaker") == "room"
         st.lang = msg_lang(msg) or st.lang
+        st.continues = turn_continues(msg) or st.continues
         if text != st.partial:
             st.partial = text
             st.partial_changed = now
@@ -1683,6 +1831,17 @@ class Brain:
             return                                         # no bank (an unprepared call): the matcher is idle
         if st.bank_hit is not None and st.bank_hit.via != "embed":   # Swift's n-gram already hit this turn
             return
+        if st.continues is not None:
+            # A continuation piece: its own few words carry none of the question it continues ("can you say more about
+            # that" scored alone matched an unrelated prepared opener). Both partial lanes stay off; the final pass scores
+            # the joined text once the turn closes.
+            st.embed_match.reset()
+            st.embed_clause.reset()
+            e.drop(st.turn_id)
+            if not st.embed_skip_logged:
+                st.embed_skip_logged = True
+                self._ev("embed_skip", turn=st.turn_id, reason="continues", of=st.continues)
+            return
         if not st.cue or len(tokens(st.partial)) < self.config.embed_min_words:
             st.embed_match.reset()
             st.embed_clause.reset()
@@ -1706,9 +1865,34 @@ class Brain:
             return
         st.embed_final_queued = True
         self.emitter.metric(st.turn_id, "embed_final_queued", kind=st.kind, words=len(tokens(st.final_text)))
-        # the final text is the joined chain when the turn continues earlier pieces: its clause may open in an earlier piece
-        e.submit(st.turn_id, st.final_text, final=True,
-                 clause=question_clause(st.final_text, self._lang(st), self.config.embed_min_words))
+        # the final text is the joined chain when the turn continues earlier pieces: its clause and heads may open in an
+        # earlier piece (a question cut in two). When this piece holds a question anchor of its own, its heads start there:
+        # a head from the earlier piece's question would score that older question again.
+        lang, mw = self._lang(st), self.config.embed_min_words
+        first = 0
+        if st.pieces and st.chain_text:
+            n_chain = len(st.chain_text.split())
+            if any(a >= n_chain for a in question_anchors(st.final_text, lang)):
+                first = n_chain
+        e.submit(st.turn_id, st.final_text, final=True, clause=question_clause(st.final_text, lang, mw),
+                 heads=question_heads(st.final_text, lang, mw, self.config.embed_head_words, self.config.embed_head_cap,
+                                      self.config.embed_head_min_trail, first=first) if self.config.embed_heads else None)
+
+    @staticmethod
+    def _embed_lane(lane: str, at: int, text: str, sc: Scores | None, rule) -> dict:
+        """One lane of an embedding job as the events.jsonl `embed` event records it: where its text starts in the job's text
+        (`at`, word index), its length, the top two entries and their cosines, support, isolation and the first gate that
+        rejected it (`gate`: "ok" when every gate passed, "empty" for a bank with no entry)."""
+        top = sc.top if sc is not None else []
+        s1 = top[0][1] if top else -1.0
+        s2 = top[1][1] if len(top) > 1 else -1.0
+        sup = sc.support if sc is not None else None
+        iso = sc.isolation(rule.isolation_rank) if sc is not None else None
+        gate = "empty" if not top else (gate_failed(rule, s1, s2, sup, iso) or "ok")
+        return {"lane": lane, "at": at, "words": len(tokens(text)), "top": top[0][0] if top else None, "s1": round(s1, 4),
+                "second": top[1][0] if len(top) > 1 else None, "s2": round(s2, 4),
+                "support": None if sup is None else round(sup, 4), "isolation": None if iso is None else round(iso, 4),
+                "gate": gate}
 
     def _on_embed_result(self, job: Job, res: Result) -> None:
         cfg = self.config
@@ -1724,29 +1908,78 @@ class Brain:
                             top=top[0][0] if top else None, score=round(s1, 4), second=round(s2, 4),
                             support=None if sup is None else round(sup, 4), isolation=None if iso is None else round(iso, 4),
                             words=len(tokens(job.text)), accepted=ok, final=job.final, lang=res.lang or self.lang)
+        whole = res.scores if res.scores is not None else Scores(list(top), None)
+        lanes = [self._embed_lane("whole", 0, job.text, whole, rule)]
+        if job.clause is not None:
+            lanes.append(self._embed_lane("clause", job.clause_at, job.clause, res.clause, rule))
+        if job.heads and res.heads:
+            lanes += [self._embed_lane("head", at, h, hs, rule) for (at, h), hs in zip(job.heads, res.heads)]
+        outcome, best = self._embed_decide(job, res, rule, lanes)
+        # events.jsonl: every evaluation with every lane's scores and gate, and what came of it, so a call's bank decisions can
+        # be re-decided afterwards exactly (eval/rescore_bank.py --events)
+        self._ev("embed", turn=job.turn_id, final=job.final, lang=res.lang or self.lang, words=len(tokens(job.text)),
+                 ms=round(res.ms, 1), lanes=lanes, hit=best[0] if best else None, lane=best[2] if best else None,
+                 outcome=outcome)
+
+    def _embed_decide(self, job: Job, res: Result, rule, lanes: list[dict]) -> tuple[str | None, tuple[str, float, str] | None]:
+        """Advance the turn's accept-rule state on one job and show its hit. -> (why the job decided nothing, or None; the hit
+        shown: (bank id, top-1 cosine, lane) or None). `lanes` (the `embed` event's records) get the lane's `hit`."""
+        top = res.top
+        s1 = top[0][1] if top else -1.0
+        s2 = top[1][1] if len(top) > 1 else -1.0
+        sup = res.scores.support if res.scores is not None else None
+        iso = res.scores.isolation(rule.isolation_rank) if res.scores is not None else None
         st = self.ts.get(job.turn_id)
         if st is None:
-            return
+            return "unknown_turn", None
         if st.bank_hit is not None and st.bank_hit.via != "embed":   # a Swift hit landed while this ran
-            return
+            return "ngram_hit", None
         why = self._late_reason(st) if st.finished else "open"
         late = why is None                  # a statement/fragment just closed, nothing newer yet
         if why in ("window", "newer_turn") and not st.rescued:
             self.emitter.metric(st.turn_id, "late_hit_ignored", reason=why, kind=st.kind, via="embed")
         if job.turn_id not in (self.active_remote, self.latest_remote_turn) and not late and not self._regen_current(job.turn_id):   # a newer turn has started
-            return
+            return "newer_turn", None
         if st.finished and (st.addressee == "other" or (st.kind == "fragment" and not late)):
-            return
+            return ("for_others" if st.addressee == "other" else "fragment"), None
         # embed.step: the base lane (`consecutive` partials in a row), the fast lane (one partial far above the threshold), and
         # a closed turn's final text, which needs one evaluation (the consecutive gate guards against locking on a short
         # prefix, and a final text is no prefix).
         hit = step(st.embed_match, rule, top[0][0] if top else None, s1, s2, final=job.final, support=sup, isolation=iso)
-        best = (hit, s1) if hit is not None else None
+        best = (hit, s1, "whole") if hit is not None else None
+        if hit is not None:
+            lanes[0]["hit"] = hit
         chit = self._embed_clause_step(st, job, res, rule)
-        if chit is not None and (best is None or chit[1] > best[1]):
-            best = chit                      # the better of the two lanes' hits
+        if chit is not None:
+            lanes[1]["hit"] = chit[0]
+            if best is None or chit[1] > best[1]:
+                best = (chit[0], chit[1], "clause")      # the better of the lanes' hits
+        hhit = self._embed_head_pick(st, job, res, rule)
+        if hhit is not None:
+            i, bid, score = hhit
+            lanes[(2 if job.clause is not None else 1) + i]["hit"] = bid
+            if best is None or score > best[1]:
+                best = (bid, score, "head")
         if best is not None:
             self._embed_hit(st, best[0], best[1])
+        return None, best
+
+    def _embed_head_pick(self, st: TurnState, job: Job, res: Result, rule) -> tuple[int, str, float] | None:
+        """The question-head lane of a final pass (embed.question_heads): the head with the highest top-1 cosine among those
+        that pass every gate, as (its index in the job's heads, bank id, cosine). A final text needs one evaluation, as in the
+        other lanes; an entry the bank verdict pulled for the turn is not taken."""
+        if not job.final or not job.heads or not res.heads:
+            return None
+        best = None
+        for i, hs in enumerate(res.heads):
+            top = hs.top
+            if not top or top[0][0] in st.rejected_banks:
+                continue
+            s1 = top[0][1]
+            s2 = top[1][1] if len(top) > 1 else -1.0
+            if gates_ok(rule, s1, s2, hs.support, hs.isolation(rule.isolation_rank)) and (best is None or s1 > best[2]):
+                best = (i, top[0][0], s1)
+        return best
 
     def _embed_clause_step(self, st: TurnState, job: Job, res: Result, rule) -> tuple[str, float] | None:
         """The question-clause lane of one job (embed.question_clause): its own accept-rule state, the same gates and step rule
@@ -2113,6 +2346,7 @@ class Brain:
             if row is None or not row.text.strip():
                 return None
             prev_text, pieces, prev_kind = row.text, [cont], "fragment"
+        st.piece_kind = st.kind            # the tail rule reads the piece's own kind (`tail_reason`)
         kinds = {st.kind or "question", prev_kind}
         st.kind = "question" if "question" in kinds else "statement" if "statement" in kinds else "fragment"
         st.pieces = pieces
@@ -2157,21 +2391,25 @@ class Brain:
                 and (f.say_line is not None or (f.done.is_set() and bool(f.points))))
 
     def _tail_drop(self, st: TurnState) -> bool:
-        """A continuation of an utterance whose answer is already on screen that adds no real content (`adds_content`): nothing is
-        launched, the card on screen stays (the owner is reading it) and `call_dropped{reason:"tail"}` says so. The answer is the
-        newest earlier piece that launched one (a piece dropped as a tail itself launched none). True when dropped."""
+        """A continuation of an utterance whose answer is already on screen that asks nothing new (`tail_reason`: no new content,
+        an anaphoric request for elaboration, or a statement/fragment piece with no question cue of its own): nothing is
+        launched, the card on screen stays (the owner is reading it) and `call_dropped{reason:"tail",why}` says so. The answer is
+        the newest earlier piece that launched one (a piece dropped as a tail itself launched none). True when dropped."""
         if not st.supersede_pending:
             return False
         ans = next((self.ts[p] for p in reversed(st.pieces) if p in self.ts and self.ts[p].fast is not None), None)
-        if ans is None or not self._answer_on_screen(ans) or adds_content(st.piece_text, st.chain_text):
+        if ans is None or not self._answer_on_screen(ans):
+            return False
+        why = tail_reason(st.piece_text, st.chain_text, st.piece_kind, self._lang(st))
+        if why is None:
             return False
         st.supersede_pending = False
         st.tail_of = ans.turn_id
         if self.latest_remote_turn == st.turn_id:
             self.latest_remote_turn = ans.turn_id     # the answer on screen is still the current one (its D may retry)
         new = len(content_words(st.piece_text) - content_words(st.chain_text))
-        self.emitter.metric(st.turn_id, "dropped_tail", by=ans.turn_id, new_words=new)
-        self._ev("call_dropped", turn=st.turn_id, tier="F", reason="tail", by=ans.turn_id, launched=False, new_words=new)
+        self.emitter.metric(st.turn_id, "dropped_tail", by=ans.turn_id, new_words=new, why=why)
+        self._ev("call_dropped", turn=st.turn_id, tier="F", reason="tail", by=ans.turn_id, launched=False, new_words=new, why=why)
         return True
 
     def _start_endpoint(self, st: TurnState) -> None:
@@ -2270,15 +2508,19 @@ class Brain:
         best: tuple[int, int] | None = None   # (distance, -seq): closest input wins, the newest on a tie
         chosen: Call | None = None
         size = self._size(st, st.final_text)
+        uncovered: set[int] = set()
         for c in st.s_calls:
             if c.discarded or c.error is not None or c.size != size:     # a speculative card of another size class is not this answer
                 continue
             key = (edit_distance(c.input_tokens, final), -c.seq)
             if key[0] <= cfg.match_max_edit and (best is None or key < best):
+                if not s_covers(c.input_text, st.final_text, cfg.s_keep_max_edit_share):
+                    uncovered.add(id(c))     # close in edits, but the words it is missing carry the question: F answers
+                    continue
                 best, chosen = key, c
         for c in st.s_calls:
             if c is not chosen:
-                c.discard()
+                c.discard("s_uncovered" if id(c) in uncovered else "superseded")
         if chosen is not None and chosen.done.is_set() and chosen.stop_reason == "refusal":
             chosen.discard()
             self._status("refusal", "S declined this turn", turn_id=st.turn_id, id=chosen.id)
@@ -2331,6 +2573,10 @@ class Brain:
                                       card=self._own.visible_lines() if st.room else None, size=size,
                                       card_lines=self._card_lines()),
                                st.turns_before, buffered=False, probe=True, quiet=st.room, size=size)
+        if st.fast is not None:
+            # an elliptical follow-up ("and your notice period then") asks in two content words; a cut-off scrap does not open so
+            st.fast.question_ok = (len(content_words(st.final_text)) >= self.config.probe_question_min_content_words
+                                   or elliptical_opener(st.piece_text or st.final_text))
         self.emitter.metric(st.turn_id, "statement_probe", launched=st.fast is not None)
         if st.fast is None:
             return
@@ -2344,7 +2590,8 @@ class Brain:
                 self._ev("probe", turn=st.turn_id, id=probe.id, verdict="none", error=probe.error.kind if probe.error else None,
                          discarded=probe.discarded or None)
                 return
-            self._ev("probe", turn=st.turn_id, id=probe.id, verdict=probe.kind, room=st.room or None, text=clip(st.final_text))
+            self._ev("probe", turn=st.turn_id, id=probe.id, verdict=probe.kind, room=st.room or None, text=clip(st.final_text),
+                     demoted=probe.demoted or None, content_words=len(content_words(st.final_text)) if probe.demoted else None)
             if probe.kind == "question":
                 self.emitter.metric(st.turn_id, "statement_escalated", id=probe.id)
                 await self._decide_d(st)
@@ -2923,8 +3170,10 @@ class Brain:
 
     def _nudges_load(self) -> None:
         """Tolerant load at start: no file, VERSE_NUDGES=0 or a malformed file all mean no nudges (never BAD_SESSION)."""
+        from .nudges import FLOOR_S     # the floor guard's continuation window (kept local to the nudge path)
         self.nudges = None
         self._nudge_call = None
+        self._nudge_held_call: str | None = None
         if os.environ.get("VERSE_NUDGES") == "0" or self.session is None:
             return
         try:
@@ -2933,7 +3182,7 @@ class Brain:
                 judge = os.environ.get("VERSE_NUDGE_MODEL", "sonnet").strip().lower()
                 self._nudge_route, self._nudge_label = NUDGE_JUDGES.get(judge, NUDGE_JUDGES["sonnet"])
                 sweep = os.environ.get("VERSE_NUDGE_SWEEP", "").strip()
-                self.nudges = NudgeTracker(items, clock=lambda: self._clock(),
+                self.nudges = NudgeTracker(items, clock=lambda: self._clock(), floor_s=FLOOR_S,
                                            **({"sweep_every": max(0, int(sweep))} if sweep.isdigit() else {}))
         except Exception:  # noqa: BLE001
             log.exception("nudges.jsonl could not be loaded; no nudges")
@@ -2960,11 +3209,13 @@ class Brain:
             if self.session is None or self.halted or self.closing or self.stopped.is_set():
                 return
             tid = msg.get("turn_id")
-            res = tr.on_turn(tid, speaker, str(msg.get("text", "")), msg.get("t_audio_end"))
+            res = tr.on_turn(tid, speaker, str(msg.get("text", "")), msg.get("t_audio_end"), closed_by=turn_closed_by(msg))
             for nid in res.retired:
                 self._ev("nudge_retire", id=nid, turn=tid, why="number", cleared=nid in res.clear)
             for nid in res.clear:
                 self.emitter.emit({"type": "nudge_clear", "id": nid})
+            if tr.held is not None:
+                self._nudge_release()     # the owner took the floor, or the money rule retired the held nudge
             ev = res.evaluation
             if ev is None:
                 return
@@ -3037,19 +3288,66 @@ class Brain:
             if self.halted or self.closing or self.stopped.is_set():
                 return
             out = "\n".join(call.summary_lines)
-            fire, reason, info = tr.judge(ev, out)
+            fire, reason, info = tr.judge(ev, out, remote_open=self._nudge_remote_open())
             self._ev("nudge_judge", turn=ev.turn_id, call=call.id, candidates=ev.candidates, result=reason, pick=info.get("id"),
                      quote=clip(info.get("quote") or "", 160), age_s=info.get("age_s"), stop=call.stop_reason,
+                     held=bool(info.get("held")),
                      raw=clip(out, 300), window=clip(" | ".join(f"{sp}: {t}" for sp, t in ev.window), 900))
-            if fire is not None:
-                n = fire.nudge
-                self.emitter.emit({"type": "nudge", "id": n.id, "title": n.title, "lines": list(n.say), "turn_id": fire.turn_id,
-                                   "ttl_s": tr.ttl_s})
-                self._ev("nudge_fire", id=n.id, turn=fire.turn_id, call=call.id, speaker=fire.speaker,
-                         quote=clip(fire.quote, 160), title=n.title)
+            for nid, turn, why in tr.dropped:
+                self._ev("nudge_drop", id=nid, turn=turn, why=why)
+            tr.dropped.clear()
+            if fire is not None and fire.held:
+                # fired by the other side's words while they may still be explaining: shown once the floor is free
+                self._nudge_held_call = call.id
+                self._ev("nudge_hold", id=fire.nudge.id, turn=fire.turn_id, call=call.id, speaker=fire.speaker,
+                         quote=clip(fire.quote, 160))
+                self._spawn(self._nudge_hold_wait(tr))
+            elif fire is not None:
+                self._nudge_show(fire, call.id)
             self._nudge_catch_up()
         except Exception as e:  # noqa: BLE001
             self._nudge_off("judge", e)
+
+    def _nudge_show(self, fire, call_id: str | None, held_s: float | None = None) -> None:
+        tr = self.nudges
+        n = fire.nudge
+        self.emitter.emit({"type": "nudge", "id": n.id, "title": n.title, "lines": list(n.say), "turn_id": fire.turn_id,
+                           "ttl_s": tr.ttl_s if tr is not None else 0})
+        self._ev("nudge_fire", id=n.id, turn=fire.turn_id, call=call_id, speaker=fire.speaker, quote=clip(fire.quote, 160),
+                 title=n.title, **({"held_s": held_s} if held_s is not None else {}))
+
+    def _nudge_remote_open(self) -> bool:
+        """A remote utterance is open: a partial of a remote turn whose final has not arrived (a late partial of a closed turn
+        leaves `active_remote` on that turn; it does not count)."""
+        st = self.ts.get(self.active_remote) if self.active_remote else None
+        return st is not None and not st.finished
+
+    def _nudge_release(self) -> bool:
+        """The held nudge, if any, shown or dropped now (`NudgeTracker.release`); True when it is resolved."""
+        try:
+            tr = self.nudges
+            if tr is None or tr.held is None:
+                return True
+            t0 = tr.held_t0
+            fire, why = tr.release(self._nudge_remote_open())
+            if why == "holding":
+                return False
+            if why == "released" and fire is not None:
+                self._nudge_show(fire, self._nudge_held_call, held_s=round(self._clock() - t0, 2))
+            elif fire is not None:
+                self._ev("nudge_drop", id=fire.nudge.id, turn=fire.turn_id, why=why)
+            self._nudge_held_call = None
+            return True
+        except Exception as e:  # noqa: BLE001
+            self._nudge_off("release", e)
+            return True
+
+    async def _nudge_hold_wait(self, tr: NudgeTracker) -> None:
+        """Polls the held nudge until it is shown or dropped (the age rule bounds the wait), or the session ends."""
+        while self.nudges is tr and tr.held is not None and not self.halted and not self.closing and not self.stopped.is_set():
+            if self._nudge_release():
+                return
+            await asyncio.sleep(0.1)
 
     # ------------------------------------------------------------------ F2: rolling summary (tier R)
     def _roll_due(self) -> bool:

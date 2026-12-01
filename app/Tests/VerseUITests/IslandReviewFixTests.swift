@@ -39,8 +39,10 @@ final class IslandReviewFixTests: XCTestCase {
         XCTAssertEqual(m.levels.remote, m.state.remoteBars, "the bars view reads the same values as the state")
         XCTAssertEqual(m.levels.me, m.state.meBars)
 
+        // Closing the card changes the state and the answer history too (`AnswerHistory.observe` notes the live turn even for a
+        // card with no answer yet), and each published property announces its own change: at least one, not exactly one.
         m.collapse()
-        XCTAssertEqual(modelChanges, 1, "a real change still announces itself")
+        XCTAssertGreaterThanOrEqual(modelChanges, 1, "a real change still announces itself")
     }
 
     /// The renderer sets whole states; their bars reach the bars views too.

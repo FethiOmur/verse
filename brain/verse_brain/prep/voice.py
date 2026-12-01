@@ -18,7 +18,8 @@ text gives a byte-identical section: nothing per-run (path, time, hash) is ever 
 
 Meeting packs (RC2 b) get the style rules without anything a model could copy as a fact: the style examples (complete
 first-person answers, so claims) are left out, and an opener, framing or position bullet that holds a digit, a name
-or a word of one of the pack's DO NOT SAY rules is dropped. voice.md itself is not changed.
+or a word of one of the pack's DO NOT SAY rules is dropped, and so is an opener that hedges or defers ("I'm not sure, I'd
+check it first", "That depends on ..."): the fast tier copied such lines into its SAY line. voice.md itself is not changed.
 """
 
 from __future__ import annotations
@@ -306,10 +307,24 @@ def _copyable(bullet: str, terms: frozenset[str]) -> bool:
     return bool(re.search(r"\d", bullet)) or _has_name(bullet) or bool(words & terms)
 
 
+# An opener that hedges or defers ("I'm not sure about that, I'd check it first.", "That depends on ...", "I'll confirm it in
+# writing"): the fast tier copies such a line into the SAY line even when the pack has the answer, so meeting packs carry none.
+_DEFERRAL = re.compile(
+    r"\b(?:not sure|unsure|depends|i'?d (?:need to |have to |want to )?check|check (?:it |that |this )?first|let me check|"
+    r"double[- ]check|get back to you|come back to you|confirm|in writing|(?:don'?t|do not) know|find out)\b",
+    re.IGNORECASE)
+
+
+def is_deferral(bullet: str) -> bool:
+    """True for an opener bullet that hedges or defers instead of answering."""
+    return bool(_DEFERRAL.search(bullet.replace("’", "'")))
+
+
 def meeting_body(voice: str, terms: frozenset[str] = frozenset()) -> str:
     """The profile as the meeting pack carries it: no style examples; opener, framing and position bullets with a
-    digit, a name or a DO NOT SAY word are dropped; under an unknown heading only DO NOT SAY words drop a line. A section
-    left without bullets loses its heading. Pure function of (voice, terms)."""
+    digit, a name or a DO NOT SAY word are dropped, and so are openers that hedge or defer (`is_deferral`); under an unknown
+    heading only DO NOT SAY words drop a line. A section left without bullets loses its heading. Pure function of
+    (voice, terms)."""
     blocks: list[tuple[str | None, str | None, list[str]]] = [(None, None, [])]  # (heading line, section, lines)
     for ln in voice.strip().splitlines():
         m = _HEADING.match(ln.strip())
@@ -324,6 +339,8 @@ def meeting_body(voice: str, terms: frozenset[str] = frozenset()) -> str:
             continue
         if name in _FACT_CHECKED:
             lines = [ln for ln in lines if not _copyable(ln, terms)]
+            if name == OPENERS:
+                lines = [ln for ln in lines if not is_deferral(ln)]
         elif name is None:
             lines = [ln for ln in lines if not set(_RULE_WORD.findall(ln.lower())) & terms]
         if head is None:
@@ -364,6 +381,28 @@ def strip_voice(pack: str) -> str:
         if not _SECTION_START.search(tail, 3):  # no later "## " section: it runs to the end
             return pack[:i].rstrip("\n") + "\n"
     return pack
+
+
+def without_deferral_openers(pack: str) -> str:
+    """A rendered pack with the hedging or deferring bullets (`is_deferral`) taken out of its STYLE GUIDE's "Openers and
+    phrasings" list. Packs written before `meeting_body` dropped them still carry them; the runtime applies this to every
+    request of a call, so the result is a pure function of the pack (same pack, same bytes). Returns `pack` itself when
+    nothing is dropped."""
+    if VOICE_HEADING not in pack:
+        return pack
+    out: list[str] = []
+    in_style = in_openers = dropped = False
+    for ln in pack.split("\n"):
+        if ln.startswith("## "):
+            in_style, in_openers = ln.startswith(VOICE_HEADING), False
+        elif in_style and ln.startswith("#"):
+            m = _HEADING.match(ln.strip())
+            in_openers = bool(m) and m.group(1).strip().casefold() == OPENERS.casefold()
+        elif in_openers and ln.lstrip().startswith(("- ", "* ")) and is_deferral(ln):
+            dropped = True
+            continue
+        out.append(ln)
+    return "\n".join(out) if dropped else pack
 
 
 # ---------------------------------------------------------------- distillation

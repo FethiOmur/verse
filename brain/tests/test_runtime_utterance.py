@@ -495,7 +495,9 @@ def test_do_not_say_rule_only_with_a_pack_that_has_the_section():
         assert [b["text"] for b in build_request(route, params, plain, [], "tail")["system"]] == [SYSTEMS[route]]
         text = build_request(route, params, ruled, [], "tail")["system"][0]["text"]
         assert text.startswith(SYSTEMS[route]) and "DO NOT SAY" in text[len(SYSTEMS[route]):]
-        assert "confirm it in writing" in text[len(SYSTEMS[route]):]
+        rule = text[len(SYSTEMS[route]):]
+        assert "give no value for it" in rule and "Never open the SAY line with a deferral" in rule
+        assert "confirm it in writing" not in rule   # the old rule handed the fast tier a deferral to copy
         about = render_about_block("## WHO I AM\n- [m101] engineer | owner")
         me = build_request(route, params, ruled, [], "tail", about=about)["system"][0]["text"]
         assert me.startswith(SYSTEMS_ME[route]) and "DO NOT SAY" in me[len(SYSTEMS_ME[route]):]

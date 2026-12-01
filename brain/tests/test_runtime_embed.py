@@ -149,7 +149,9 @@ def run(coro):
 def test_paraphrase_hits_after_three_consecutive_partials():
     async def go():
         fe = FakeEmbedder(PARA)
-        b, t, em = make(fe, fast_responder(FAST_B001))
+        # the S card fired on the 5-word partial stays the turn's card (the verdict path below needs it): the S coverage rule
+        # (engine `s_covers`, tested in test_runtime_tailrules.py) is relaxed here
+        b, t, em = make(fe, fast_responder(FAST_B001), s_keep_max_edit_share=1.0)
         await start(b)
         counts = []
         for text in ("How did you end up where", "How did you end up where you are",
