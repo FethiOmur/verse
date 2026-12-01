@@ -266,11 +266,15 @@ final class FollowOverlayTests: XCTestCase {
         XCTAssertEqual(plain.card?.struck, [])
     }
 
-    func testTheFollowCardDropsTheOriginalDeepPoints() throws {
+    func testTheFollowCardKeepsTheOriginalDeepPoints() throws {
         let m = modelWithCard()
         for e in stream("d0002", "r1", "D", "SAY: detail one") { m.apply(e) }
-        XCTAssertEqual(m.state.card?.deepPoints, ["detail one"])
+        for e in stream("d0002", "r1", "D", "- detail two") { m.apply(e) }
+        XCTAssertEqual(m.state.card?.deepPoints, ["detail one", "detail two"])
         playFollow(m)
-        XCTAssertEqual(m.state.card?.deepPoints, [], "Sonnet's points answer the original question, not his line")
+        let card = try XCTUnwrap(m.state.card)
+        XCTAssertTrue(card.following)
+        XCTAssertEqual(card.sayTier, "C")
+        XCTAssertEqual(card.deepPoints, ["detail one", "detail two"], "the deep points of the answer he follows stay under the divider")
     }
 }

@@ -354,7 +354,8 @@ def build_rows(lines: list[_Line], events: list[dict]) -> list[_Row]:
 
 def session_card_records(events: list[dict]) -> list[CardRec]:
     """Every card the session showed (id, the turn it answered, SAY line and points as one text). `card_done` carries the whole
-    card; a call id without one falls back to its `card` lines (the first 60 characters of each line)."""
+    card; a call id without one falls back to its `card` lines (the first 60 characters of each line). A `card` line with
+    `kind: "ack"` (a statement acknowledgement, runtime/engine.py) is not an answer card and is left out."""
     done_ids = {e.get("id") for e in events if e.get("ev") == "card_done" and isinstance(e.get("id"), str)}
     cards: list[CardRec] = []
     partial: dict[str, list[str]] = {}
@@ -370,7 +371,8 @@ def session_card_records(events: list[dict]) -> list[CardRec]:
                 pts = tuple(p.strip() for p in e.get("points") or [] if isinstance(p, str) and p.strip())
                 say = e["say"].strip() if isinstance(e.get("say"), str) else ""
                 cards.append(CardRec(e.get("id") if isinstance(e.get("id"), str) else "", turn, text, say, pts))
-        elif e.get("ev") == "card" and isinstance(e.get("text"), str) and e["text"].strip():
+        elif (e.get("ev") == "card" and e.get("kind") != "ack"      # an acknowledgement line ("Thanks, noted.") is no answer card
+              and isinstance(e.get("text"), str) and e["text"].strip()):
             cid = e.get("id") if isinstance(e.get("id"), str) else f"_{len(order)}"
             if cid in done_ids:
                 continue

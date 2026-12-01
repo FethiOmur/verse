@@ -20,10 +20,10 @@ from pathlib import Path
 
 from .conflicts import apply_conflicts
 from .git_digest import Commit, GitError, read_commits
-from .ground import Grounded, ground
+from .ground import Grounded, do_not_say, ground
 from .model import MAX_OUTPUT_TOKENS, PREP_MODEL, PRICES, ModelOutput, PrepError, PrepModel, Usage, spend_usd
 from .nudges import model_lines, model_note, parse_nudges, write_nudges
-from .pack import TOKEN_CAP, fit_pack
+from .pack import TOKEN_CAP, fit_pack, heading_entry_ids
 from .parse import parse_output
 from .prompt import SYSTEM, render_user
 from .review import render_review
@@ -304,7 +304,17 @@ async def build_async(
         conflicts = []
         warnings.append(f"conflict check failed ({type(e).__name__}: {e}); the pack has no conflict marks")
     voice = load_voice(voice_path)  # None (no path, no file) leaves the pack exactly as before
-    pack, pack_tokens, trimmed = await fit_pack(g.facts, g.glossary, g.bank, snippets, model.count_tokens, TOKEN_CAP, voice)
+    # RC2: the note's prohibitions and OWNER TO CONFIRM facts go into the pack (a note without them changes nothing),
+    # and the "### Q" entries are the last ones the cap may shrink or drop
+    rules = do_not_say(book.prep_lines)
+    pack, pack_tokens, trimmed = await fit_pack(g.facts, g.glossary, g.bank, snippets, model.count_tokens, TOKEN_CAP, voice,
+                                                do_not_say=rules, first=heading_entry_ids(g.bank, book.prep_lines))
+    if trimmed["bank_ids"]:
+        warnings.append(f"pack cap: {len(trimmed['bank_ids'])} bank entries are not in the cached pack (the live matchers "
+                        f"still have them): {', '.join(trimmed['bank_ids'])}")
+    if trimmed["bank_shrunk"]:
+        warnings.append(f"pack cap: {trimmed['bank_shrunk']} bank entries are in the pack with their opener and first "
+                        f"point only")
 
     sid = session_id or f"{now:%Y%m%d-%H%M%S}-" + hashlib.sha256(
         (note + "|" + ",".join(langs) + "|" + ",".join(r.name for r in repos)).encode()
@@ -321,7 +331,7 @@ async def build_async(
     stats = {
         **g.stats,
         "bank_entries": len(g.bank), "facts": len(g.facts), "conflicts": len(conflicts), "glossary_terms": len(g.glossary), "snippets": len(snippets),
-        "pack_tokens": pack_tokens, "pack_cap": TOKEN_CAP, "pack_trimmed": trimmed,
+        "pack_tokens": pack_tokens, "pack_cap": TOKEN_CAP, "pack_trimmed": trimmed, "do_not_say": len(rules),
         "vault_records_given": len(handles), "commits_given": len(commits), "stop_reason": stop_reason,
         "sections": n_sections, "sections_run": sum(1 for r in runs if r["attempts"]),
         "prep_note_sha256": hashlib.sha256(note.encode()).hexdigest(),

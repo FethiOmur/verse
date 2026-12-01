@@ -171,7 +171,7 @@ public enum OutboundEvent: Codable, Sendable, Equatable {
 
     private static let encoder: JSONEncoder = {
         let e = JSONEncoder()
-        e.outputFormatting = [.withoutEscapingSlashes]
+        e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return e
     }()
 
@@ -192,7 +192,7 @@ public enum OutboundEvent: Codable, Sendable, Equatable {
     public func jsonLine(lang: String?, cue: CueMatch?) -> String {
         guard lang != nil || cue != nil else { return jsonLine() }
         let e = JSONEncoder()
-        e.outputFormatting = [.withoutEscapingSlashes]
+        e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         if let lang { e.userInfo[Self.langInfoKey] = lang }
         if let cue { e.userInfo[Self.cueInfoKey] = cue }
         return String(decoding: (try? e.encode(self)) ?? Data("{}".utf8), as: UTF8.self)
@@ -208,8 +208,13 @@ public struct HistoryTurn: Sendable, Equatable {
     public var kind: TurnKind
     public var tAudioEnd: Double
     public var lang: String?
+    /// Utterance assembly, as on the live `turn` line: the earlier remote turn this one goes on with, and why it closed.
+    /// Sent (`continues`, `closed_by`) only when set.
+    public var continues: String?
+    public var closedBy: TurnCloseReason?
 
-    public init(turnID: String, speaker: Speaker, text: String, addressee: Addressee, kind: TurnKind, tAudioEnd: Double, lang: String? = nil) {
+    public init(turnID: String, speaker: Speaker, text: String, addressee: Addressee, kind: TurnKind, tAudioEnd: Double, lang: String? = nil,
+                continues: String? = nil, closedBy: TurnCloseReason? = nil) {
         self.turnID = turnID
         self.speaker = speaker
         self.text = text
@@ -217,12 +222,15 @@ public struct HistoryTurn: Sendable, Equatable {
         self.kind = kind
         self.tAudioEnd = tAudioEnd
         self.lang = lang
+        self.continues = continues
+        self.closedBy = closedBy
     }
 
     /// The turn of a `turn` event; nil for any other event.
-    public init?(_ ev: OutboundEvent, lang: String?) {
+    public init?(_ ev: OutboundEvent, lang: String?, continues: String? = nil, closedBy: TurnCloseReason? = nil) {
         guard case .turn(let id, let speaker, let text, let addressee, let t, let kind) = ev else { return nil }
-        self.init(turnID: id, speaker: speaker, text: text, addressee: addressee, kind: kind, tAudioEnd: t, lang: lang)
+        self.init(turnID: id, speaker: speaker, text: text, addressee: addressee, kind: kind, tAudioEnd: t, lang: lang,
+                  continues: continues, closedBy: closedBy)
     }
 
     /// The bounds both sides keep (protocol.py `HISTORY_MAX_TURNS`, `HISTORY_MAX_CHARS`): about 60k tokens of text, far under the
@@ -248,6 +256,8 @@ public struct HistoryTurn: Sendable, Equatable {
         var o: [String: Any] = ["turn_id": turnID, "speaker": speaker.rawValue, "text": text, "addressee": addressee.rawValue,
                                 "kind": kind.rawValue, "t_audio_end": Text.ms(tAudioEnd)]
         if let lang { o["lang"] = lang }
+        if let continues { o["continues"] = continues }
+        if let closedBy { o["closed_by"] = closedBy.rawValue }
         return o
     }
 }

@@ -183,7 +183,9 @@ final class TurnEndpointTests: XCTestCase {
         let after = (turn?.at ?? 0) - 24.61
         XCTAssertGreaterThanOrEqual(after, 1.15, "a fragment closed after only \(after) s of silence")
         XCTAssertLessThanOrEqual(after, 1.45)
-        XCTAssertEqual(out.turnKinds, [.fragment])
+        // The hold follows `isFragment`; the kind of a turn this long is a statement (`Cues.maxFragmentWords`), so the
+        // brain's probe decides instead of dropping it.
+        XCTAssertEqual(out.turnKinds, [.statement])
     }
 
     func testFragmentContinuesIntoTheSameTurn() async {
@@ -264,7 +266,8 @@ final class TurnEndpointTests: XCTestCase {
             ("Do you have any questions for us", .question),
             ("We shipped it in March and it went well", .statement),
             ("The delivery volume doubled after the second release", .statement),
-            ("We have been running the pilot for about three months and we", .fragment),
+            ("We have been running the pilot for about three months and we", .statement),   // cut off, but too long for a fragment
+            ("Okay so we", .fragment),                                      // cut off mid-clause
             ("Thanks", .fragment),                                          // fewer than three words
             ("So the pilot went well?", .question),                         // closing "?" without a cue
         ]

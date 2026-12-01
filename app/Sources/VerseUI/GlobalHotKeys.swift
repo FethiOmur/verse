@@ -86,7 +86,8 @@ public protocol HotKeyRegistrar: AnyObject {
 }
 
 /// The global hot keys of anytime calls. ⌥⌘V and ⌥⇧⌘V are registered at launch and stay on; ⌥⌘↩ (card now), ⌥⌘← / ⇧< (earlier
-/// answer), ⌥⌘→ (newer answer), ⌥⌘R (regenerate) and ⌥⌘↓ (mark the answer bad) only while a session runs, so they belong to other apps the rest of the time (the same
+/// answer, only with `earlierAnswerKeys`, which is off by default and in the app), ⌥⌘→ (newer answer), ⌥⌘R (regenerate) and ⌥⌘↓ (mark the answer bad)
+/// only while a session runs, so they belong to other apps the rest of the time (the same
 /// rule `SimHotKey` follows for ⌥Space). Carbon hot keys work whichever app is in front and need no Accessibility or Input
 /// Monitoring permission.
 @MainActor
@@ -116,6 +117,8 @@ public final class GlobalHotKeys {
     private var newerToken: Int?
     private let onEarlierAnswer: @MainActor () -> Void
     private let onNewerAnswer: @MainActor () -> Void
+    /// False (the default, and the app's `VerseController.globalEarlierAnswerKeys`): ⌥⌘← and ⇧< (Back) are never registered.
+    private let earlierAnswerKeys: Bool
     /// ⌥⌘R and ⌥⌘↓: the live controls of the answer card.
     private let liveSpecs: [(spec: HotKeySpec, id: UInt32)]
     private let liveActions: [UInt32: @MainActor () -> Void]
@@ -146,6 +149,7 @@ public final class GlobalHotKeys {
                 startUnprepared: HotKeySpec = .startUnprepared, onStartUnprepared: @escaping @MainActor () -> Void = {},
                 regenerate: HotKeySpec = .regenerate, onRegenerate: @escaping @MainActor () -> Void = {},
                 markBad: HotKeySpec = .markBad, onMarkBad: @escaping @MainActor () -> Void = {},
+                earlierAnswerKeys: Bool = false,
                 lessThanKeyCodes: @escaping @MainActor () -> [UInt32] = { LessThanKey.current() }) {
         self.registrar = registrar ?? CarbonRegistrar()
         self.startSpec = startStop
@@ -157,6 +161,7 @@ public final class GlobalHotKeys {
         self.onEarlierAnswer = onEarlierAnswer
         self.onNewerAnswer = onNewerAnswer
         self.lessThanKeyCodes = lessThanKeyCodes
+        self.earlierAnswerKeys = earlierAnswerKeys
         self.unpreparedSpec = startUnprepared
         self.onStartUnprepared = onStartUnprepared
         self.liveSpecs = [(regenerate, Self.regenerateID), (markBad, Self.markBadID)]
@@ -184,18 +189,20 @@ public final class GlobalHotKeys {
 
     /// ⌥⌘↩, ⌥⌘←, ⌥⌘→, ⇧<, ⌥⌘R, ⌥⌘↑ and ⌥⌘↓ exist only while a session runs. A key another app holds is left out and listed in
     /// `unavailableAnswerKeys` (⌥⌘↩ stays as it was: `cardNowRegistered`). ⇧< is looked up in the keyboard layout of that
-    /// moment; its fallback key codes are tried in order.
+    /// moment; its fallback key codes are tried in order. Without `earlierAnswerKeys`, ⌥⌘← and ⇧< are neither tried nor listed.
     public func setSessionRunning(_ running: Bool) {
         if running {
             if cardToken == nil { cardToken = registrar.register(cardSpec, id: Self.cardNowID, action: onCardNow) }
-            if earlierToken == nil { earlierToken = registrar.register(earlierSpec, id: Self.earlierAnswerID, action: onEarlierAnswer) }
+            if earlierAnswerKeys, earlierToken == nil {
+                earlierToken = registrar.register(earlierSpec, id: Self.earlierAnswerID, action: onEarlierAnswer)
+            }
             if newerToken == nil { newerToken = registrar.register(newerSpec, id: Self.newerAnswerID, action: onNewerAnswer) }
-            if shiftToken == nil { registerShiftLessThan() }
+            if earlierAnswerKeys, shiftToken == nil { registerShiftLessThan() }
             for (spec, id) in liveSpecs where liveTokens[id] == nil {
                 if let t = registrar.register(spec, id: id, action: liveActions[id] ?? {}) { liveTokens[id] = t }
             }
-            unavailableAnswerKeys = (earlierToken == nil ? [earlierSpec] : []) + (newerToken == nil ? [newerSpec] : [])
-                + (shiftToken == nil ? [earlierAnswerShiftSpec].compactMap { $0 } : [])
+            unavailableAnswerKeys = (earlierAnswerKeys && earlierToken == nil ? [earlierSpec] : []) + (newerToken == nil ? [newerSpec] : [])
+                + (earlierAnswerKeys && shiftToken == nil ? [earlierAnswerShiftSpec].compactMap { $0 } : [])
                 + liveSpecs.filter { liveTokens[$0.id] == nil }.map(\.spec)
         } else {
             releaseSessionKeys()

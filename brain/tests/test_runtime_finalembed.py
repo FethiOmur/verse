@@ -157,7 +157,8 @@ def test_late_final_hit_still_obeys_the_window_and_newer_turns():
 
     for newer, reason in ((True, "newer_turn"), (False, "window")):
         t, em = run(go(newer))
-        assert not answers(t) and not em.of("delta")
+        # an 8-word fragment gets the statement probe (engine LONG_FRAGMENT_WORDS): at most its acknowledgement shows
+        assert not answers(t) and all(e.get("ack") for e in em.of("delta"))
         assert em.of("metric", stage="late_hit_ignored", reason=reason)
 
 

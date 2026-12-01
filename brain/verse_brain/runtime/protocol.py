@@ -61,6 +61,12 @@ SIM_OUT_TYPES = {"say", "say_prefetch", "listen", "coach", "sim_progress", "sim_
 IN_TYPES |= SIM_IN_TYPES
 # `turn.kind` (Swift VerseTurns): optional, absent from older senders. Anything else is treated as absent.
 TURN_KINDS = {"question", "statement", "fragment"}
+# Utterance assembly, additive. Swift -> brain: a remote `turn` may carry `continues` (the id of the previous remote turn this one
+# continues: one spoken utterance split into pieces) and `closed_by` (why Swift closed it: quiet | gap | me | me_hold | flush).
+# Absent or unknown values mean the behaviour of older senders. On `continues` the brain answers the joined text of the chain
+# and discards the previous piece's unfinished calls (engine `_on_turn`). Brain -> Swift: a `delta` of a statement
+# acknowledgement line carries `ack: true` (absent on every other delta); events.jsonl logs it as `card{kind:"ack"}`.
+TURN_CLOSED_BY = {"quiet", "gap", "me", "me_hold", "flush"}
 STATUS_STATES = {"warming", "ready", "offline", "rate_limited", "credit_exhausted", "refusal", "error"}
 # Ask this meeting (docs/specs/2026-10-20-verse-five-features-design.md 3.2), additive. A process whose first message is `ask_start`
 # is the chat runtime of one past session (runtime/ask.py). Swift -> brain: `ask_start{session_dir,owner_name,title,date,me,transcript,
@@ -141,10 +147,13 @@ class Emitter:
         self._out.flush()
 
     # helpers
-    def delta(self, id: str, turn_id: str, tier: str, text: str, line_done: bool, card_id: str | None = None) -> dict:
+    def delta(self, id: str, turn_id: str, tier: str, text: str, line_done: bool, card_id: str | None = None,
+              ack: bool = False) -> dict:
         ev = {"type": "delta", "id": id, "turn_id": turn_id, "tier": tier, "text": text, "line_done": line_done}
         if card_id is not None:       # tier C: the follow card this text belongs to (equal to `id`)
             ev["card_id"] = card_id
+        if ack:                       # a statement acknowledgement line: not an answer card
+            ev["ack"] = True
         return ev
 
     def status(self, state: str, message: str = "", **extra) -> None:
@@ -185,6 +194,19 @@ def turn_kind(msg: dict) -> str | None:
     (None keeps the question behaviour)."""
     k = msg.get("kind")
     return k if isinstance(k, str) and k in TURN_KINDS else None
+
+
+def turn_continues(msg: dict) -> str | None:
+    """The `continues` of a `turn` message: the id of the previous remote turn it continues, or None when missing or not a
+    non-empty string other than the turn's own id."""
+    v = msg.get("continues")
+    return v if isinstance(v, str) and v and v != msg.get("turn_id") else None
+
+
+def turn_closed_by(msg: dict) -> str | None:
+    """The `closed_by` of a `turn` message (TURN_CLOSED_BY), or None when missing or unknown."""
+    v = msg.get("closed_by")
+    return v if isinstance(v, str) and v in TURN_CLOSED_BY else None
 
 
 def parse_line(line: str) -> dict | None:

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from .. import extensions
 from ..owner import OWNER
-from ..prep.voice import VOICE_HEADING, render_voice_section
+from ..prep.voice import DO_NOT_SAY_HEADING, VOICE_HEADING, render_voice_section
 from .size import deep_size_line, size_line
 
 BP2_EVERY = 4
@@ -170,6 +170,19 @@ def pack_has_said_before(pack: str) -> bool:
     return SAID_BEFORE_REF in pack
 
 
+# A pack built from a prep note with prohibitions or unconfirmed facts ends with a DO NOT SAY section (prep/pack.py). Such a pack
+# gets one more rule in every answer tier's system text (S/F/C share it, D has it too: a pure function of the pack, so the
+# requests of one call keep one cached prefix per tier). A pack without the section keeps every byte of the system text.
+_DO_NOT_SAY_RULE = """
+
+Never state, suggest or guess anything listed under DO NOT SAY in the MEETING PACK, in any line. If the question asks about \
+one of those items, say you will confirm it in writing."""
+
+
+def pack_has_do_not_say(pack: str) -> bool:
+    return ("\n" + pack).find("\n" + DO_NOT_SAY_HEADING) >= 0
+
+
 ABOUT_HEADER = OWNER.fill("ABOUT {OWNER} (his permanent profile; cite a line as me:<id>, for example me:m412. The MEETING PACK wins "
                           "when it disagrees with this)")
 
@@ -224,11 +237,12 @@ def pack_has_style_guide(pack: str) -> bool:
 
 
 def system_blocks(route: str, about: str | None = None, unprepared: bool = False, directives: str | None = None,
-                  said_before: bool = False) -> list[dict]:
+                  said_before: bool = False, do_not_say: bool = False) -> list[dict]:
     """The frozen system prompt. With `about` (the me layer on) the text names ABOUT <OWNER> and a second block carries it,
     with breakpoint 0. Without it and with a real pack, the result is what it always was.
     `said_before` (the pack quotes earlier calls, `pack_has_said_before`) adds the SAID BEFORE rule to the first block; False
-    leaves every byte alone. `directives` (runtime/call.py, a session's call.json) is appended to the first text block; None
+    leaves every byte alone. `do_not_say` (the pack has a DO NOT SAY section, `pack_has_do_not_say`) adds the DO NOT SAY rule
+    after it; False leaves every byte alone. `directives` (runtime/call.py, a session's call.json) is appended to the first text block; None
     leaves every byte alone."""
     if about is not None:
         systems = SYSTEMS_ME_PRIORITIES if PRIORITIES_HEADING in about else SYSTEMS_ME
@@ -240,6 +254,8 @@ def system_blocks(route: str, about: str | None = None, unprepared: bool = False
         blocks = [{"type": "text", "text": SYSTEMS[route]}]
     if said_before:
         blocks[0]["text"] += _SAID_BEFORE_RULE
+    if do_not_say:
+        blocks[0]["text"] += _DO_NOT_SAY_RULE
     if directives:
         blocks[0]["text"] += "\n\n" + directives
     return blocks
@@ -533,6 +549,6 @@ def build_request(route: str, params: dict, pack: str, turns: list[Turn], tail: 
                   directives: str | None = None) -> dict:
     req = dict(params)
     req["system"] = system_blocks(route, about, unprepared=not pack.strip(), directives=directives,
-                                  said_before=pack_has_said_before(pack))
+                                  said_before=pack_has_said_before(pack), do_not_say=pack_has_do_not_say(pack))
     req["messages"] = build_messages(pack, turns, tail)
     return req

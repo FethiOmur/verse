@@ -238,12 +238,12 @@ final class QuickStartTests: XCTestCase {
 
         keys.setSessionRunning(true)
         XCTAssertTrue(keys.cardNowRegistered)
+        // Back (⌥⌘← and ⇧<) has no global key by default: only Forward, Regenerate and Bad join Start and Card now.
         XCTAssertEqual(Set(reg.live.values.map(\.id)), [GlobalHotKeys.startStopID, GlobalHotKeys.cardNowID,
-                                                       GlobalHotKeys.earlierAnswerID, GlobalHotKeys.newerAnswerID,
-                                                       GlobalHotKeys.earlierAnswerShiftID, GlobalHotKeys.regenerateID,
+                                                       GlobalHotKeys.newerAnswerID, GlobalHotKeys.regenerateID,
                                                        GlobalHotKeys.markBadID])
         keys.setSessionRunning(true)
-        XCTAssertEqual(reg.live.count, 7, "registering twice does not duplicate")
+        XCTAssertEqual(reg.live.count, 5, "registering twice does not duplicate")
         reg.press(GlobalHotKeys.startStopID)
         reg.press(GlobalHotKeys.cardNowID)
         XCTAssertEqual(presses, ["start", "card"])
@@ -277,7 +277,7 @@ final class QuickStartTests: XCTestCase {
         var presses: [String] = []
         let keys = GlobalHotKeys(registrar: reg, onStartStop: {}, onCardNow: {},
                                  onEarlierAnswer: { presses.append("earlier") }, onNewerAnswer: { presses.append("newer") },
-                                 lessThanKeyCodes: { [50] })
+                                 earlierAnswerKeys: true, lessThanKeyCodes: { [50] })
         XCTAssertTrue(keys.registerStartStop())
         XCTAssertFalse(keys.earlierAnswerRegistered, "not before a session")
         XCTAssertTrue(keys.unavailableAnswerKeys.isEmpty)
@@ -302,7 +302,7 @@ final class QuickStartTests: XCTestCase {
         var lookups = 0
         let keys = GlobalHotKeys(registrar: reg, onStartStop: {}, onCardNow: {},
                                  onEarlierAnswer: { presses.append("earlier") }, onNewerAnswer: { presses.append("newer") },
-                                 lessThanKeyCodes: { lookups += 1; return LessThanKey.fallbacks })
+                                 earlierAnswerKeys: true, lessThanKeyCodes: { lookups += 1; return LessThanKey.fallbacks })
         reg.refuseKeyCodes = [0x0A]
         XCTAssertTrue(keys.registerStartStop())
         XCTAssertEqual(lookups, 0, "the layout is read when a session starts, not at launch")
@@ -331,7 +331,7 @@ final class QuickStartTests: XCTestCase {
     func testShiftLessThanTakenByAnotherAppIsReported() {
         let reg = FakeRegistrar()
         reg.refuse = [GlobalHotKeys.earlierAnswerShiftID]
-        let keys = GlobalHotKeys(registrar: reg, onStartStop: {}, onCardNow: {}, lessThanKeyCodes: { [50] })
+        let keys = GlobalHotKeys(registrar: reg, onStartStop: {}, onCardNow: {}, earlierAnswerKeys: true, lessThanKeyCodes: { [50] })
         keys.setSessionRunning(true)
         XCTAssertFalse(keys.earlierAnswerShiftRegistered)
         XCTAssertEqual(keys.unavailableAnswerKeys, [.shiftLessThan(keyCode: 50)])

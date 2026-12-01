@@ -65,7 +65,7 @@ public final class VerseController: ObservableObject {
     @Published public private(set) var startHotKeyAvailable = false
     /// False when ⌥⇧⌘V (Start unprepared) is taken by another app.
     @Published public private(set) var startUnpreparedHotKeyAvailable = false
-    /// The earlier/newer answer keys (⌥⌘←, ⌥⌘→, ⇧<) another app holds in the running session; empty otherwise.
+    /// The answer keys (⌥⌘→, ⌥⌘R, ⌥⌘↓; Back has none) another app holds in the running session; empty otherwise.
     @Published public private(set) var unavailableAnswerKeys: [String] = []
     /// The me layer, as the brain reported it for the running session: nil = no layer.
     @Published public private(set) var meLayer: MeLayerInfo?
@@ -313,6 +313,9 @@ public final class VerseController: ObservableObject {
         }
         overlay.markActions = { [weak self] e in
             MainActor.assumeIsolated { self?.sendMark(e) }
+        }
+        overlay.historyLog = { [weak self] line in
+            MainActor.assumeIsolated { self?.log(line) }
         }
         prompter.language = { [weak self] in self?.settings.language ?? "en" }
         if let s = launch.session { settings.sessionName = s }
@@ -590,6 +593,11 @@ public final class VerseController: ObservableObject {
 
     // MARK: hot keys
 
+    /// Back has no global key (RC4): ⌥⌘← is also a browser's previous-tab shortcut and ⇧< a plain typing key, so a stray press in
+    /// another app pinned the island on an earlier answer, out of sight of the owner. Back is the island's own button (and the
+    /// menu); Forward (⌥⌘→) stays global because it only moves toward the live card.
+    static let globalEarlierAnswerKeys = false
+
     /// Registers ⌥⌘V and ⌥⇧⌘V. Called at launch by the controller itself inside the app.
     public func installGlobalHotKeys() {
         guard hotKeys == nil else { return }
@@ -599,7 +607,8 @@ public final class VerseController: ObservableObject {
                                  onNewerAnswer: { [weak self] in self?.showNewerAnswer() },
                                  onStartUnprepared: { [weak self] in self?.startUnpreparedKeyPressed() },
                                  onRegenerate: { [weak self] in self?.regenerate() },
-                                 onMarkBad: { [weak self] in self?.markAnswer(.bad) })
+                                 onMarkBad: { [weak self] in self?.markAnswer(.bad) },
+                                 earlierAnswerKeys: Self.globalEarlierAnswerKeys)
         hotKeys = keys
         startHotKeyAvailable = keys.registerStartStop()
         if !startHotKeyAvailable { log("⌥⌘V is taken by another app; Start stays in the menu") }
@@ -634,8 +643,8 @@ public final class VerseController: ObservableObject {
         }
     }
 
-    /// Back to the earlier answer in the notch (⌥⌘←, ⇧<). The session itself is not touched. Ignored while the prompter
-    /// covers the card, so a pin never happens out of sight.
+    /// Back to the earlier answer in the notch (the island's button, the menu). The session itself is not touched. Ignored while
+    /// the prompter covers the card, so a pin never happens out of sight.
     public func showEarlierAnswer() {
         guard running, !stopping, !prompter.isOpen else { return }
         overlay.showEarlierAnswer()
@@ -658,6 +667,12 @@ public final class VerseController: ObservableObject {
     /// language, the brain resets the dominant language and the recognizers go back to it too (AUTO stays on).
     private func sendRegenerate(_ req: RegenerateRequest) -> Bool {
         guard running, !stopping, let r = runner else { return false }
+        if req.cardNow {
+            // The newest remote turn has no card of its own: the brain's card-now answers it (the ⌥⌘↩ request).
+            log("regenerate sent as card now: turn=\(req.turn) has no card")
+            r.cardNow()
+            return true
+        }
         guard r.regenerate(turn: req.turn, question: req.question, lang: req.lang, reset: req.reset, avoid: req.avoid) else {
             log("regenerate not sent: the brain is not running")
             return false

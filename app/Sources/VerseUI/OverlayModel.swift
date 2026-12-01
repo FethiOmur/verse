@@ -28,6 +28,9 @@ public final class OverlayModel: ObservableObject {
     private var reducer: OverlayReducer
     private let clock: () -> TimeInterval
     private var timer: Timer?
+    /// The order in which turn ids first appeared in this session (remote turns as sent to the brain, card-now turns on their
+    /// first brain line), for "newer than the card on screen" in `regenerate`.
+    private var turnOrder: [String: Int] = [:]
 
     public init(config: OverlayConfig = OverlayConfig(), bank: [String: BankOpener] = [:],
                 clock: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 }) {
@@ -46,8 +49,27 @@ public final class OverlayModel: ObservableObject {
     }
 
     public func apply(_ e: RunnerEvent) {
+        noteTurnOrder(e)
         reducer.apply(e, now: clock())
         publish()
+    }
+
+    private func noteTurnOrder(_ e: RunnerEvent) {
+        let o: [String: JSONValue]
+        switch e {
+        case .outbound(let x) where x.type == "turn": o = x
+        case .brain(let x) where x.type == "delta": o = x
+        default: return
+        }
+        guard let tid = o[string: "turn_id"], !tid.isEmpty, turnOrder[tid] == nil else { return }
+        turnOrder[tid] = turnOrder.count
+    }
+
+    /// `turn` first appeared after `than` (a turn never seen is not newer; a card whose turn was never seen is older).
+    private func isTurn(_ turn: String, newerThan than: String) -> Bool {
+        guard let t = turnOrder[turn] else { return false }
+        guard let o = turnOrder[than] else { return true }
+        return t > o
     }
 
     /// Runs the card timeout (call it on a timer; tests call it with a moved clock).
@@ -66,6 +88,7 @@ public final class OverlayModel: ObservableObject {
                                 auto: Bool = false) {
         reducer.sessionStarting(lang: lang, session: session, app: app, route: route, unprepared: unprepared, auto: auto)
         history.clear()
+        turnOrder = [:]
         marks = CardMarks()
         publish()
     }
@@ -115,7 +138,7 @@ public final class OverlayModel: ObservableObject {
     /// the live island back instead (the live card stays as it was).
     public func collapse() {
         if history.isPinned {
-            history.returnToLive()
+            moveHistory(by: "click") { $0.returnToLive() }
             return
         }
         reducer.collapse()
@@ -139,20 +162,42 @@ public final class OverlayModel: ObservableObject {
     /// What the island draws: the live state, or the live state with the pinned earlier answer in place of the card.
     public var displayState: OverlayState { history.display(state) }
 
-    /// Back (the island's button, ⌥⌘←, ⇧<): one answer older. Only while a meeting session runs.
+    /// Back (the island's button, the menu): one answer older. Only while a meeting session runs.
     public func showEarlierAnswer() {
         guard state.running, state.sim == nil else { return }
-        history.back()
+        moveHistory(by: "back") { $0.back() }
     }
 
     /// Forward (the island's button, ⌥⌘→): one answer newer, then live again.
     public func showNewerAnswer() {
         guard state.running else { return }
-        history.forward()
+        moveHistory(by: "forward") { $0.forward() }
     }
 
     public func showLiveAnswer() {
-        history.returnToLive()
+        moveHistory(by: "live") { $0.returnToLive() }
+    }
+
+    /// Where Back, Forward and every return to live are written, with the entry they land on (the app log); the controller sets it.
+    public var historyLog: ((String) -> Void)?
+
+    /// Applies a history move and writes it when the island lands somewhere else: `history <by> key=<entry>` on a pinned entry,
+    /// `history live key=<live entry, or -> by=<by>` back on the live card.
+    private func moveHistory(by: String, _ move: (inout AnswerHistory) -> Void) {
+        var h = history
+        move(&h)
+        let before = history.pinnedKey
+        if h != history { history = h }
+        logHistoryMove(from: before, by: by)
+    }
+
+    private func logHistoryMove(from before: String?, by: String) {
+        guard before != history.pinnedKey else { return }
+        if let k = history.pinnedKey {
+            historyLog?("history \(by) key=\(k)")
+        } else {
+            historyLog?("history live key=\(history.liveKey ?? "-") by=\(by)")
+        }
     }
 
     // MARK: live controls on the answer card
@@ -175,12 +220,22 @@ public final class OverlayModel: ObservableObject {
     /// most of the other side's speech when the card is not in it (`RegenerateRule`; the brain's majority language, else its
     /// dominant one from an older brain). The island goes back to live, where the new answer arrives; the
     /// card it replaces stays in the history (Back). Ignored while one is in flight. Returns what was asked, nil when ignored.
+    ///
+    /// When the newest remote turn after the card on screen has no card of its own (a statement the brain only acknowledged, a
+    /// question whose card never came), the press asks for the card-now answer for that turn instead (`RegenerateRequest.cardNow`):
+    /// the owner presses it because the question just asked is unanswered, not to hear the old card again.
     @discardableResult
     public func regenerate() -> RegenerateRequest? {
         guard canRegenerate, let card = answerOnScreen else { return nil }
+        if let unanswered = state.newestUnansweredRemoteTurnID, isTurn(unanswered, newerThan: card.turnID) {
+            let req = RegenerateRequest(turn: unanswered, question: "", lang: nil, reset: false, avoid: nil, cardNow: true)
+            moveHistory(by: "regenerate") { $0.returnToLive() }
+            guard regenerateActions?(req) != false else { return nil }
+            return req
+        }
         let req = RegenerateRule.request(for: card, dominant: state.majorityLang ?? state.dominantLang)
         reducer.beginRegenerate(now: clock())
-        history.returnToLive()
+        moveHistory(by: "regenerate") { $0.returnToLive() }
         if regenerateActions?(req) == false {
             reducer.cancelRegenerate()
             publish()
@@ -291,7 +346,11 @@ public final class OverlayModel: ObservableObject {
             h.observe(state.card)
             for card in reducer.backgroundCards.values.sorted(by: { $0.turnID < $1.turnID }) { h.record(card) }
         }
+        let before = history.pinnedKey
+        let observed = state.running && state.sim == nil
         if h != history { history = h }
+        // A pin the answer to a newer question ended (a stopped session's clear is not a move of its own).
+        if observed { logHistoryMove(from: before, by: "newer-turn") }
     }
 }
 

@@ -206,7 +206,7 @@ struct RunningMenuSection: View {
         }
         Button { Task { await controller.stop() } } label: { Text("Stop", bundle: L10n.bundle) }
             .disabled(controller.stopping)
-        Button { controller.showEarlierAnswer() } label: { Text("Previous answer \("⌥⌘←")", bundle: L10n.bundle) }
+        Button { controller.showEarlierAnswer() } label: { Text("Previous answer", bundle: L10n.bundle) }
             .disabled(controller.stopping)
         Button { controller.cardNow() } label: { Text("Answer the last question \("⌥⌘↩")", bundle: L10n.bundle) }
             .disabled(controller.stopping)

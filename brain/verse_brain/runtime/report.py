@@ -16,6 +16,12 @@ run. A `start` followed by a `history` replay before any turn is a brain restart
 Everything is read leniently: a missing file, a malformed line or a field of the wrong type is counted and skipped, never fatal.
 Event types the report does not know are counted and listed at the end, so gaps in the tool stay visible.
 
+Damage checks that need the newer logs (events `turn.closed_by` / `turn.continues`, owner turns, `card{kind:"ack"}`, `call_dropped`,
+the app log's `history ...` navigation lines): remote turns of 8+ words that reached no tier, cards replaced under 5 s after they
+opened (counted per utterance chain), acknowledgement cards, regenerates of a turn older than the newest question, time the island
+was pinned on an earlier answer, calls dropped by reason. A check whose fields the session lacks is skipped and listed under "What
+this report cannot see" (`checks_skipped`), never guessed.
+
 What the session does not record cannot be checked; `BLIND_SPOTS` says what is missing and where it would be logged.
 """
 
@@ -45,6 +51,10 @@ RUN_MERGE_S = 30.0       # a start event and an audio clock this close are one r
 LOG_MATCH_S = 120.0      # a `start session=` log line this close to a run's start belongs to it
 LOG_TAIL_S = 300.0       # without a `run ended` line the log window ends this long after the run's last event
 CAUSE_WINDOW_S = 20.0    # log lines this soon after a turn may explain its missing card
+LONG_TURN_WORDS = 8      # a remote turn of this many words that reached no tier is a lost request, not a stray clause
+REPLACE_FAST_S = 5.0     # a card replaced sooner than this after it opened was not read
+PIN_WARN_S = 10.0        # the island pinned on an earlier answer for this long is a problem line (shorter pins only add to the total)
+LOSS_REASONS = {"rate_bucket", "halt"}     # `call_dropped` reasons that lose lines nobody chose to drop
 SAID = 80
 OPENER = 60
 DEFAULT_LOG = Path("~/Library/Logs/Verse/verse.log").expanduser()
@@ -56,12 +66,14 @@ SEV_ORDER = {HIGH: 0, MED: 1, LOW: 2}
 KNOWN_EVENTS = {
     "start", "turn", "probe", "card", "card_done", "card_suppressed", "card_held", "card_released", "own_card", "bank_verdict",
     "point_dropped", "room_gate", "room_text", "card_now", "card_mark", "regenerate", "lang_dominant", "route", "history",
-    "follow_state", "follow_embed_state", "follow_diverged",
+    "follow_state", "follow_embed_state", "follow_diverged", "call_dropped",
     "nudge_gate", "nudge_judge", "nudge_fire", "nudge_retire",
 }
 NORMAL_STATUS = {"warming", "ready", "restarting"}     # restarting is reported from the log's restart line itself
 HIGH_STATUS = {"error", "offline", "credit_exhausted"}
 OK_SUPPRESS = {"card_now_covers"}                      # the question was answered by a card-now card
+# turns that reach no tier on purpose (addressed to someone else, the owner reading his own card aloud)
+BENIGN_NO_TIER = OK_SUPPRESS | {"for_others", "probe_skipped_own_score"}
 ROUTES = ("meeting", "phone", "room")
 ROOM_NUDGES_WHAT = ("ran on the microphone-only route; nudges are off on this route and the other side is not separated")
 ROOM_MEETING_WHAT = ("a meeting app took the microphone after Start; the session stayed on the microphone-only route")
@@ -74,8 +86,9 @@ BLIND_SPOTS = [
                "it overstates the wait by the time one line takes to stream",
      "where": "engine.py Call._stage (sent to the app only through Emitter.metric); writing the stage to events.jsonl there "
               "(self.brain._ev('stage', ...)) would record it"},
-    {"signal": "calls dropped by the client-side rate bucket (metric `dropped_rate_bucket`)",
-     "effect": "a question with no card cannot be blamed on the bucket; S/F drops leave no trace at all",
+    {"signal": "calls dropped by the client-side rate bucket (metric `dropped_rate_bucket`) in a session recorded before `call_dropped` events",
+     "effect": "a question with no card cannot be blamed on the bucket; S/F drops leave no trace at all (newer sessions log "
+               "`call_dropped{reason}` and this report counts them)",
      "where": "engine.py Brain._launch, the `dropped_rate_bucket` metric"},
     {"signal": "hedged calls and stop reasons (metric stages `hedge`, `done{stop_reason,hedged,usage}`)",
      "effect": "hedging and answer calls cut at max_tokens cannot be detected (only the K judge's stop is logged)",
@@ -217,6 +230,10 @@ class Turn:
     own_bank: dict | None = None
     verdicts: list[dict] = field(default_factory=list)
     nudges: list[str] = field(default_factory=list)
+    continues: str | None = None         # the earlier remote turn this one continues (one utterance closed in pieces)
+    closed_by: str | None = None         # why the turn closed: quiet | gap | me | me_hold | flush
+    acks: list[dict] = field(default_factory=list)       # `card{kind:"ack"}`: an acknowledgement line, not an answer card
+    dropped: list[dict] = field(default_factory=list)    # `call_dropped` events of this turn
 
     @property
     def brain_kind(self) -> str | None:
@@ -272,6 +289,8 @@ class Run:
     points_dropped: int = 0
     dup_rows: int = 0
     last_wall: float | None = None
+    drops: list[dict] = field(default_factory=list)      # every `call_dropped` event of the run
+    new_format: bool = False     # the run carries owner turns, `closed_by` / `continues`, ack cards or `call_dropped` events
 
     def turn(self, tid: str) -> Turn:
         t = self.turns.get(tid)
@@ -455,6 +474,8 @@ def fill_run(run: Run, unknown: Counter) -> None:
         t.addressee = a if isinstance(a, str) else None
         t.t_audio = num(r.get("t_audio_end"))
         t.t_end_wall = _row_wall(r)[0]
+        t.continues = sid(r.get("continues"))
+        t.closed_by = sid(r.get("closed_by"))
     for e in run.events:
         ev = e.get("ev")
         t_ev = num(e.get("t"))
@@ -478,6 +499,10 @@ def fill_run(run: Run, unknown: Counter) -> None:
             t = run.turn(tid)
             if t.ev_turn is None:
                 t.ev_turn = e
+                t.continues = t.continues or sid(e.get("continues"))
+                t.closed_by = t.closed_by or sid(e.get("closed_by"))
+            if e.get("speaker") == "me" or "closed_by" in e or "continues" in e:
+                run.new_format = True
             if not t.in_transcript:
                 t.speaker = text_of(e.get("speaker")) or t.speaker
                 t.text = t.text or text_of(e.get("text"))
@@ -493,9 +518,18 @@ def fill_run(run: Run, unknown: Counter) -> None:
                 run.calls.setdefault(t.probe_id, tid)
         elif ev in ("card", "card_done") and tid:
             t = run.turn(tid)
-            (t.cards if ev == "card" else t.card_done).append(e)
+            if ev == "card" and e.get("kind") == "ack":
+                t.acks.append(e)
+                run.new_format = True
+            else:
+                (t.cards if ev == "card" else t.card_done).append(e)
             if sid(e.get("id")):
                 run.calls.setdefault(e["id"], tid)
+        elif ev == "call_dropped":
+            run.new_format = True
+            run.drops.append(e)
+            if tid:
+                run.turn(tid).dropped.append(e)
         elif ev == "own_card" and tid:
             t = run.turn(tid)
             if t.own_bank is None:
@@ -840,6 +874,200 @@ def spend_runs(spend: dict | None) -> list[dict]:
     return sorted(by.values(), key=lambda r: (r["t"] is None, r["t"] or 0))
 
 
+# ------------------------------------------------------------------------------------------------------------- damage checks
+_HISTORY_LINE = re.compile(r"^history (\S+) key=(\S*)(?: by=(\S+))?")
+
+
+def _words(t: Turn) -> int:
+    w = num(t.ev_turn.get("words")) if t.ev_turn else None
+    return int(w) if w is not None else len(t.text.split())
+
+
+def _turn_wall(t: Turn) -> float | None:
+    return t.recv_wall if t.recv_wall is not None else t.t_end_wall
+
+
+def _reached_tier(t: Turn) -> bool:
+    """Some tier (S, F, D, a statement probe, the bank opener) was launched or answered for this turn."""
+    return bool(t.probe is not None or t.probe_id or t.cards or t.acks or t.card_done or t.own_bank is not None
+                or any(sid(d.get("id")) for d in t.dropped))
+
+
+def check_long_turns(run: Run, f: Findings) -> list[dict]:
+    """Remote turns of 8+ words that no tier ever saw: a dropped fragment, a held card that was dropped, a rate-bucket drop."""
+    continued = {t.continues for t in run.turns.values() if t.continues}      # a piece the joined turn answers is not lost
+    out: list[dict] = []
+    for tid in run.order:
+        t = run.turns[tid]
+        if not t.remote or t.ev_turn is None or t.addressee == "other" or tid in continued or _reached_tier(t):
+            continue
+        n = _words(t)
+        if n < LONG_TURN_WORDS:
+            continue
+        if any(d.get("reason") == "continues" for d in t.dropped):
+            continue
+        sup = t.suppressed
+        if sup and all(text_of(s.get("reason")) in BENIGN_NO_TIER
+                       or (s.get("reason") == "room_skipped" and s.get("why") == "room_auto_off") for s in sup):
+            continue
+        reasons = [text_of(s.get("reason")) for s in sup if text_of(s.get("reason"))]
+        reasons += [text_of(d.get("reason")) for d in t.dropped if text_of(d.get("reason"))]
+        why = ", ".join(dict.fromkeys(reasons)) or "no reason recorded"
+        row = {"turn": tid, "time": mmss(run.turn_audio(t)), "words": n, "kind": t.brain_kind, "reason": why}
+        out.append(row)
+        f.add("turn_no_tier", MED, f"a turn of {n} words reached no tier ({why}): no probe, no answer, no card", run=run, turn=t,
+              words=n, turn_kind=t.brain_kind, kind_sent=t.ev_turn.get("kind_sent"), reasons=reasons or None)
+    return out
+
+
+def _opening(t: Turn) -> float | None:
+    """When an answer card for this turn first reached the screen (a follow card, tier C, is not an answer opening)."""
+    cands = [num(c.get("t")) for c in t.cards if text_of(c.get("tier")) != "C"]
+    if t.own_bank is not None:
+        cands.append(num(t.own_bank.get("t")))
+    cands = [c for c in cands if c is not None]
+    return min(cands) if cands else None
+
+
+def _chain_root(run: Run, tid: str) -> str:
+    seen = {tid}
+    while True:
+        up = run.turns[tid].continues if tid in run.turns else None
+        if not up or up in seen or up not in run.turns:
+            return tid
+        seen.add(up)
+        tid = up
+
+
+def check_replacements(run: Run, f: Findings) -> dict:
+    """Answer cards the next card replaced less than REPLACE_FAST_S after they opened, one finding per utterance chain (the turns
+    joined by `continues`; without that field every turn is its own chain)."""
+    opens = sorted((o, i, tid) for i, tid in enumerate(run.order) if (o := _opening(run.turns[tid])) is not None)
+    fast: dict[str, list[dict]] = defaultdict(list)
+    for (o1, _, a), (o2, _, b) in zip(opens, opens[1:]):
+        if o2 - o1 < REPLACE_FAST_S:
+            fast[_chain_root(run, a)].append({"turn": a, "s": round(o2 - o1, 2), "replaced_by": b})
+    for root, items in fast.items():
+        chain = [tid for tid in run.order if _chain_root(run, tid) == root]
+        first = run.turns[items[0]["turn"]]
+        shortest = min(i["s"] for i in items)
+        who = f" of one utterance ({', '.join(chain)})" if len(chain) > 1 else ""
+        f.add("card_replaced_fast", MED,
+              f"{len(items)} {'card' if len(items) == 1 else 'cards'}{who} replaced less than {REPLACE_FAST_S:g} s after opening "
+              f"(shortest {shortest:g} s, by {items[0]['replaced_by']})", run=run, turn=first, key=f"card_replaced_fast:{run.index}:{root}",
+              chain=chain, replaced=items, cards_replaced=len(items), shortest_s=shortest)
+    return {"cards_replaced": sum(len(v) for v in fast.values()), "chains": len(fast),
+            "items": [dict(i, chain=r) for r, v in fast.items() for i in v]}
+
+
+def check_acks(run: Run, f: Findings) -> int:
+    n = 0
+    for tid in run.order:
+        t = run.turns[tid]
+        for c in t.acks:
+            n += 1
+            f.add("ack_card", LOW, "an acknowledgement line was shown for a statement (it opens no answer card)", run=run, turn=t,
+                  t_audio=run.turn_audio(t), key=f"ack_card:{run.index}:{tid}:{text_of(c.get('id'))}", call=sid(c.get("id")),
+                  line=clip(text_of(c.get("text")), OPENER))
+    return n
+
+
+def check_regens(run: Run, f: Findings) -> list[dict]:
+    """A regenerate whose target turn is older than the newest remote question that had been heard when it was pressed."""
+    out: list[dict] = []
+    for e in run.regens:
+        of, tw = sid(e.get("of")), num(e.get("t"))
+        t = run.turns.get(of) if of else None
+        w0 = _turn_wall(t) if t is not None else None
+        if t is None or not t.remote or w0 is None or tw is None:
+            continue
+        newer = [(_turn_wall(q), q.tid) for q in run.turns.values()
+                 if q.remote and q.question and q.tid != of and _turn_wall(q) is not None and w0 < _turn_wall(q) <= tw]
+        if not newer:
+            continue
+        _, qid = max(newer)
+        out.append({"of": of, "newest_question": qid, "time": mmss(run.audio_at(tw))})
+        f.add("regenerate_old_card", MED, f"regenerate answered {of} again while {qid} was the newest question", run=run, turn=t,
+              t_audio=run.audio_at(tw), key=f"regenerate_old_card:{run.index}:{e.get('turn')}", newest_question=qid,
+              regenerate=text_of(e.get("turn")) or None)
+    return out
+
+
+def check_history(win: list[tuple[float, str]], run: Run, f: Findings) -> dict | None:
+    """Time the island showed an earlier answer, from the app log's `history <by> key=<entry>` lines (a pin) to the next
+    `history live ...` line. None when the window has no navigation line at all."""
+    moves = [(t, m) for t, msg in win if (m := _HISTORY_LINE.match(msg))]
+    if not moves:
+        return None
+    end_wall = max([w for w in (run.last_wall,) if w is not None] + [moves[-1][0]])
+    spans: list[tuple[float, float, bool]] = []
+    start: float | None = None
+    for t, m in moves:
+        if m.group(1) == "live":
+            if start is not None:
+                spans.append((start, t, False))
+                start = None
+        elif start is None:
+            start = t
+    if start is not None:
+        spans.append((start, end_wall, True))
+    out = []
+    for a, b, open_end in spans:
+        qs = sorted(q.tid for q in run.turns.values() if q.remote and q.question and (w := _turn_wall(q)) is not None and a < w <= b)
+        row = {"start": mmss(run.audio_at(a)), "end": mmss(run.audio_at(b)), "s": r2(b - a), "open_at_end": open_end or None,
+               "questions_while_pinned": qs}
+        out.append(row)
+        if b - a >= PIN_WARN_S:
+            f.add("island_pinned", MED, f"the island showed an earlier answer for {b - a:.0f} s ({row['start']} to {row['end']}"
+                  + (", until the run ended" if open_end else "") + ")"
+                  + (f"; the other side asked {', '.join(qs)} meanwhile" if qs else ""), run=run, turn=run.turn_at(a),
+                  t_audio=run.audio_at(a), said="", key=f"island_pinned:{run.index}:{r2(a)}", s=r2(b - a), questions_while_pinned=qs or None)
+    return {"total_s": r2(sum(b - a for a, b, _ in spans)), "pins": len(spans), "intervals": out}
+
+
+def check_drops(run: Run, f: Findings) -> dict:
+    """Calls whose lines were lost, by reason (`call_dropped`). Only the reasons nobody chose (rate bucket, halt) get a problem line."""
+    by: Counter = Counter()
+    for e in run.drops:
+        reason = text_of(e.get("reason")) or "unknown"
+        by[reason] += 1
+        if reason in LOSS_REASONS:
+            tid = sid(e.get("turn"))
+            t = run.turns.get(tid) if tid else None
+            f.add("call_dropped", MED, f"a {text_of(e.get('tier')) or '?'} call was dropped ({reason}): its lines never reached the screen",
+                  run=run, turn=t, t_audio=run.turn_audio(t) if t else run.audio_at(num(e.get("t"))),
+                  key=f"call_dropped:{run.index}:{tid}:{text_of(e.get('tier'))}:{reason}:{text_of(e.get('id'))}",
+                  said=t.text if t else "", reason=reason, tier=e.get("tier"), call=sid(e.get("id")))
+    return dict(sorted(by.items()))
+
+
+def damage_checks(run: Run, win: list[tuple[float, str]] | None, f: Findings) -> tuple[dict, list[dict]]:
+    """All the checks above for one run: (their results, the checks that could not run and why)."""
+    skipped: list[dict] = []
+    res: dict = {"long_turns_no_tier": check_long_turns(run, f), "regenerates_of_older_turn": check_regens(run, f)}
+    res["card_replacements"] = check_replacements(run, f)
+    if not run.new_format and not any(t.continues for t in run.turns.values()):
+        skipped.append({"check": "cards replaced under 5 s, per utterance chain",
+                        "why": "no `continues` field (an older Verse): counted per turn, not per spoken utterance"})
+    if run.new_format:
+        res["ack_cards"] = check_acks(run, f)
+        res["calls_dropped_by_reason"] = check_drops(run, f)
+    else:
+        res["ack_cards"] = res["calls_dropped_by_reason"] = None
+        why = ("no owner turns, `closed_by`, `continues`, ack cards or `call_dropped` in events.jsonl: recorded by an older Verse "
+               "(or nothing of that kind happened)")
+        skipped += [{"check": "acknowledgement cards", "why": why}, {"check": "calls dropped, by reason", "why": why}]
+    pin = check_history(win, run, f) if win is not None else None
+    res["island_pinned"] = pin
+    if pin is None:
+        skipped.append({"check": "time the island was pinned on an earlier answer",
+                        "why": "the app log was not read" if win is None else
+                               "no `history ...` navigation line in the app log (an older app does not write them; or no navigation)"})
+    res["closed_by"] = dict(sorted(Counter(t.closed_by for t in run.turns.values() if t.remote and t.closed_by).items()))
+    res["continued_turns"] = sum(1 for t in run.turns.values() if t.remote and t.continues)
+    return res, skipped
+
+
 # ------------------------------------------------------------------------------------------------------------- analysis
 def analyze(session_dir: str | Path, *, log_path: str | Path | None = None, late_s: float = LATE_S,
             gap_s: float = GAP_S) -> dict:
@@ -879,6 +1107,10 @@ def analyze(session_dir: str | Path, *, log_path: str | Path | None = None, late
     totals_cards: Counter = Counter()
     totals_calls: Counter = Counter()
     q_total = q_carded = 0
+    dmg_sum: Counter = Counter()          # the damage counts that are always known
+    dmg_known: dict[str, list] = defaultdict(list)    # the ones a run may not be able to check: values of the runs that could
+    dmg_closed: Counter = Counter()
+    skipped_by: dict[str, dict] = {}
     route_flagged: list[int] = []
     for run in runs:
         try:
@@ -916,6 +1148,16 @@ def analyze(session_dir: str | Path, *, log_path: str | Path | None = None, late
         totals_calls.update(tot.get("calls_seen_by_tier") or {})
         q_total += tot.get("questions_to_owner", 0)
         q_carded += tot.get("questions_with_card", 0)
+        for k in ("long_turns_no_tier", "cards_replaced_fast", "chains_with_fast_replacement", "regenerates_of_older_turn",
+                  "continued_remote_turns"):
+            dmg_sum[k] += tot.get(k, 0)
+        for k in ("ack_cards", "pinned_s", "calls_dropped_by_reason"):
+            if tot.get(k) is not None:
+                dmg_known[k].append(tot[k])
+        dmg_closed.update(tot.get("remote_turns_closed_by") or {})
+        for sk in ro.get("checks_skipped") or []:
+            e = skipped_by.setdefault(sk["check"], {"check": sk["check"], "why": sk["why"], "runs": []})
+            e["runs"].append(run.index)
         all_lat += ro.get("_lat", [])
         ro.pop("_lat", None)
 
@@ -967,7 +1209,18 @@ def analyze(session_dir: str | Path, *, log_path: str | Path | None = None, late
             "spend_usd": round(spend_total, 4) if spend_total is not None else None,
             "budget_usd": budget,
             "spend_per_tier": None,
+            "long_turns_no_tier": dmg_sum["long_turns_no_tier"],
+            "cards_replaced_fast": dmg_sum["cards_replaced_fast"],
+            "chains_with_fast_replacement": dmg_sum["chains_with_fast_replacement"],
+            "ack_cards": sum(dmg_known["ack_cards"]) if dmg_known["ack_cards"] else None,
+            "regenerates_of_older_turn": dmg_sum["regenerates_of_older_turn"],
+            "pinned_s": r2(sum(dmg_known["pinned_s"])) if dmg_known["pinned_s"] else None,
+            "calls_dropped_by_reason": (dict(sorted(sum((Counter(d) for d in dmg_known["calls_dropped_by_reason"]), Counter()).items()))
+                                        if dmg_known["calls_dropped_by_reason"] else None),
+            "remote_turns_closed_by": dict(sorted(dmg_closed.items())),
+            "continued_remote_turns": dmg_sum["continued_remote_turns"],
         },
+        "checks_skipped": list(skipped_by.values()),
         "reproduce": reproduce(items, runs, sdir, name),
         "log": log_info,
         "inputs": {"events.jsonl": ev_present, "transcript.jsonl": tr_present, "nudges.jsonl": nd_present,
@@ -983,6 +1236,7 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
     # the log first: its call errors and status lines explain missing cards
     causes: list[dict] = []
     rlog: dict = {}
+    win: list[tuple[float, str]] | None = None
     if log_lines is not None:
         win, rlog = log_window(log_lines, name, run)
         causes = check_log(win, run, f)
@@ -1012,7 +1266,7 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
         for c in t.cards:
             if sid(c.get("id")):
                 calls_seen.add(c["id"])
-        for d in t.card_done:
+        for d in t.card_done + t.acks:
             if sid(d.get("id")):
                 calls_seen.add(d["id"])
         if t.probe_id:
@@ -1063,6 +1317,10 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
                "s_turn_to_brain": r2(t.recv_wall - t.t_end_wall) if t.recv_wall is not None and t.t_end_wall is not None else None,
                "bank": b["id"] if b else None, "bank_contradicted": b["contradicted"] if b else None, "nudge": nudge_here,
                "suppressed": [text_of(s.get("reason")) for s in t.suppressed] or None}
+        if t.closed_by:
+            row["closed_by"] = t.closed_by
+        if t.continues:
+            row["continues"] = t.continues
         timeline.append(row)
         if not t.to_owner or not t.question:
             continue
@@ -1086,6 +1344,8 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
         ref = t.t_end_wall if t.t_end_wall is not None else t.recv_wall
         hint = [c["what"] for c in causes
                 if c["turn"] == tid or (c["turn"] is None and ref is not None and ref - 1.0 <= c["wall"] <= ref + CAUSE_WINDOW_S)]
+        hint += [f"{text_of(d.get('tier')) or '?'} call dropped ({text_of(d.get('reason')) or '?'})" for d in t.dropped
+                 if d.get("reason") != "continues"]
         if reasons or t.held:
             why = ", ".join(r for r in reasons if r) or ("held, never released" if not t.released else "held")
             f.add("question_suppressed", MED, f"question to you got no card: suppressed ({why})", run=run, turn=t,
@@ -1123,6 +1383,7 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
                   t_audio=a0, said="", key=f"gap:{run.index}:{t0}:{t1}", after_turn=t0, before_turn=t1, s=r2(a1 - a0))
 
     nud = nudge_section(run, f)
+    damage, skipped = damage_checks(run, win, f)
     dur = run_duration(run)
     calls_by_tier = Counter(c[0].upper() for c in calls_seen if c and c[0].isalpha())
     return {
@@ -1139,6 +1400,8 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
         "timeline": timeline,
         "gaps": gaps,
         "nudges": nud,
+        "damage": damage,
+        "checks_skipped": skipped,
         "totals": {
             "turns_by_speaker": dict(sorted(speakers.items())),
             "questions_to_owner": q_owner,
@@ -1148,6 +1411,15 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
             "time_to_card_s": {"median": r2(statistics.median(lats)) if lats else None, "p90": r2(pct(lats, 0.9)), "n": len(lats)},
             "points_dropped": run.points_dropped,
             "duplicate_transcript_rows": run.dup_rows,
+            "long_turns_no_tier": len(damage["long_turns_no_tier"]),
+            "cards_replaced_fast": damage["card_replacements"]["cards_replaced"],
+            "chains_with_fast_replacement": damage["card_replacements"]["chains"],
+            "ack_cards": damage["ack_cards"],
+            "regenerates_of_older_turn": len(damage["regenerates_of_older_turn"]),
+            "pinned_s": damage["island_pinned"]["total_s"] if damage["island_pinned"] else None,
+            "calls_dropped_by_reason": damage["calls_dropped_by_reason"],
+            "remote_turns_closed_by": damage["closed_by"],
+            "continued_remote_turns": damage["continued_turns"],
         },
         "_lat": lats,
     }
@@ -1160,6 +1432,7 @@ def _dq(s: str) -> str:
 
 
 NUDGE_KINDS = {"nudge_rejected", "nudge_call_error", "nudge_discarded", "k_max_tokens", "nudge_never_fired"}
+NO_REPRODUCE = {"ack_card", "island_pinned", "call_dropped", "card_replaced_fast"}     # nothing a single replayed line shows
 
 
 def reproduce(items: list[dict], runs: list[Run], sdir: Path, name: str) -> list[dict]:
@@ -1175,6 +1448,8 @@ def reproduce(items: list[dict], runs: list[Run], sdir: Path, name: str) -> list
                             "commands": [f"cd brain && .venv/bin/python ../eval/run_nudges.py --arm B --session {_dq(str(sdir))} "
                                          f"--trace \"${{TMPDIR:-/tmp}}/{re.sub(r'[^A-Za-z0-9._-]', '_', name)}-nudge-trace.jsonl\""],
                             "note": "paid: the nudge judge runs on the real API; every other tier is fake"})
+            continue
+        if p["kind"] in NO_REPRODUCE:
             continue
         run = by_run.get(p["run"]) if p["run"] else None
         t = run.turns.get(p["turn"]) if (run and p["turn"]) else None
@@ -1327,6 +1602,19 @@ def render_markdown(rep: dict) -> str:
              f"p90 {tc['p90'] if tc['p90'] is not None else '-'} s over {tc['n']} cards")
     L.append(f"- Calls seen by tier: " + (", ".join(f"{k} {v}" for k, v in tot["calls_seen_by_tier"].items()) or "none")
              + " (only calls that left a card, probe or nudge-check event; failed or discarded S/F calls leave none)")
+    not_checked = "not checked (see \"What this report cannot see\")"
+    L.append(f"- Remote turns of {LONG_TURN_WORDS}+ words that reached no tier: {tot['long_turns_no_tier']}")
+    L.append(f"- Cards replaced less than {REPLACE_FAST_S:g} s after they opened: {tot['cards_replaced_fast']} "
+             f"in {tot['chains_with_fast_replacement']} utterance chain(s)")
+    L.append("- Acknowledgement cards: " + (str(tot["ack_cards"]) if tot["ack_cards"] is not None else not_checked))
+    L.append(f"- Regenerates that targeted a turn older than the newest question: {tot['regenerates_of_older_turn']}")
+    L.append("- Island pinned on an earlier answer: " + (f"{tot['pinned_s']:.0f} s" if tot["pinned_s"] is not None else not_checked))
+    drops = tot["calls_dropped_by_reason"]
+    L.append("- Calls dropped, by reason: " + (", ".join(f"{k} {v}" for k, v in drops.items()) or "none") if drops is not None
+             else "- Calls dropped, by reason: " + not_checked)
+    if tot["remote_turns_closed_by"] or tot["continued_remote_turns"]:
+        L.append("- Remote turns closed by: " + (", ".join(f"{k} {v}" for k, v in tot["remote_turns_closed_by"].items()) or "-")
+                 + f"; {tot['continued_remote_turns']} continue an earlier turn")
     if tot["spend_usd"] is not None:
         b = f" of a ${tot['budget_usd']:.2f} budget per run" if tot["budget_usd"] else ""
         per = ", ".join(f"run {r['index']} ${r['spend_usd']:.2f}" for r in rep["runs"] if r.get("spend_usd") is not None)
@@ -1348,6 +1636,9 @@ def render_markdown(rep: dict) -> str:
     L.append("")
     for b in rep["blind_spots"]:
         L.append(f"- {b['signal']}: {b['effect']}. Would be logged in {b['where']}.")
+    for sk in rep.get("checks_skipped") or []:
+        runs = f" (run {', '.join(str(i) for i in sk['runs'])})" if rep["totals"]["runs"] > 1 else ""
+        L.append(f"- Skipped: {sk['check']}{runs}: {sk['why']}.")
     L.append("")
     nu = rep["not_understood"]
     if nu["event_types"] or nu["malformed_lines"]:

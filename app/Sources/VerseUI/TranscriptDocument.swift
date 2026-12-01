@@ -332,12 +332,14 @@ struct TranscriptDocument: Equatable, Sendable {
 
     /// One card per turn, under the row it answered. `card_done` carries the whole card; an older log only has `card` (the first
     /// line of each call, 60 characters). A card whose turn has no row (`now-<n>`, follow cards) goes under the last row whose
-    /// wall time is not after the card.
+    /// wall time is not after the card. Events of `kind: "ack"` (acknowledgement lines) are not cards.
     private static func attachCards(_ rows: inout [TranscriptRow], events: [SessionEvent]) {
         let doneIDs = Set(events.filter { $0.ev == "card_done" }.compactMap(\.id))
         var records: [CardRecord] = []
         for e in events {
             guard let turn = e.turn else { continue }
+            // An acknowledgement line ("Nice.") is not an answer: never a row's card.
+            if e.kind == "ack" { continue }
             let tier = e.tier ?? "F"
             if e.ev == "card_done" {
                 guard e.say != nil || !e.points.isEmpty else { continue }

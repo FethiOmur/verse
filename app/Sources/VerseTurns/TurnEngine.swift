@@ -108,6 +108,14 @@ public struct TurnConfig: Sendable {
     /// no room turn is a question; the card-now hot key is the only way to a card.
     public var roomAuto: RoomAuto
     public var roomMinWords: Int
+    /// Utterance assembly: a remote turn that starts less than this long after the previous remote turn's audio ended, with no
+    /// owner turn of `continueBreakWords` or more non-backchannel words in between, carries `continues` (the brain joins it
+    /// to that turn). 0 turns it off.
+    public var continueWithinMs: Int = 1500
+    public var continueBreakWords: Int = 3
+    /// The remote audio counts as still active this long after its level was last above the speech threshold. While it is,
+    /// a one-word owner result (her own voice in the microphone, or "yeah") does not close her turn. Needs audio levels.
+    public var remoteActiveMs: Int = 300
 
     public init(ownerName: String = OwnerProfile.current.addresseeName, ownerAliases: [String] = [], otherNames: [String] = [],
                 cueEndpointMs: Int = 300, plainEndpointMs: Int = 600, meEndpointMs: Int = 1200,
@@ -165,6 +173,21 @@ public struct TurnConfig: Sendable {
     }
 }
 
+/// Why a turn closed (`closed_by` on a `turn` line).
+public enum TurnCloseReason: String, Sendable, Equatable {
+    /// Its own endpoint: the speaker went quiet.
+    case quiet
+    /// New remote audio after a long gap started a turn of its own.
+    case gap
+    /// The owner started talking.
+    case me
+    /// The owner started with a result that might have been speaker bleed; the remote turn was held open and closed when
+    /// the owner's speech became credible or the hold window ran out.
+    case meHold = "me_hold"
+    /// End of stream (`flush`).
+    case flush
+}
+
 /// Turns the two-channel transcript stream into the events the brain and the overlay need:
 /// `partial` for every remote update, a predictive `turn` endpoint, the addressee, bank hits and fact chips.
 ///
@@ -181,6 +204,11 @@ public actor TurnEngine {
         public var lang: String? = nil
         /// The words that set the question cue of a `partial` or `turn`, and whether the cue is unambiguous (nil: no cue).
         public var cue: CueMatch? = nil
+        /// A remote `turn` that goes on with the previous remote turn (`continues` on the wire): it started soon after that
+        /// turn's audio ended and the owner said nothing of substance in between. nil for every other event.
+        public var continues: String? = nil
+        /// Why a `turn` closed (`closed_by` on the wire); nil for every other event.
+        public var closedBy: TurnCloseReason? = nil
     }
 
     /// The language of one turn's text (spec 2.5, per-turn `lang`). In AUTO the speech engine can lag behind the language that is
@@ -218,6 +246,8 @@ public actor TurnEngine {
         var stripPrefix: [String]?
         var stripBelow = 0.0
         var followsMe = false
+        /// The remote turn this one goes on with (`Timed.continues`).
+        var continues: String?
     }
 
     private struct Closed {
@@ -247,6 +277,13 @@ public actor TurnEngine {
     /// Session time a me result that may be bleed started while a remote turn was open; the remote turn stays open until the
     /// me turn is credible, discarded, or `meCloseHoldMs` passed.
     private var remoteCloseHeldSince: TimeInterval?
+    /// The open me turn is so far only a backchannel, or one word while the remote audio is active: it does not close the open
+    /// remote turn until it grows into more.
+    private var remoteCloseDeferred = false
+    /// The last remote turn sent and its `t_audio_end`, for `continues`.
+    private var lastRemoteSent: (id: String, audioEnd: Double)?
+    /// The owner said `continueBreakWords` or more non-backchannel words since `lastRemoteSent` closed.
+    private var ownerSpokeSinceRemote = false
     /// Follow my answer: the text of the open me turn as last sent to the brain in a `me` partial.
     private var mePartialSent = ""
     /// Session time of the last remote recognizer result.
@@ -301,6 +338,7 @@ public actor TurnEngine {
             topic = TopicTrigger(config: config, bank: bank, bankMatches: matcher, facts: facts)
         }
         closedRemote = nil
+        lastRemoteSent = nil
         mePartialSent = ""
     }
 
@@ -360,13 +398,13 @@ public actor TurnEngine {
         var out: [Timed] = []
         if let held = remoteCloseHeldSince, remote != nil, held + Double(config.meCloseHoldMs) / 1000 <= now {
             // The me result never became credible speech within the window, yet it is still there: the owner is talking.
-            out += closeRemote(at: held + Double(config.meCloseHoldMs) / 1000)
+            out += closeRemote(at: held + Double(config.meCloseHoldMs) / 1000, reason: .meHold)
         }
         if let r = remote, deadline(r, remote: true) <= now {
-            out += closeRemote(at: max(deadline(r, remote: true), r.lastChange), byQuiet: true)
+            out += closeRemote(at: max(deadline(r, remote: true), r.lastChange), reason: .quiet)
         }
         if let m = me, deadline(m, remote: false) <= now {
-            out += closeMe(at: max(deadline(m, remote: false), m.lastChange))
+            out += closeMe(at: max(deadline(m, remote: false), m.lastChange), reason: .quiet)
         }
         out += releaseMePartial()
         return out.sorted { $0.at < $1.at }
@@ -403,8 +441,8 @@ public actor TurnEngine {
         let at = max(t ?? now, now)
         now = at
         var out: [Timed] = []
-        if remote != nil { out += closeRemote(at: at) }
-        if me != nil { out += closeMe(at: at) }
+        if remote != nil { out += closeRemote(at: at, reason: .flush) }
+        if me != nil { out += closeMe(at: at, reason: .flush) }
         return out
     }
 
@@ -457,20 +495,31 @@ public actor TurnEngine {
         // Which earlier words does this result repeat? Cumulative results keep the words of a turn that is already
         // closed at their start; a turn opened by such a result remembers them and strips them from every update.
         var prefix: (tokens: [String], below: Double)?
+        var fromClosed = false
         if let turn = remote, let p = turn.stripPrefix {
             prefix = (p, turn.stripBelow)
         } else if remote == nil, let closed = closedRemote {
             // Late recognizer output for a turn that is already closed (the final that settles it, a correction).
             if end <= closed.audioEnd + Self.slack { return out }
             prefix = (closed.tokens, closed.audioEnd)
+            fromClosed = true
         }
         var stripped: (tokens: [String], below: Double)?
-        if let p = prefix, start < p.below - Self.slack, let rest = Self.dropPrefix(body, prefix: p.tokens, lang: config.lang) {
-            if rest.isEmpty { return out }          // nothing new beyond the closed turn
-            body = rest
-            start = max(start, p.below)
-            end = max(end, start)
-            stripped = p
+        if let p = prefix, start < p.below - Self.slack {
+            // The result repeats the closed turn from its first word, or (late output that starts inside it) its last words.
+            var cut: (tokens: [String], rest: String)?
+            if let rest = Self.dropPrefix(body, prefix: p.tokens, lang: config.lang) {
+                cut = (p.tokens, rest)
+            } else if fromClosed, let tail = Self.dropTailOverlap(body, closed: p.tokens, lang: config.lang) {
+                cut = (tail.overlap, tail.rest)
+            }
+            if let cut {
+                if cut.rest.isEmpty { return out }          // nothing new beyond the closed turn
+                body = cut.rest
+                start = max(start, p.below)
+                end = max(end, start)
+                stripped = (cut.tokens, p.below)
+            }
         }
 
         if remote == nil {
@@ -479,6 +528,7 @@ public actor TurnEngine {
             // The owner is still talking, or stopped a moment ago: this question follows his speech.
             t.followsMe = remoteSinceMe == 0 && (me != nil || lastMeEnd.map { now - $0 <= config.meFollowSeconds } == true)
             if let p = stripped { t.stripPrefix = p.tokens; t.stripBelow = p.below }
+            t.continues = continuation(startingAt: start)
             remote = t
         }
         guard var turn = remote else { return out }
@@ -489,10 +539,11 @@ public actor TurnEngine {
         if !turn.segments.isEmpty, config.newTurnSilenceMs > 0,
            start - turn.audioEnd >= gapNeeded,
            !turn.segments.contains(where: { Self.replaces($0, start: start, end: end) }) {
-            out += closeRemote(at: now)
+            out += closeRemote(at: now, reason: .gap)
             remoteCount += 1
             var t = Turn(id: "r\(remoteCount)", startedAt: now, lastChange: now, lastResult: now)
             t.followsMe = false
+            t.continues = continuation(startingAt: start)
             remote = t
             turn = t
         }
@@ -580,12 +631,14 @@ public actor TurnEngine {
         return Timed(at: t, event: .bankHit(turnID: turn.id, bankID: cand.id, score: cand.score))
     }
 
-    /// `byQuiet`: the turn ended because the audio went quiet (not because the owner or a new utterance started), so
-    /// the end of the sound is known and becomes the turn's `t_audio_end`.
-    private func closeRemote(at t: TimeInterval, byQuiet: Bool = false) -> [Timed] {
+    /// `reason == .quiet`: the turn ended because the audio went quiet (not because the owner or a new utterance started),
+    /// so the end of the sound is known and becomes the turn's `t_audio_end`.
+    private func closeRemote(at t: TimeInterval, reason: TurnCloseReason) -> [Timed] {
         guard let turn = remote else { return [] }
+        let byQuiet = reason == .quiet
         remote = nil
         remoteCloseHeldSince = nil
+        remoteCloseDeferred = false
         let endHit = endpointBankHit(turn, at: t)
         if !turn.cue, turn.sentHitID == nil, endHit == nil, !turn.brainHit { topic.noteClosed(Self.pieces(of: turn), now: now) }
         let tokens = Text.tokens(turn.text, lang: config.lang)
@@ -601,9 +654,38 @@ public actor TurnEngine {
         // level window is the uncertainty of `lastActive`.
         var audioEnd = turn.audioEnd
         if byQuiet, levelsSeen, lastActive.isFinite, lastActive >= turn.startedAt - 3 { audioEnd = max(audioEnd, lastActive - 0.05) }
+        lastRemoteSent = (turn.id, audioEnd)
+        ownerSpokeSinceRemote = false
         return [endHit].compactMap { $0 } + [Timed(at: t, event: .turn(turnID: turn.id, speaker: remoteSpeaker, text: turn.text, addressee: who, tAudioEnd: audioEnd,
-                                          kind: remoteKind(turn, lang: turnLanguage)), lang: turnLanguage,
-                      cue: Cues.cueMatch(turn.text, lang: turnLanguage))]
+                                          kind: remoteKind(turn, lang: turnLanguage, closedBy: reason)), lang: turnLanguage,
+                      cue: Cues.cueMatch(turn.text, lang: turnLanguage), continues: turn.continues, closedBy: reason)]
+    }
+
+    /// The remote turn a new one starting at audio time `start` goes on with: the last one sent, when it ended less than
+    /// `continueWithinMs` before and the owner said nothing of substance since (also not in a me turn still open).
+    private func continuation(startingAt start: Double) -> String? {
+        guard config.continueWithinMs > 0, let prev = lastRemoteSent, !ownerSpokeSinceRemote,
+              start - prev.audioEnd < Double(config.continueWithinMs) / 1000 else { return nil }
+        if let m = me, substantiveWords(m.text) >= config.continueBreakWords { return nil }
+        return prev.id
+    }
+
+    /// Owner words that are not backchannels or hesitations ("yeah okay" has none).
+    private func substantiveWords(_ text: String) -> Int {
+        let lang = turnLang(text)
+        return Text.tokens(text, lang: config.lang).filter { !Cues.isBackchannelOnly($0, lang: lang) && !Cues.isHesitation($0, lang: lang) }.count
+    }
+
+    /// The remote audio is still active (see `TurnConfig.remoteActiveMs`); always false without audio levels.
+    private var remoteAudioActive: Bool {
+        levelsSeen && lastActive.isFinite && now - lastActive <= Double(config.remoteActiveMs) / 1000
+    }
+
+    /// A me result that does not end the remote turn: one or two backchannel words, or one word while her audio is active.
+    private func isSoftOwnerResult(_ text: String) -> Bool {
+        let toks = Text.tokens(text, lang: config.lang)
+        if toks.count == 1, remoteAudioActive { return true }
+        return (1...2).contains(toks.count) && Cues.isBackchannelOnly(text, lang: turnLang(text))
     }
 
     // MARK: room route
@@ -625,7 +707,12 @@ public actor TurnEngine {
     /// The kind a closed remote turn is sent with. In the room route a question that fails the cue gate is demoted, so the
     /// brain fires nothing for it by itself: to a statement in `questions` mode (the brain skips its probe there), to a
     /// fragment when automatic cards are off.
-    private func remoteKind(_ turn: Turn, lang: String) -> TurnKind {
+    ///
+    /// A turn the owner closed (`me`, `me_hold`) that still reads as unfinished was cut off by the interruption: it stays a
+    /// fragment whatever its length (`Cues.kind` labels a long unfinished turn by its cue, because the endpoint finished it).
+    private func remoteKind(_ turn: Turn, lang: String, closedBy reason: TurnCloseReason) -> TurnKind {
+        if reason == .me || reason == .meHold,
+           Cues.isFragment(turn.text, lang: lang, minWords: config.minTurnWords) { return .fragment }
         let kind = Cues.kind(of: turn.text, lang: lang, minWords: config.minTurnWords, terms: terms)
         guard config.roomMode else { return kind }
         switch config.roomAuto {
@@ -655,12 +742,13 @@ public actor TurnEngine {
         // speakers that the guard cannot call yet (one word proves nothing; or the microphone recognizer is ahead of the
         // remote one and the rest of the words has not arrived). The remote turn then stays open for `meCloseHoldMs` at most;
         // a me turn that turns out to be real speech closes it, one discarded as echo never does.
+        // A backchannel ("yeah"), or one word while her audio is still going, is not the owner taking the floor: the remote
+        // turn stays open until the me turn grows into more (then the same rule as for a first result applies).
         if me == nil, remote != nil {
-            if config.echoGuardEnabled, config.meCloseHoldMs > 0,
-               echo.suspicion(text: text, start: e.audioStart, end: e.audioEnd, windowSeconds: config.echoWindowSeconds, lang: config.lang) >= config.echoHoldSimilarity {
-                remoteCloseHeldSince = now
+            if isSoftOwnerResult(text) {
+                remoteCloseDeferred = true
             } else {
-                out += closeRemote(at: now)
+                out += ownerStarts(text: text, start: e.audioStart, end: e.audioEnd)
             }
         }
         if me == nil {
@@ -672,19 +760,35 @@ public actor TurnEngine {
         _ = Self.apply(&turn, start: e.audioStart, end: e.audioEnd, text: text, isFinal: e.isFinal, now: now)
         turn.lastResult = max(turn.lastResult, e.emittedAt)
         me = turn
+        if remoteCloseDeferred, remote != nil, let first = turn.segments.first, !isSoftOwnerResult(turn.text) {
+            remoteCloseDeferred = false
+            out += ownerStarts(text: turn.text, start: first.start, end: turn.audioEnd)
+        }
         // The held result grew into speech that is not echo-like: the question was interrupted when it started.
         if remoteCloseHeldSince != nil, remote != nil, let first = turn.segments.first,
            Text.tokens(turn.text, lang: config.lang).count >= config.echoMinWords,
            echo.suspicion(text: turn.text, start: first.start, end: turn.audioEnd, windowSeconds: config.echoWindowSeconds, lang: config.lang) < config.echoHoldSimilarity {
-            out += closeRemote(at: now)
+            out += closeRemote(at: now, reason: .meHold)
         }
         return out
+    }
+
+    /// The owner's speech starts while a remote turn is open: close it now, or hold it for `meCloseHoldMs` when the words may
+    /// be the remote voice in the microphone.
+    private func ownerStarts(text: String, start: Double, end: Double) -> [Timed] {
+        if config.echoGuardEnabled, config.meCloseHoldMs > 0,
+           echo.suspicion(text: text, start: start, end: end, windowSeconds: config.echoWindowSeconds, lang: config.lang) >= config.echoHoldSimilarity {
+            remoteCloseHeldSince = now
+            return []
+        }
+        return closeRemote(at: now, reason: .me)
     }
 
     /// Drops the open me turn unsent (it was bleed); a remote turn kept open for it stays whole.
     private func discardMe() {
         me = nil
         remoteCloseHeldSince = nil
+        remoteCloseDeferred = false
     }
 
     /// The microphone recognizer can be a result ahead of the remote one, so an echo is sometimes not recognizable as such
@@ -698,16 +802,19 @@ public actor TurnEngine {
         discardMe()
     }
 
-    private func closeMe(at t: TimeInterval) -> [Timed] {
+    private func closeMe(at t: TimeInterval, reason: TurnCloseReason) -> [Timed] {
         guard let turn = me else { return [] }
         me = nil
         remoteCloseHeldSince = nil
+        remoteCloseDeferred = false
         lastMeEnd = turn.lastChange
         remoteSinceMe = 0
         guard !Text.tokens(turn.text, lang: config.lang).isEmpty else { return [] }
+        if substantiveWords(turn.text) >= config.continueBreakWords { ownerSpokeSinceRemote = true }
         let lang = turnLang(turn.text)
         return [Timed(at: t, event: .turn(turnID: turn.id, speaker: .me, text: turn.text, addressee: .unknown, tAudioEnd: turn.audioEnd,
-                                          kind: Cues.kind(of: turn.text, lang: lang, minWords: config.minTurnWords, terms: terms)), lang: lang)]
+                                          kind: Cues.kind(of: turn.text, lang: lang, minWords: config.minTurnWords, terms: terms)), lang: lang,
+                      closedBy: reason)]
     }
 
     // MARK: addressee
@@ -784,5 +891,23 @@ public actor TurnEngine {
         let allowed = max(1, k / 5)
         guard Text.editDistance(Array(head.prefix(k)), prefix) <= allowed, head.count >= max(1, k - allowed) else { return nil }
         return chunks[i...].joined(separator: " ")
+    }
+
+    /// Late recognizer output that starts inside a closed turn: the longest run of the closed turn's last words that `body`
+    /// starts with, and `body` without it. Runs under 5 words must match exactly, longer ones within `dropPrefix`'s edits. A
+    /// single shared word proves nothing unless it is all of `body`. nil when there is no such overlap.
+    static func dropTailOverlap(_ body: String, closed: [String], lang: String) -> (overlap: [String], rest: String)? {
+        let head = Text.tokens(body, lang: lang)
+        let longest = min(closed.count, head.count)
+        guard longest >= 1 else { return nil }
+        for k in stride(from: longest, through: 1, by: -1) {
+            let tail = Array(closed.suffix(k))
+            let start = Array(head.prefix(k))
+            guard k >= 5 ? Text.editDistance(start, tail) <= k / 5 : start == tail else { continue }
+            if k < 2, k < head.count { return nil }
+            guard let rest = dropPrefix(body, prefix: tail, lang: lang) else { return nil }
+            return (tail, rest)
+        }
+        return nil
     }
 }

@@ -181,6 +181,7 @@ public enum Cues {
     /// After "you know, what ..." a subject or a determiner means a clause, not a question ("You know, what we did was ...").
     private static let enClauseAfterWh: Set<String> = ["i", "we", "they", "he", "she", "it", "you", "that", "this", "the", "a", "an",
                                                        "my", "our", "your", "their", "his", "her"]
+    private static let enSubjectPronouns: Set<String> = ["i", "we", "they", "he", "she", "it", "you"]
     /// Behind fillers an Italian bare question word asks only with a second-person verb or clitic after it ("Beh come hai
     /// gestito", "Allora il come valuti"), not as "as"/"thing" ("Cioè come dicevo", "Beh cosa normale"); "perché" there is
     /// "because".
@@ -310,13 +311,23 @@ public enum Cues {
         }
         for i in 0..<n {
             if isStart[i], i + 1 < n {
-                if enWh.contains(t[i]) || enAux.contains(t[i]) || enImperative.contains(t[i]) { return t[i] }
+                // A wh-word with a subject or determiner after it opens a subordinate clause, not a question ("What we did
+                // was ...", "When I joined ..."); a contracted one carries its verb ("What's the plan"), and "why" asks
+                // with a bare noun phrase ("Why this company"), so after "why" only a subject pronoun counts.
+                let opensSubordinate = enWh.contains(t[i]) && !t[i].contains("'") && enClauseAfterWh.contains(t[i + 1])
+                    && (t[i] != "why" || enSubjectPronouns.contains(t[i + 1]))
+                if !opensSubordinate && (enWh.contains(t[i]) || enAux.contains(t[i]) || enImperative.contains(t[i])) { return t[i] }
                 // "Any questions?" / "Any questions for us" (no auxiliary in front).
                 if t[i] == "any" && t[i + 1].hasPrefix("question") { return t[i] }
             }
             // Anywhere: "<aux> you", "tell me", "walk me through".
             if i + 1 < n {
-                if enAux.contains(t[i]) && (t[i + 1] == "you" || t[i + 1] == "your") { return t[i] }
+                if enAux.contains(t[i]) && (t[i + 1] == "you" || t[i + 1] == "your") {
+                    // "<aux> you know" inside a clause is a filler ("the whole group is you know busy"); it asks where the
+                    // auxiliary opens the clause or follows a wh-word ("So do you know ...", "what do you know about ...").
+                    let filler = t[i + 1] == "you" && i + 2 < n && t[i + 2] == "know" && !isStart[i] && !(i > 0 && enWh.contains(t[i - 1]))
+                    if !filler { return t[i] }
+                }
                 if (t[i] == "tell" || t[i] == "talk") && (t[i + 1] == "me" || t[i + 1] == "us") { return t[i] }
                 if (t[i] == "walk" || t[i] == "take" || t[i] == "talk") && i + 2 < n && (t[i + 1] == "me" || t[i + 1] == "us") && t[i + 2] == "through" { return t[i] }
                 // Embedded and indirect asks: "I'm interested in why ...", "I'm curious how ...", "I wonder what ...",
@@ -396,11 +407,27 @@ public enum Cues {
         return (fragmentEnders[lang] ?? fragmentEnders["en"]!).contains(last)
     }
 
-    /// The kind of a finished turn: fragment (see `isFragment`), question (a question cue or a closing "?"), or statement.
+    /// Longest turn `kind` labels a fragment. A longer turn that ends mid-clause ("... the team size you've been working
+    /// with") was finished by the endpoint anyway: it is a question with a cue, else a statement for the brain's probe.
+    static let maxFragmentWords = 6
+
+    /// English backchannel words; with hesitations ("mm-hm" is "mm" + "hm", "uh-huh" is "uh" + "huh") a turn made only of
+    /// these acknowledges and asks nothing ("yep yep yep").
+    private static let enBackchannel: Set<String> = ["yes", "yeah", "yep", "yup", "okay", "ok", "right", "mhm", "huh"]
+
+    static func isBackchannelOnly(_ text: String, lang: String) -> Bool {
+        guard lang == "en" else { return false }
+        let t = Text.tokens(text, lang: lang)
+        return !t.isEmpty && t.allSatisfy { enBackchannel.contains($0) || isHesitation($0, lang: lang) }
+    }
+
+    /// The kind of a finished turn: fragment (a backchannel-only English turn, or a turn of at most `maxFragmentWords` words
+    /// that `isFragment` calls unfinished), question (a question cue or a closing "?"), or statement.
     /// A turn shorter than `minWords` is still a question when it is a complete short question (`isShortQuestion`).
-    /// Only the kind changes: `isFragment` (and with it the endpoint hold) is the same for short turns as before.
+    /// Only the kind changes: `isFragment` (and with it the endpoint hold) is the same as before.
     public static func kind(of text: String, lang: String = "en", minWords: Int = 3, terms: SessionTerms? = nil) -> TurnKind {
-        if isFragment(text, lang: lang, minWords: minWords) {
+        if isBackchannelOnly(text, lang: lang) { return .fragment }
+        if isFragment(text, lang: lang, minWords: minWords), Text.tokens(text, lang: lang).count <= maxFragmentWords {
             return isShortQuestion(text, lang: lang, minWords: minWords, terms: terms) ? .question : .fragment
         }
         if hasCue(text, lang: lang) || text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") { return .question }

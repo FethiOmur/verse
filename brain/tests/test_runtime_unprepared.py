@@ -74,8 +74,10 @@ def test_remote_statements_of_four_words_or_more_get_the_probe_and_shorter_ones_
     assert len(t.by_route("F")) == 1
     t, em = run(go("Okay great thanks", "statement", "unprepared"))              # 3 words: nothing
     assert t.by_route("F") == [] and em.of("metric", stage="statement_skipped")[0]["words"] == 3
-    t, em = run(go("Okay great thanks", "statement", "prepared"))                # a prepared session is unchanged: it probes
-    assert len(t.by_route("F")) == 1
+    t, em = run(go("Okay great thanks", "statement", "prepared"))                # a prepared session needs 5 words
+    assert t.by_route("F") == [] and em.of("metric", stage="statement_skipped")[0]["words"] == 3
+    t, em = run(go("Thanks for joining the call", "statement", "prepared"))      # 5 words: a probe
+    assert len(t.by_route("F")) == 1 and "STATEMENT CHECK" in t.by_route("F")[0].tail
     t, em = run(go("so the thing is that we", "fragment", "unprepared"))         # fragments: nothing
     assert t.by_route("F") == [] and em.of("metric", stage="fragment_skipped")
 

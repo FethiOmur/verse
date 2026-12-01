@@ -15,6 +15,11 @@ the brain because the brain already receives every remote `partial` and holds th
 
 Query and document prefix: the symmetric "sentence similarity" task prompt (`bench/embed`, mode `sym`; the accept rule in
 `settings.py` was measured on its vectors and on the stored replay `eval/out/f3-embed`).
+
+Clause anchoring (`question_clause`): real turns are long and unpunctuated, with the question at their end after 20-90
+words of preamble, and the whole turn never reaches the threshold against a short prepared question. A job therefore also
+scores the text from the last mid-turn question cue to the end of the turn, with its own accept-rule state and the same
+gates; the engine takes the better of the two hits.
 """
 
 from __future__ import annotations
@@ -195,6 +200,71 @@ def step(state: MatchState, rule: AcceptRule, top: str | None, s1: float, s2: fl
     return None
 
 
+# Question cues that may open the clause, per language (the English sets of Swift's `Cues.swift`). A language without an
+# entry has no clause lane. An auxiliary opens a clause only in question order, followed by a subject ("do you", "is there"):
+# in statement order ("the role is open", "what the result was") it is no cue.
+_CLAUSE_WH = {"en": frozenset({"what", "why", "how", "when", "where", "which", "who", "whom", "whose", "what's", "how's",
+                               "who's"})}
+_CLAUSE_ASK = {"en": frozenset({"explain", "describe", "tell", "walk", "talk", "elaborate"})}
+_CLAUSE_AUX = {"en": frozenset({"do", "does", "did", "can", "could", "would", "will", "is", "are", "have", "has", "should",
+                                "was", "were"})}
+_CLAUSE_SUBJECTS = {"en": frozenset({"you", "your", "we", "they", "i", "he", "she", "it", "there"})}
+# A question word followed by a subject or a determiner opens a subordinate clause, not a question ("where you are today",
+# "what we care about", "when the team grew"): Swift's `enClauseAfterWh`.
+_CLAUSE_AFTER_WH = {"en": frozenset({"i", "we", "they", "he", "she", "it", "you", "that", "this", "the", "a", "an", "my", "our",
+                                     "your", "their", "his", "her"})}
+# Words in front of a cue that do not make it "mid-turn" ("so, how did you ..." is a turn that starts with its question).
+_CLAUSE_LEADERS = {"en": frozenset({"and", "so", "but", "okay", "ok", "well", "alright", "then", "now", "also", "yeah", "um",
+                                    "uh", "right", "great", "thanks", "thank", "sure", "good", "oh", "hey", "hi", "hello",
+                                    "perfect", "nice", "cool", "you", "know", "like"})}
+
+
+_CLAUSE_WH_REACH = 4      # words between a question word and its auxiliary ("what kind of tools do you")
+
+
+def _word(w: str) -> str:
+    return w.lower().strip(".,;:!?\"()[]")
+
+
+def question_clause(text: str, lang: str, min_words: int) -> tuple[int, str] | None:
+    """The question clause at the end of a long turn: (word index of its first word, the text from there to the end), or None.
+
+    The clause starts at the last run of question cue words after word 0 ("... and the team moved last year so how long would
+    the migration take" -> "how long would the migration take"). None when the language has no cue set, when no cue
+    follows real preamble (only leader words in front of it: that turn starts with its question and the whole-turn lane
+    already scores it), or when the clause has fewer than `min_words` words (the same floor as the whole turn)."""
+    wh, ask, aux = _CLAUSE_WH.get(lang), _CLAUSE_ASK.get(lang), _CLAUSE_AUX.get(lang)
+    if wh is None or ask is None or aux is None:
+        return None
+    subjects, leaders, after_wh = _CLAUSE_SUBJECTS[lang], _CLAUSE_LEADERS[lang], _CLAUSE_AFTER_WH[lang]
+    words = text.split()
+    low = [_word(w) for w in words]
+
+    def asks_wh(i: int) -> bool:
+        return low[i] in wh and ("'" in low[i] or i + 1 >= len(low) or low[i + 1] not in after_wh)
+
+    def cue(i: int) -> bool:
+        w = low[i]
+        return asks_wh(i) or w in ask or (w in aux and i + 1 < len(low) and low[i + 1] in subjects)
+
+    anchor = None
+    for i in range(1, len(low)):
+        if cue(i) and not cue(i - 1):        # the first word of a run ("when would you": the clause opens at "when")
+            anchor = i
+    if anchor is not None and low[anchor] in aux:
+        # a question-order auxiliary a few words after a question word belongs to it ("how soon could you", "what kind of
+        # tools do you"): the clause opens at the question word
+        for j in range(anchor - 1, max(0, anchor - _CLAUSE_WH_REACH) - 1, -1):
+            if j >= 1 and asks_wh(j):
+                anchor = j
+                break
+    if anchor is None or all(w in leaders or not w for w in low[:anchor]):
+        return None
+    if len(words) - anchor < min_words:
+        return None
+    return anchor, " ".join(words[anchor:])
+
+
 def unit(v: list[float]) -> list[float]:
     n = math.sqrt(sum(x * x for x in v))
     return [x / n for x in v] if n > 0 else list(v)
@@ -242,6 +312,8 @@ class Job:
     text: str
     queued: float          # time.perf_counter() when queued
     final: bool = False    # the closed turn's final text (one pass at the endpoint), not a growing partial
+    clause: str | None = None   # the question clause at the end of `text` (question_clause), scored in the same job
+    clause_at: int = -1         # its first word's index in `text`
 
 
 @dataclass
@@ -251,6 +323,7 @@ class Result:
     wait_ms: float          # queued -> started
     lang: str = ""          # the language of the index that scored it
     scores: Scores | None = None    # support / isolation of the same evaluation (None from callers that only have top-2)
+    clause: Scores | None = None    # the job's question clause scored on its own (None when the job has no clause)
 
 
 class EmbedPath:
@@ -324,12 +397,13 @@ class EmbedPath:
             self._metric("", "embed_unavailable", reason=reason[:200])
 
     # ---- partials
-    def submit(self, turn_id: str, text: str, final: bool = False) -> None:
-        """Queue a partial (or, with `final`, the text of a closed turn); a queued, not yet started job is replaced
-        (only the newest runs)."""
+    def submit(self, turn_id: str, text: str, final: bool = False, clause: tuple[int, str] | None = None) -> None:
+        """Queue a partial (or, with `final`, the text of a closed turn), with its question clause when it has one
+        (`question_clause`); a queued, not yet started job is replaced (only the newest runs)."""
         if self.state not in ("ready", "loading"):
             return
-        self._pending = Job(turn_id, text, time.perf_counter(), final)
+        at, ctext = clause if clause is not None else (-1, None)
+        self._pending = Job(turn_id, text, time.perf_counter(), final, ctext, at)
         self._kick()
 
     def drop(self, turn_id: str) -> None:
@@ -348,7 +422,8 @@ class EmbedPath:
         t0 = time.perf_counter()
         qv = unit(embedder.embed(PREFIX + job.text.strip()))
         sc = index.score(qv)
-        return Result(sc.top, (time.perf_counter() - t0) * 1000, (t0 - job.queued) * 1000, index.lang, sc)
+        cs = index.score(unit(embedder.embed(PREFIX + job.clause.strip()))) if job.clause else None
+        return Result(sc.top, (time.perf_counter() - t0) * 1000, (t0 - job.queued) * 1000, index.lang, sc, cs)
 
     async def _drain(self) -> None:
         loop = asyncio.get_running_loop()

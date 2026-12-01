@@ -61,7 +61,7 @@ struct IslandHistoryButton: View {
 
     private var help: Text {
         switch direction {
-        case .back: return Text("Earlier answer (⌥⌘← or ⇧<)", bundle: .module)
+        case .back: return Text("Earlier answer", bundle: .module)
         case .forward: return Text("Newer answer (⌥⌘→)", bundle: .module)
         case .live: return Text("Live answer (⌥⌘→)", bundle: .module)
         }

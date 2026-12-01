@@ -346,4 +346,21 @@ final class TranscriptDocumentTests: XCTestCase {
         XCTAssertEqual(d.row(forStamp: "1:02:05")?.speaker, .me)
         XCTAssertNil(d.row(forStamp: "9:99"))
     }
+
+    /// An acknowledgement line is logged as a `card` event of kind `ack`: it must not show as the answer card of its row, and it
+    /// must not replace the say line of a real card on the same turn.
+    func testAckCardEventsAreNotShownAsTheAnswerCard() throws {
+        let rs = 1_792_100_000.0
+        let lines = [fwd(rs, "r1", "remote", "What did you build last year?", 5), fwd(rs, "r2", "remote", "We ship every week here", 20)]
+        let events = [SessionEvent(t: rs, ev: "start"),
+                      SessionEvent(t: rs + 6, ev: "card", turn: "r1", tier: "F", id: "f1", kind: "say", text: "A route planner for couriers."),
+                      SessionEvent(t: rs + 7, ev: "card", turn: "r1", tier: "F", id: "f2", kind: "ack", text: "Sure."),
+                      SessionEvent(t: rs + 21, ev: "card", turn: "r2", tier: "F", id: "f3", kind: "ack", text: "Nice.")]
+        let d = TranscriptDocument(lines: lines, events: events, ownerName: "Dana")
+        XCTAssertEqual(d.rows.first { $0.turnID == "r1" }?.card?.say, "A route planner for couriers.")
+        XCTAssertNil(d.rows.first { $0.turnID == "r2" }?.card, "a row that only got an acknowledgement has no card")
+        XCTAssertTrue(d.hasCards)
+        let onlyAck = TranscriptDocument(lines: lines, events: [events[0], events[3]], ownerName: "Dana")
+        XCTAssertFalse(onlyAck.hasCards)
+    }
 }

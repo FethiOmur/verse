@@ -344,6 +344,8 @@ public final class VerseRunner: @unchecked Sendable {
         var pendingQuestion: OutboundEvent?
         /// The `lang` each question was sent with, for a re-send to a restarted brain.
         var questionLang: [String: String] = [:]
+        /// The assembly fields (`continues`, `closed_by`) each question was sent with, for the same re-send.
+        var questionFields: [String: [String: String]] = [:]
         /// Every finalized turn of the call (both speakers, in order, the newest `HistoryTurn.maxTurns`), for the `history` a
         /// restarted brain gets: it starts with an empty transcript otherwise.
         var history: [HistoryTurn] = []
@@ -1106,7 +1108,7 @@ public final class VerseRunner: @unchecked Sendable {
     /// inside it, so a turn finalized from here on goes live and is not in the snapshot: none lost, none twice). A route or
     /// language switched since its `start` is told to it first.
     private func replayToBrain(from phase: BrainPhase, reason: String) {
-        let replay: (resend: OutboundEvent?, lang: String?, before: [HistoryTurn], after: [HistoryTurn])? = brainSendLock.withLock {
+        let replay: (resend: OutboundEvent?, lang: String?, before: [HistoryTurn], after: [HistoryTurn], fields: [String: String])? = brainSendLock.withLock {
             let taken: (OutboundEvent?, String?, [HistoryTurn], BrainProcess?, [BrainCommand])? = state.withLock { s in
                 guard s.phase == phase, !s.shuttingDown else { return nil }
                 s.phase = .running
@@ -1117,12 +1119,13 @@ public final class VerseRunner: @unchecked Sendable {
             }
             guard let taken, let b = taken.3 else { return nil }
             let (resend, lang, history, _, controls) = taken
+            let fields = resend.flatMap { q in state.withLock { $0.questionFields[q.turnID] } } ?? [:]
             for c in controls { b.send(c.jsonLine()) }
             let (before, after) = Self.replayPlan(history: history, resend: resend)
             if !before.isEmpty { b.send(BrainCommand.history(before).jsonLine()) }
-            if let resend { b.send(resend.jsonLine(lang: lang)) }
+            if let resend { b.send(Self.wireLine(resend, lang: lang, fields: fields)) }
             if !after.isEmpty { b.send(BrainCommand.history(after).jsonLine()) }
-            return (resend, lang, before, after)
+            return (resend, lang, before, after, fields)
         }
         guard let replay else { return }
         let who = phase == .starting ? "warmed-up" : "restarted"
@@ -1135,7 +1138,7 @@ public final class VerseRunner: @unchecked Sendable {
             log("sending \(resend.turnID) live to the \(who) brain")
             // A question heard during the warm-up was already shown as outbound when it was heard.
             if phase == .restarting {
-                if options.echoOutbound { echoOutbound(resend, lang: replay.lang) } else { emitSinkOnly(.outbound(outboundObject(resend, lang: replay.lang))) }
+                if options.echoOutbound { echoOutbound(resend, lang: replay.lang, fields: replay.fields) } else { emitSinkOnly(.outbound(outboundObject(resend, lang: replay.lang, fields: replay.fields))) }
             }
         }
     }
@@ -1251,22 +1254,28 @@ public final class VerseRunner: @unchecked Sendable {
         }
     }
 
-    private func appendTranscript(_ ev: OutboundEvent, lang: String? = nil) {
-        guard case .turn(let id, let speaker, let text, let addressee, let audioEnd, let kind) = ev else { return }
-        var obj: [String: Any] = ["turn_id": id, "speaker": speaker.rawValue, "text": text, "addressee": addressee.rawValue,
-                                  "kind": kind.rawValue, "t_audio_end": Text.ms(audioEnd)]
-        if let lang { obj["lang"] = lang }
-        let wall0 = state.withLock { $0.wall0 }
-        if wall0 > 0 {
-            obj["run_start"] = Text.ms(wall0)
-            obj["t_wall"] = Text.ms(wall0 + audioEnd)
-        }
-        guard let d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes]) else { return }
+    private func appendTranscript(_ ev: OutboundEvent, lang: String? = nil, fields: [String: String] = [:]) {
+        guard let obj = Self.transcriptObject(ev, lang: lang, fields: fields, wall0: state.withLock { $0.wall0 }),
+              let d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes]) else { return }
         transcript.withLockUnchecked { h in
             guard let h else { return }
             try? h.write(contentsOf: d + Data("\n".utf8))
             try? h.synchronize()
         }
+    }
+
+    /// One `transcript.jsonl` line for a `turn` (nil for any other event), with its assembly `fields` (`continues`, `closed_by`).
+    static func transcriptObject(_ ev: OutboundEvent, lang: String?, fields: [String: String], wall0: Double) -> [String: Any]? {
+        guard case .turn(let id, let speaker, let text, let addressee, let audioEnd, let kind) = ev else { return nil }
+        var obj: [String: Any] = ["turn_id": id, "speaker": speaker.rawValue, "text": text, "addressee": addressee.rawValue,
+                                  "kind": kind.rawValue, "t_audio_end": Text.ms(audioEnd)]
+        if let lang { obj["lang"] = lang }
+        for (k, v) in fields { obj[k] = v }
+        if wall0 > 0 {
+            obj["run_start"] = Text.ms(wall0)
+            obj["t_wall"] = Text.ms(wall0 + audioEnd)
+        }
+        return obj
     }
 
     // MARK: engine output
@@ -1279,38 +1288,39 @@ public final class VerseRunner: @unchecked Sendable {
     private func dispatch(_ timed: [TurnEngine.Timed]) {
         for t in timed {
             let ev = t.event
-            if case .turn = ev { appendTranscript(ev, lang: t.lang) }
+            let fields = Self.turnFields(t)
+            if case .turn = ev { appendTranscript(ev, lang: t.lang, fields: fields) }
             if ev.isForBrain {
                 let question = isAnswerableQuestion(ev)
                 let shown: Bool = brainSendLock.withLock {
                     let (target, held): (BrainProcess?, Bool) = state.withLock { s in
                         // Recorded with the phase decision: a turn is either in a new brain's `history` or sent to it live.
-                        if let h = HistoryTurn(ev, lang: t.lang) {
+                        if let h = HistoryTurn(ev, lang: t.lang, continues: t.continues, closedBy: t.closedBy) {
                             s.history.append(h)
                             if s.history.count > HistoryTurn.maxTurns { s.history.removeFirst(s.history.count - HistoryTurn.maxTurns) }
                         }
                         switch s.phase {
                         case .running:
-                            if question { s.lastQuestion = (ev, Date()); s.questionLang[ev.turnID] = t.lang }
+                            if question { s.lastQuestion = (ev, Date()); s.questionLang[ev.turnID] = t.lang; s.questionFields[ev.turnID] = fields }
                             return (s.brain, false)
                         case .starting:
                             // Listening runs while the first brain warms up: held for it (history, the newest question live).
-                            if question { s.pendingQuestion = ev; s.questionLang[ev.turnID] = t.lang }
+                            if question { s.pendingQuestion = ev; s.questionLang[ev.turnID] = t.lang; s.questionFields[ev.turnID] = fields }
                             return (nil, true)
                         case .restarting:
-                            if question { s.pendingQuestion = ev; s.questionLang[ev.turnID] = t.lang }
+                            if question { s.pendingQuestion = ev; s.questionLang[ev.turnID] = t.lang; s.questionFields[ev.turnID] = fields }
                             return (nil, false)
                         case .failed:
                             return (nil, false)
                         }
                     }
-                    target?.send(ev.jsonLine(lang: t.lang, cue: t.cue))
+                    target?.send(Self.wireLine(ev, lang: t.lang, cue: t.cue, fields: fields))
                     return target != nil || held
                 }
                 // Dropped while the brain restarts: the latest question is re-sent and the finalized turns are replayed. Held while
                 // the first brain warms up: shown now (the front end follows the call), sent when it is ready.
                 guard shown else { continue }
-                if options.echoOutbound { echoOutbound(ev, lang: t.lang, cue: t.cue) } else { emitSinkOnly(.outbound(outboundObject(ev, lang: t.lang, cue: t.cue))) }
+                if options.echoOutbound { echoOutbound(ev, lang: t.lang, cue: t.cue, fields: fields) } else { emitSinkOnly(.outbound(outboundObject(ev, lang: t.lang, cue: t.cue, fields: fields))) }
             } else if case .chip = ev {
                 if let d = try? JSONSerialization.jsonObject(with: Data(ev.jsonLine().utf8)) as? [String: Any] { emitJSON(d) }
             }
@@ -1329,14 +1339,35 @@ public final class VerseRunner: @unchecked Sendable {
         }
     }
 
-    private func outboundObject(_ ev: OutboundEvent, lang: String? = nil, cue: CueMatch? = nil) -> [String: JSONValue] {
-        var o = JSONValue.decodeObject(ev.jsonLine(lang: lang, cue: cue)) ?? [:]
+    /// The utterance-assembly fields of a `turn` (wire contract): `continues` when it goes on with an earlier remote turn,
+    /// `closed_by` with why it closed. Empty for every other event, which keeps their lines as they were.
+    static func turnFields(_ t: TurnEngine.Timed) -> [String: String] {
+        guard case .turn = t.event else { return [:] }
+        var f: [String: String] = [:]
+        if let c = t.continues { f["continues"] = c }
+        if let r = t.closedBy { f["closed_by"] = r.rawValue }
+        return f
+    }
+
+    /// The JSON line of `ev` (as `OutboundEvent.jsonLine(lang:cue:)` makes it) with `fields` added as string members.
+    static func wireLine(_ ev: OutboundEvent, lang: String?, cue: CueMatch? = nil, fields: [String: String]) -> String {
+        let base = ev.jsonLine(lang: lang, cue: cue)
+        guard !fields.isEmpty, base.hasSuffix("}"), base.count > 2 else { return base }
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.withoutEscapingSlashes]
+        func quoted(_ s: String) -> String { String(decoding: (try? enc.encode(s)) ?? Data("\"\"".utf8), as: UTF8.self) }
+        let extra = fields.sorted { $0.key < $1.key }.map { "\(quoted($0.key)):\(quoted($0.value))" }.joined(separator: ",")
+        return String(base.dropLast()) + "," + extra + "}"
+    }
+
+    private func outboundObject(_ ev: OutboundEvent, lang: String? = nil, cue: CueMatch? = nil, fields: [String: String] = [:]) -> [String: JSONValue] {
+        var o = JSONValue.decodeObject(Self.wireLine(ev, lang: lang, cue: cue, fields: fields)) ?? [:]
         o["dir"] = .string("to_brain")
         return o
     }
 
-    private func echoOutbound(_ ev: OutboundEvent, lang: String? = nil, cue: CueMatch? = nil) {
-        guard let d = try? JSONSerialization.jsonObject(with: Data(ev.jsonLine(lang: lang, cue: cue).utf8)) as? [String: Any] else { return }
+    private func echoOutbound(_ ev: OutboundEvent, lang: String? = nil, cue: CueMatch? = nil, fields: [String: String] = [:]) {
+        guard let d = try? JSONSerialization.jsonObject(with: Data(Self.wireLine(ev, lang: lang, cue: cue, fields: fields).utf8)) as? [String: Any] else { return }
         var o = d
         o["dir"] = "to_brain"
         if options.format == .json || options.sink != nil { emitJSON(o) } else { emit(Self.textLine(o)) }

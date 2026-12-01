@@ -205,6 +205,58 @@ final class LiveControlsTests: XCTestCase {
         XCTAssertEqual(m.state.card?.turnID, "r2", "the newest remote turn still opens its card late")
     }
 
+    // MARK: Regenerate when a newer remote turn has no card (RC6)
+
+    func testRegenerateAsksForCardNowWhenTheNewestRemoteTurnHasNoCard() throws {
+        let m = runningModel()
+        var sent: [RegenerateRequest] = []
+        m.regenerateActions = { sent.append($0); return true }
+        answer(m, "r1", "One.")
+        m.apply(turn("r2", "We moved the team to weekly releases", kind: "statement"))   // no card of its own
+        XCTAssertEqual(m.state.card?.turnID, "r1", "the card on screen is still the older one")
+        XCTAssertEqual(m.state.newestUnansweredRemoteTurnID, "r2")
+        let req = try XCTUnwrap(m.regenerate())
+        XCTAssertTrue(req.cardNow, "the newest turn is answered, not the card on screen again")
+        XCTAssertEqual(req.turn, "r2")
+        XCTAssertEqual(sent, [req])
+        XCTAssertFalse(m.state.regenerating, "a card-now answer has no regenerate_done to wait for")
+
+        // The card-now answer arrives on its own turn: that card is then the newest, and the next press regenerates it.
+        m.apply(delta("n1", "now-1", "F", "SAY: Weekly releases keep risk small.", done: true))
+        XCTAssertEqual(m.state.card?.turnID, "now-1")
+        XCTAssertNil(m.state.newestUnansweredRemoteTurnID)
+        let again = try XCTUnwrap(m.regenerate())
+        XCTAssertFalse(again.cardNow)
+        XCTAssertEqual(again.turn, "now-1")
+    }
+
+    func testRegenerateOnAPinnedEarlierAnswerAsksForCardNowForTheNewerUnansweredTurn() throws {
+        let m = runningModel()
+        var sent: [RegenerateRequest] = []
+        m.regenerateActions = { sent.append($0); return true }
+        answer(m, "r1", "One.")
+        answer(m, "r2", "Two.")
+        m.showEarlierAnswer()
+        m.apply(turn("r3", "And the second team runs its own schedule", kind: "statement"))
+        XCTAssertEqual(m.displayState.card?.turnID, "r1")
+        let req = try XCTUnwrap(m.regenerate())
+        XCTAssertEqual(sent.map(\.cardNow), [true])
+        XCTAssertEqual(req.turn, "r3")
+        XCTAssertFalse(m.history.isPinned, "the island goes live, where the card-now answer arrives")
+    }
+
+    func testRegenerateStillAnswersTheCardOnScreenWhenEveryNewerTurnHasACard() throws {
+        let m = runningModel()
+        var sent: [RegenerateRequest] = []
+        m.regenerateActions = { sent.append($0); return true }
+        answer(m, "r1", "One.")
+        answer(m, "r2", "Two.")
+        XCTAssertNil(m.state.newestUnansweredRemoteTurnID)
+        let req = try XCTUnwrap(m.regenerate())
+        XCTAssertFalse(req.cardNow)
+        XCTAssertEqual(req.turn, "r2")
+    }
+
     func testNothingToRegenerateWithoutAnAnswerOnScreenOrARunningSession() {
         let m = runningModel()
         m.regenerateActions = { _ in XCTFail("nothing to ask"); return true }
@@ -394,5 +446,27 @@ final class LiveControlsTests: XCTestCase {
         XCTAssertEqual(keys.unavailableAnswerKeys, [.regenerate, .markBad])
         XCTAssertEqual(keys.unavailableAnswerKeys.map(VerseController.keyLabel), ["⌥⌘R", "⌥⌘↓"])
         XCTAssertTrue(keys.cardNowRegistered)
+    }
+
+    /// ⌥⌘← is also a browser's previous-tab shortcut and ⇧< a plain typing key: as global keys a stray press in another app
+    /// pinned the island on an earlier answer. The app registers neither; Back is the island's own button.
+    func testTheAppRegistersNoGlobalBackKeys() {
+        XCTAssertFalse(VerseController.globalEarlierAnswerKeys)
+        let reg = QuickStartTests.FakeRegistrar()
+        var lookups = 0
+        let keys = GlobalHotKeys(registrar: reg, onStartStop: {}, onCardNow: {},
+                                 earlierAnswerKeys: VerseController.globalEarlierAnswerKeys,
+                                 lessThanKeyCodes: { lookups += 1; return [50] })
+        keys.setSessionRunning(true)
+        XCTAssertFalse(keys.earlierAnswerRegistered)
+        XCTAssertFalse(keys.earlierAnswerShiftRegistered)
+        XCTAssertFalse(reg.tried.contains(.earlierAnswer), "never tried")
+        XCTAssertFalse(reg.tried.contains { $0.isShiftLessThan }, "never tried")
+        XCTAssertEqual(lookups, 0, "no keyboard layout lookup for ⇧<")
+        XCTAssertTrue(keys.newerAnswerRegistered, "Forward only moves toward live: it stays")
+        XCTAssertTrue(keys.cardNowRegistered && keys.regenerateRegistered && keys.markBadRegistered)
+        XCTAssertTrue(keys.unavailableAnswerKeys.isEmpty, "keys never asked for are not reported as taken")
+        keys.setSessionRunning(false)
+        XCTAssertTrue(reg.live.isEmpty)
     }
 }

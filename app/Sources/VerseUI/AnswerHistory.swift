@@ -16,8 +16,10 @@ public struct AnswerEntry: Equatable, Sendable {
 /// nothing about listening, turns or answer generation depends on it. Pure value; tests drive it directly.
 ///
 /// - Live (default): the island shows whatever the reducer shows.
-/// - Pinned: the island shows one entry, found by its key, so the same entry stays on screen while new answers keep
-///   arriving and being recorded. Nothing returns to live by itself; only `forward`, `returnToLive` or `clear` do.
+/// - Pinned: the island shows one entry, found by its key, so the same entry stays on screen while the pinned card and the
+///   card that was live when the pin began keep streaming, and while answers are recorded off screen. It returns to live by
+///   itself when the live card becomes an answer for a different, newer turn (the other side asked something new: a pin must
+///   never hide that answer), and by `forward`, `returnToLive` or `clear`.
 public struct AnswerHistory: Equatable, Sendable {
     /// How many answers are kept. A pinned entry is never the one that goes.
     public static let capacity = 10
@@ -31,6 +33,10 @@ public struct AnswerHistory: Equatable, Sendable {
     private var nextSeq = 0
     /// The newest entry when pinning began (from live): later entries are "newer ones arrived".
     private var pinnedAtSeq: Int?
+    /// The turn of the card the live island shows, answer or not; nil when no card is open.
+    private var liveTurnID: String?
+    /// The live card's turn when pinning began: its answer streaming in later is not a newer turn and keeps the pin.
+    private var pinnedLiveTurnID: String?
 
     public init() {}
 
@@ -49,14 +55,21 @@ public struct AnswerHistory: Equatable, Sendable {
     // MARK: recording
 
     /// The card the reducer shows now (after every change). An answer card adds an entry, or updates its own entry when it
-    /// streams; anything else only notes that the live island shows no entry.
+    /// streams; anything else only notes that the live island shows no entry. While pinned, an answer for a turn other than the
+    /// pinned card's and the one live when the pin began, first recorded after the pin began, puts the island back to live.
     public mutating func observe(_ card: OverlayCard?) {
+        liveTurnID = card?.turnID
         guard let card, Self.isAnswer(card) else {
             liveKey = nil
             return
         }
-        liveKey = Self.key(for: card)
+        let key = Self.key(for: card)
+        liveKey = key
         record(card)
+        if let pinned, let since = pinnedAtSeq, card.turnID != pinned.card.turnID, card.turnID != pinnedLiveTurnID,
+           let entry = entries.first(where: { $0.key == key }), entry.seq > since {
+            returnToLive()
+        }
     }
 
     /// A card that streams off screen (a regenerated card holds the island): it updates its own entry, or adds one once it shows an
@@ -131,7 +144,10 @@ public struct AnswerHistory: Equatable, Sendable {
     /// One entry older. At the oldest entry nothing happens.
     public mutating func back() {
         guard let target = backTarget else { return }
-        if !isPinned { pinnedAtSeq = entries.last?.seq }
+        if !isPinned {
+            pinnedAtSeq = entries.last?.seq
+            pinnedLiveTurnID = liveTurnID
+        }
         pinnedKey = entries[target].key
     }
 
@@ -148,6 +164,7 @@ public struct AnswerHistory: Equatable, Sendable {
     public mutating func returnToLive() {
         pinnedKey = nil
         pinnedAtSeq = nil
+        pinnedLiveTurnID = nil
     }
 
     /// What the island draws: the live state, or the live state with the pinned entry's card in place of the live card.

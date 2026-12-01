@@ -295,6 +295,68 @@ def _ground_opener(opener: str, question: str, g: Grounded) -> str:
     return " ".join(keep)
 
 
+# ---------------------------------------------------------------------------------------------- do not say
+# RC2(b): the prep note's explicit prohibitions and OWNER TO CONFIRM facts go into the pack's DO NOT SAY section.
+# A prohibition is a sentence of the note's header (or of its "How to read" paragraph) that starts with an imperative
+# "Never <verb>" or says "do not say" / "not to mention". "Never finished." (a fact) and "I never rush." (a habit) are
+# not prohibitions: the word after "Never" must not be a past form ("-ed", but "need" or "exceed" are verbs), and
+# "never" mid-sentence does not count.
+_PROHIBITION = re.compile(r"^never\s+(?!\w*[^e\W]ed\b)[a-z]|\b(?:do not|don't|not to) (?:say|mention)\b", re.IGNORECASE)
+_CONFIRM = re.compile(r"OWNER TO CONFIRM:\s*(.+)")
+_HEADER_END = re.compile(r"^(?:#{1,6}\s+\S|\s*-{3,}\s*$)")
+_HOW_TO_READ = re.compile(r"^how to read\b", re.IGNORECASE)
+_SENTENCES = re.compile(r"(?<=[.!?])\s+(?=[\"“A-Z])")
+
+
+def _rule_lines(lines: list[str]) -> list[tuple[int, str]]:
+    """(1-based line number, text) of the header (everything before the first heading or rule; a level-1 title on the
+    first non-blank line is part of it) and of any "How to read" paragraph further down."""
+    first = next((i for i, t in enumerate(lines) if t.strip()), len(lines))
+    out: list[tuple[int, str]] = []
+    in_header, in_how = True, False
+    for i, t in enumerate(lines):
+        if in_header and _HEADER_END.match(t) and not (i == first and t.lstrip().startswith("# ")):
+            in_header = False
+        if not t.strip():
+            in_how = False
+            continue
+        if _HOW_TO_READ.match(t.strip()):
+            in_how = True
+        if in_header or in_how:
+            out.append((i + 1, t))
+    return out
+
+
+def _confirm_fact(tail: str) -> str:
+    """The fact an OWNER TO CONFIRM marker names: the text up to its first ";", without references in brackets."""
+    fact = re.sub(r"\s*\([^)]*\)", "", tail).split(";")[0]  # brackets first: a reference may hold a ";"
+    fact = _SENTENCES.split(fact.strip())[0]
+    return " ".join(fact.split()).rstrip(" .:,")
+
+
+def do_not_say(lines: list[str]) -> list[dict]:
+    """The DO NOT SAY records of a prep note, in line order: {"kind": "rule" | "unconfirmed", "text", "ref"}.
+    Pure function of the note's lines (same note, same records)."""
+    found: list[tuple[int, int, dict]] = []
+    seen: set[str] = set()
+    for n, t in _rule_lines(lines):
+        item = re.sub(r"^\s*[-*]\s+", "", t).strip()
+        for k, sent in enumerate(_SENTENCES.split(item)):
+            sent = " ".join(sent.split())
+            if sent and _PROHIBITION.search(sent) and norm(sent) not in seen:
+                seen.add(norm(sent))
+                found.append((n, k, {"kind": "rule", "text": sent, "ref": f"prep:L{n}"}))
+    for n, t in enumerate(lines, start=1):
+        m = _CONFIRM.search(t)
+        if not m:
+            continue
+        fact = _confirm_fact(m.group(1))
+        if fact and norm(fact) not in seen:
+            seen.add(norm(fact))
+            found.append((n, 10_000, {"kind": "unconfirmed", "text": fact, "ref": f"prep:L{n}"}))
+    return [r for _, _, r in sorted(found, key=lambda x: (x[0], x[1]))]
+
+
 def _dedupe(xs: list[str]) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()

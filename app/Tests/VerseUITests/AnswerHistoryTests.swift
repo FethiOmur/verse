@@ -113,7 +113,7 @@ final class AnswerHistoryTests: XCTestCase {
         XCTAssertFalse(h.isPinned)
     }
 
-    func testNewAnswersWhilePinnedKeepTheSameEntryOnScreen() {
+    func testAnswersRecordedOffScreenWhilePinnedKeepTheSameEntryOnScreen() {
         var h = AnswerHistory()
         for t in ["r1", "r2", "r3"] { h.observe(card(t, say: t)) }
         h.back()
@@ -121,13 +121,61 @@ final class AnswerHistoryTests: XCTestCase {
         XCTAssertFalse(h.hasNewerSincePin)
         h.observe(card("r4", say: nil))
         XCTAssertFalse(h.hasNewerSincePin, "a question without an answer is not a newer answer")
-        h.observe(card("r4", say: "Four"))
-        h.observe(card("r5", say: "Five"))
+        // Answers that stream off screen (a regenerated card holds the live island) are recorded, not shown.
+        h.record(card("r4", say: "Four"))
+        h.record(card("r5", say: "Five"))
         XCTAssertEqual(h.pinned?.key, "r2", "the same entry, not two steps back of a moving list")
-        XCTAssertTrue(h.isPinned, "no return to live on a new answer")
+        XCTAssertTrue(h.isPinned)
         XCTAssertTrue(h.hasNewerSincePin)
         XCTAssertEqual(h.entries.map(\.key), ["r1", "r2", "r3", "r4", "r5"], "new answers are still recorded")
         XCTAssertEqual(h.marker, L10n.tr("Earlier answer · newer ones arrived"))
+    }
+
+    // MARK: return to live by itself (RC4)
+
+    func testALiveAnswerForANewerTurnReturnsToLive() {
+        var h = AnswerHistory()
+        h.observe(card("r1", say: "One"))
+        h.observe(card("r2", say: "Two"))
+        h.back()
+        XCTAssertEqual(h.pinned?.key, "r1")
+        h.observe(card("r3", say: nil))
+        XCTAssertTrue(h.isPinned, "a question still being heard is no answer yet")
+        h.observe(card("r3", say: "Three"))
+        XCTAssertFalse(h.isPinned, "the answer to a newer question ends the pin")
+        var live = OverlayState()
+        live.running = true
+        live.card = card("r3", say: "Three")
+        XCTAssertEqual(h.display(live).card?.turnID, "r3")
+        XCTAssertNil(h.marker)
+    }
+
+    func testStreamingOfThePinnedOrThenLiveCardKeepsThePin() {
+        var h = AnswerHistory()
+        h.observe(card("r1", say: "One"))
+        h.observe(card("r2", say: "Two"))
+        h.back()
+        h.observe(card("r2", say: "Two, now longer", bullets: ["more"]))
+        XCTAssertEqual(h.pinned?.key, "r1", "the card that was live when the pin began streams on")
+        h.observe(card("r2", say: "My own line goes on", follow: "c1"))
+        XCTAssertEqual(h.pinned?.key, "r1", "a follow card of that turn is the same turn")
+        h.observe(card("r1", say: "One", bullets: ["late point"]))
+        XCTAssertEqual(h.pinned?.key, "r1", "a late update of the pinned card")
+        XCTAssertEqual(h.pinned?.card.bullets, ["late point"])
+        h.observe(card("r4", say: "Four"))
+        XCTAssertFalse(h.isPinned)
+    }
+
+    func testBackWhileANewQuestionIsHeardKeepsThePinWhenThatQuestionIsAnswered() {
+        var h = AnswerHistory()
+        h.observe(card("r1", say: "One"))
+        h.observe(card("r2", say: nil))   // live when the pin begins, still being heard
+        h.back()
+        XCTAssertEqual(h.pinned?.key, "r1")
+        h.observe(card("r2", say: "Two"))
+        XCTAssertEqual(h.pinned?.key, "r1", "the question live at the pin is not a newer one")
+        h.observe(card("r3", say: "Three"))
+        XCTAssertFalse(h.isPinned)
     }
 
     func testStreamingIntoTheLiveEntryWhilePinnedLeavesThePinnedOneAlone() {
@@ -161,10 +209,10 @@ final class AnswerHistoryTests: XCTestCase {
         XCTAssertEqual(h.entries.count, AnswerHistory.capacity)
         XCTAssertEqual(h.entries.first?.key, "r2", "the oldest went")
 
-        // Pin the oldest, then let many more answers arrive.
+        // Pin the oldest, then let many more answers arrive off screen (a live answer for a newer turn would end the pin).
         while h.canGoBack { h.back() }
         XCTAssertEqual(h.pinned?.key, "r2")
-        for i in 12...30 { h.observe(card("r\(i)", say: "\(i)")) }
+        for i in 12...30 { h.record(card("r\(i)", say: "\(i)")) }
         XCTAssertEqual(h.entries.count, AnswerHistory.capacity)
         XCTAssertEqual(h.pinned?.key, "r2", "the pinned entry stays")
         XCTAssertEqual(h.entries.map(\.key), ["r2"] + (22...30).map { "r\($0)" })
@@ -225,22 +273,50 @@ final class AnswerHistoryTests: XCTestCase {
         XCTAssertEqual(m.displayState.card?.say, "The first answer.")
         XCTAssertEqual(m.state.card?.say, "The second answer.", "the live state is untouched")
 
-        // Answers keep coming while pinned: the live state moves, the island keeps the pinned one.
-        answer(m, "r3", "The third answer.")
-        XCTAssertEqual(m.state.card?.say, "The third answer.")
-        XCTAssertEqual(m.displayState.card?.say, "The first answer.")
-        XCTAssertTrue(m.history.hasNewerSincePin)
-        // Streaming into the live card while pinned.
-        for e in stream("f-r3", "r3", "F", "- one more point") { m.apply(e) }
+        // Streaming into the live card while pinned: the live state moves, the island keeps the pinned one.
+        for e in stream("f-r2", "r2", "F", "- one more point") { m.apply(e) }
         XCTAssertEqual(m.state.card?.bullets, ["one more point"])
         XCTAssertEqual(m.history.entries.last?.card.bullets, ["one more point"])
         XCTAssertEqual(m.displayState.card?.say, "The first answer.")
 
         m.showNewerAnswer()
-        XCTAssertEqual(m.displayState.card?.say, "The second answer.")
-        m.showNewerAnswer()
-        XCTAssertFalse(m.history.isPinned)
+        XCTAssertFalse(m.history.isPinned, "the next one is the live card")
         XCTAssertEqual(m.displayState, m.state)
+    }
+
+    func testTheAnswerToANewQuestionEndsThePinThroughTheModel() {
+        let m = runningModel()
+        answer(m, "r1", "The first answer.")
+        answer(m, "r2", "The second answer.")
+        m.showEarlierAnswer()
+        XCTAssertEqual(m.displayState.card?.say, "The first answer.")
+        m.apply(turn("r3", "Question r3?"))
+        XCTAssertTrue(m.history.isPinned, "heard, not answered yet")
+        for e in stream("f-r3", "r3", "F", "SAY: The third answer.") { m.apply(e) }
+        XCTAssertFalse(m.history.isPinned)
+        XCTAssertEqual(m.displayState.card?.say, "The third answer.")
+        XCTAssertEqual(m.displayState, m.state)
+    }
+
+    func testBackForwardAndLiveAreLoggedWithTheEntryTheyLandOn() {
+        let m = runningModel()
+        var lines: [String] = []
+        m.historyLog = { lines.append($0) }
+        answer(m, "r1", "One.")
+        answer(m, "r2", "Two.")
+        answer(m, "r3", "Three.")
+        m.showEarlierAnswer()
+        m.showEarlierAnswer()
+        m.showEarlierAnswer()                  // at the oldest: nothing moves, nothing is written
+        m.showNewerAnswer()
+        m.showNewerAnswer()
+        m.showEarlierAnswer()
+        m.collapse()
+        m.showEarlierAnswer()
+        answer(m, "r4", "Four.")
+        XCTAssertEqual(lines, ["history back key=r2", "history back key=r1", "history forward key=r2", "history live key=r3 by=forward",
+                               "history back key=r2", "history live key=r3 by=click", "history back key=r2",
+                               "history live key=r4 by=newer-turn"])
     }
 
     func testAClickOnTheBandWhilePinnedGoesLiveAndLeavesTheLiveCard() {
@@ -288,14 +364,14 @@ final class AnswerHistoryTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(m.displayState.card).following)
     }
 
-    func testCardNowWhilePinnedStillOpensItsLiveCard() {
+    func testCardNowWhilePinnedOpensItsLiveCardAndShowsIt() {
         let m = runningModel()
         answer(m, "r1", "One.")
         answer(m, "r2", "Two.")
         m.showEarlierAnswer()
         m.apply(delta("n1", "now-1", "F", "SAY: An answer on request.", done: true))
         XCTAssertEqual(m.state.card?.turnID, "now-1")
-        XCTAssertEqual(m.displayState.card?.say, "One.")
+        XCTAssertEqual(m.displayState.card?.say, "An answer on request.", "a card-now answer is a newer turn: the island goes live")
         XCTAssertEqual(m.history.entries.last?.key, "now-1")
     }
 }

@@ -69,6 +69,22 @@ final class BrainLifecycleTests: XCTestCase {
         XCTAssertEqual(line, #"{"turns":[{"addressee":"me","kind":"question","lang":"en","speaker":"remote","t_audio_end":4.25,"text":"what is the deadline?","turn_id":"r1"},{"addressee":"unknown","kind":"statement","speaker":"me","t_audio_end":7.5,"text":"end of March","turn_id":"m2"}],"type":"history"}"#)
     }
 
+    /// `continues` and `closed_by` ride along when the live turn line had them; a turn without them is byte-identical to before.
+    func testTheHistoryLineCarriesTheAssemblyFieldsOnlyWhenSet() {
+        let plain = HistoryTurn(turnID: "r1", speaker: .remote, text: "what is the deadline?", addressee: .me, kind: .question, tAudioEnd: 4.25)
+        var assembled = plain
+        assembled.turnID = "r2"
+        assembled.continues = "r1"
+        assembled.closedBy = .meHold
+        let line = BrainCommand.history([plain, assembled]).jsonLine()
+        XCTAssertEqual(line, #"{"turns":[{"addressee":"me","kind":"question","speaker":"remote","t_audio_end":4.25,"text":"what is the deadline?","turn_id":"r1"},{"addressee":"me","closed_by":"me_hold","continues":"r1","kind":"question","speaker":"remote","t_audio_end":4.25,"text":"what is the deadline?","turn_id":"r2"}],"type":"history"}"#)
+        let ev = OutboundEvent.turn(turnID: "r3", speaker: .remote, text: "and the budget", addressee: .me, tAudioEnd: 9, kind: .statement)
+        let fromEvent = HistoryTurn(ev, lang: "en", continues: "r2", closedBy: .quiet)
+        XCTAssertEqual(fromEvent?.continues, "r2")
+        XCTAssertEqual(fromEvent?.closedBy, .quiet)
+        XCTAssertNil(HistoryTurn(ev, lang: "en")?.closedBy)
+    }
+
     func testTheHistoryKeepsTheNewestTurnsWithinTheBounds() {
         let many = (0..<(HistoryTurn.maxTurns + 7)).map { h("t\($0)") }
         let kept = HistoryTurn.bounded(many)

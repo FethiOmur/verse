@@ -1032,7 +1032,7 @@ final class DictationTests: XCTestCase {
         let reg = FakeRegistrar()
         let fired = Box<[String]>([])
         let keys = GlobalHotKeys(registrar: reg, onStartStop: { fired.value.append("startStop") }, onCardNow: {},
-                                 onEarlierAnswer: { fired.value.append("earlier") }, lessThanKeyCodes: { [50] })
+                                 onEarlierAnswer: { fired.value.append("earlier") }, earlierAnswerKeys: true, lessThanKeyCodes: { [50] })
         keys.registerStartStop()
         keys.registerStartUnprepared()
         keys.setSessionRunning(true)

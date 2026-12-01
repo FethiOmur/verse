@@ -67,6 +67,9 @@ public struct RegenerateRequest: Sendable, Equatable {
     public var reset: Bool
     /// The SAY line on screen: the new answer is a fresh variant of it, not the same text.
     public var avoid: String?
+    /// True: the newest remote turn after the card on screen has no card of its own (`OverlayState.newestUnansweredRemoteTurnID`),
+    /// so the press asks for the brain's card-now answer (⌥⌘↩) instead; `turn` names that turn and the other fields are unused.
+    public var cardNow = false
 }
 
 public enum RegenerateRule {

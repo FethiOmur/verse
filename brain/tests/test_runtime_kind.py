@@ -83,9 +83,9 @@ def test_fragment_discards_speculation_and_early_d():
     async def go():
         b, t, em = make(responder_for(FAST_OK))
         await start(b)
-        await speak(b, "q1", WORDS[:8], every=0.1)
+        await speak(b, "q1", WORDS[:7], every=0.1)      # 7 words: a fragment of 8 or more goes to the statement probe
         await asyncio.sleep(0.9)                         # early D territory too
-        await turn(b, "q1", " ".join(WORDS[:8]), kind="fragment")
+        await turn(b, "q1", " ".join(WORDS[:7]), kind="fragment")
         await settle(b)
         return b, t, em
 

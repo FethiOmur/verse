@@ -11,6 +11,15 @@ Output contract towards Swift (in addition to the plan's event list):
   in the transcript). `statement` (addressee me|unknown) -> S output is dropped, no early D; one F "statement probe"
   whose first line is `KIND: question|statement`: `statement` shows at most one `SAY:` line of <= 12 words (or nothing
   on `NONE`), `question` continues as the normal F answer and then D. `question` or no kind: unchanged.
+  A fragment of LONG_FRAGMENT_WORDS or more goes to the statement probe instead. In prepared mode the probe needs
+  PREPARED_STATEMENT_MIN_WORDS (shorter statements get nothing). The acknowledgement delta carries `ack: true` (only after an
+  explicit `KIND: statement`; a reply with no KIND line shows its SAY line without it).
+- Utterance assembly (`turn.continues`, runtime/protocol.py): a remote turn that continues the previous remote turn is answered
+  on the joined text of the chain; once its first call is launched, the earlier pieces' calls that could still show lines are
+  discarded (`_continue_utterance`, `_supersede_pieces`). A continuation of an answer already on screen that adds no real
+  content (`adds_content`) launches nothing: `call_dropped{reason:"tail"}` (`_tail_drop`).
+- events.jsonl also records the owner's turns (no text), `turn.closed_by`/`continues`, and `call_dropped{reason}` for every
+  call whose lines are lost: rate_bucket, sentinel, continues, tail, superseded (speculation not selected, a newer turn), halt.
 - Card size (docs/specs/2026-10-29-verse-card-size-and-repeats.md; runtime/size.py). The question text gets a class, `short`
   (small talk, logistics: SAY only, no D, no follow card), `normal` (SAY + 1 or 2 points) or `deep` (longer SAY, the full set).
   The class is a rule in the uncached tail and a point cap applied while the lines are parsed. `Config.card_size` off = old shape.
@@ -67,12 +76,13 @@ from pathlib import Path
 from typing import Callable
 
 from ..prep.model import Usage, spend_usd
-from .embed import PREFIX, Embedder, EmbedPath, EmbedUnavailable, Job, MatchState, Result, gates_ok, step
+from .embed import (PREFIX, Embedder, EmbedPath, EmbedUnavailable, Job, MatchState, Result, Scores, gates_ok, question_clause,
+                    step)
 from .events import CARD_CHARS, CARD_FULL_CHARS, EventLog, clip
 from .follow import (Covered, Diverged, Ended, FollowMachine, NeedEmbed, Refresh, clean_line, score_matrix)
 from .lines import LineAssembler
 from .own import OwnSpeech
-from .me import LibraryPath, MeLayer, conflicts as me_conflicts, load_me, pack_snippet_refs, select_hits
+from .me import LibraryPath, MeLayer, conflicts as me_conflicts, content_words, load_me, pack_snippet_refs, select_hits
 from .call import bank_hint
 from .repeat import embed_all, filter_card, his_chunks
 from .size import FOLLOW_POINTS, card_size, points_cap
@@ -80,7 +90,8 @@ from .prompt import (STATEMENT_SAY_WORDS, WARMUP_TAIL, Turn, bank_check, build_r
                      files_block, final_tail, follow_tail, nudge_tail, rolling_tail, statement_tail)
 from .nudges import Evaluation, NudgeTracker, load as load_nudges
 from .lang import DominantLanguage
-from .protocol import LANGS, MARKS, REMOTE_SPEAKERS, Emitter, Session, history_turns, load_session, msg_lang, turn_kind
+from .protocol import (LANGS, MARKS, REMOTE_SPEAKERS, Emitter, Session, history_turns, load_session, msg_lang, turn_closed_by,
+                       turn_continues, turn_kind)
 from .ratelimit import ModelLimiter
 from .settings import HAIKU, MODEL_ROUTE, SONNET, Config, route_params
 from .summary import Running, parse_lines, render_markdown
@@ -123,6 +134,39 @@ NUDGE_MAX_TOKENS = 100      # one line: an id, a quote of up to 30 words, the sp
 NUDGE_BUCKET_MIN = 0.5      # skip the K call while the judge model's bucket has less than half left
 NUDGE_JUDGES = {"sonnet": ("D", "D"), "haiku": ("F", "K")}   # judge -> (request tuple, route label)
 _kseq = count(1)            # K ids have their own counter: the S/F/D/C call ids are the same with and without nudges
+
+# A turn Swift calls a fragment with at least this many words is too long to be a stray cut-off clause: it goes to the statement
+# probe instead of being dropped (a long request whose last word happens to be "with" or "in" is still a request).
+LONG_FRAGMENT_WORDS = 8
+# Prepared mode: a statement shorter than this launches no probe ("yep yep yep", a 4-word scrap). Unprepared mode keeps its own
+# floor (Config.unprepared_statement_min_words); a short turn with a bank hit is answered as a question and never reaches it.
+PREPARED_STATEMENT_MIN_WORDS = 5
+# Utterance assembly: a piece that continues a question whose answer is already on screen re-answers the joined question only when
+# it adds something. Fewer than TAIL_MIN_NEW_WORDS content words that the chain does not already hold ("right?", "you know", a
+# repeat of its own words) and no new question cue: the card on screen stays and the piece is logged as `call_dropped{tail}`.
+TAIL_MIN_NEW_WORDS = 4
+# Question words that make even a short continuation a new question ("and why?", "e quando?"), when the chain does not hold them yet.
+# Italian "che" and Turkish "ne" are also plain conjunctions: they err towards re-answering (the behaviour before the tail rule).
+TAIL_CUE_WORDS = frozenset("""what why how when where which who whom whose explain describe elaborate
+cosa che come quando dove perché perche quale quali chi quanto quanta quanti quante
+neden niye nasıl nasil ne nerede hangi kim kaç kac""".split())
+# ... and an auxiliary in question order ("do you", "is there"): "and do you still use it" asks something new in five words
+TAIL_CUE_AUX = frozenset("do does did can could would will is are have has should was were".split())
+TAIL_CUE_SUBJECTS = frozenset("you we they i he she it there".split())
+
+
+def adds_content(piece: str, chain: str) -> bool:
+    """True when `piece`, a continuation of the utterance `chain`, says something the chain does not: at least TAIL_MIN_NEW_WORDS
+    content words (me.content_words: stopwords and words under 3 letters left out, plurals folded) that the chain does not hold,
+    or a question cue the chain does not have yet (a TAIL_CUE_WORDS word, or an auxiliary followed by a subject)."""
+    new = content_words(piece) - content_words(chain)
+    if len(new) >= TAIL_MIN_NEW_WORDS:
+        return True
+    words, seen = tokens(piece), tokens(chain)
+    seen_set, seen_pairs = set(seen), set(zip(seen, seen[1:]))
+    if any(w in TAIL_CUE_WORDS and w not in seen_set for w in words):
+        return True
+    return any(a in TAIL_CUE_AUX and s in TAIL_CUE_SUBJECTS and (a, s) not in seen_pairs for a, s in zip(words, words[1:]))
 
 _WORD = re.compile(r"[\w']+", re.UNICODE)
 
@@ -199,6 +243,10 @@ def verdict_text_ok(judged: str, final: str) -> bool:
     return True
 
 
+def _num(v: object) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
 def usage_obj(u: dict) -> Usage:
     return Usage(input=u.get("input_tokens", 0) or 0, output=u.get("output_tokens", 0) or 0,
                  cache_read=u.get("cache_read_input_tokens", 0) or 0,
@@ -238,6 +286,7 @@ class Call:
         self.probe = probe
         self.quiet = quiet                    # a probe that shows nothing unless it says KIND: question (the room route: no acknowledgements)
         self.kind: str | None = None          # None until the KIND line (or, without one, the first text line)
+        self.kind_explicit = False            # the kind came from a KIND line (not assumed for a reply without one)
         self.kind_known = asyncio.Event()
         self.points: list[str] = []
         # the size class of the question (runtime/size.py): the points beyond its cap are dropped when the lines are parsed
@@ -301,9 +350,13 @@ class Call:
             self._out(ev)
         self.brain.on_card_released(self)
 
-    def discard(self) -> None:
+    def discard(self, reason: str = "superseded") -> None:
         if self.discarded:
             return
+        if not self.done.is_set() or self.buffered:
+            # lines of this call can still be lost (it runs, or it is held back): events.jsonl says which call and why
+            self.brain._ev("call_dropped", turn=self.turn_id, tier=self.tier, id=self.id, reason=reason,
+                           buffered=self.buffered or None, running=not self.done.is_set() or None)
         self.discarded = True
         self.buffer.clear()
         if self.task is not None and not self.task.done():
@@ -385,8 +438,9 @@ class Call:
         BANK line, a second line, `NONE` and an over-long acknowledgement are dropped, whatever the model writes."""
         if not line_done:
             return
-        if self.kind is None:              # no KIND line: a statement is the safe reading
+        if self.kind is None:              # no KIND line: a statement is the safe reading (but no verdict: see `ack` below)
             self.kind = "statement"
+            self.kind_explicit = False
             self.kind_known.set()
         s = line.strip()
         if self.quiet or self.say_line is not None or not s.startswith("SAY:"):
@@ -398,12 +452,20 @@ class Call:
             self._stage("statement_overlong", words=len(body.split()))
             return
         self.say_line = body
-        self._out(self.brain.emitter.delta(self.id, self.turn_id, self.tier, s, True))
+        # Only an explicit `KIND: statement` verdict makes the line an acknowledgement (`ack`: the overlay keeps the card in use).
+        # A reply with no KIND line is no verdict: its line goes out as before, as a line that may open a card.
+        ack = self.kind_explicit
+        self._out(self.brain.emitter.delta(self.id, self.turn_id, self.tier, s, True, ack=ack))
         self._stage("say_line")
+        if not self.discarded:
+            self.brain._log_card(self, "ack" if ack else "say", body)
 
     def _on_sentinel(self, line: str) -> None:
         """A "nothing to say" line (NONE, SAY: NONE, N/A, SKIP ...): never shown, whatever tier wrote it."""
         self._stage("sentinel_dropped", line=line[:40])
+        if self.tier not in ("R", "A", "K"):
+            self.brain._ev("call_dropped", turn=self.turn_id, tier=self.tier, id=self.id, reason="sentinel",
+                           line=clip(line, CARD_CHARS), probe=self.probe or None)
 
     def _on_drop(self, line: str) -> None:
         """A point that talks about the pack, the notes or the profile: never shown, whatever tier wrote it."""
@@ -415,7 +477,9 @@ class Call:
             return   # a nudge check that writes OPENER_/BANK:/KIND: anyway must never reach the card or its verdicts
         if line.startswith("KIND:"):
             if self.probe and self.kind is None:
-                self.kind = "question" if line[5:].strip().lower().startswith("question") else "statement"
+                verdict = line[5:].strip().lower()
+                self.kind = "question" if verdict.startswith("question") else "statement"
+                self.kind_explicit = verdict.startswith(("question", "statement"))   # `KIND: unsure` is no statement verdict
                 self.kind_known.set()
                 if self.kind == "question":
                     # the SAY and point lines may follow in the same chunk, before any waiter runs: the follow machine must
@@ -523,6 +587,9 @@ class TurnState:
     rejected_banks: set[str] = field(default_factory=set)   # entries the bank verdict pulled for this turn: never taken again
     # F3 paraphrase matcher: the accept rule's state (candidate entry, its run lengths, the id sent; embed.step)
     embed_match: MatchState = field(default_factory=MatchState)
+    # ... and of the question-clause lane (embed.question_clause), restarted whenever the clause opens at another word
+    embed_clause: MatchState = field(default_factory=MatchState)
+    embed_clause_at: int = -1
     embed_final_queued: bool = False    # the final-text pass was queued for this turn (at most once)
     # anytime calls
     lang: str | None = None             # `lang` of the turn's messages (None = the session's)
@@ -538,6 +605,16 @@ class TurnState:
     regen_of: str | None = None         # regenerate: the turn whose question this card-now turn answers again
     regen_lang: str | None = None       # regenerate: the language the new answer is written in (None: as any card of the turn)
     regen_avoid: str = ""               # regenerate: the SAY line that was on screen (the new answer must differ from it)
+    # utterance assembly (`turn.continues`): the earlier pieces this turn continues, oldest first (its `final_text` is their joined
+    # text plus its own), and the later piece that continues this one (its calls are discarded and nothing more is launched)
+    pieces: list[str] = field(default_factory=list)
+    superseded_by: str | None = None
+    # ... the joined pieces wait to be superseded until this turn's first call is actually launched (`_supersede_pieces`): a
+    # piece addressed to someone else, gated or refused by the rate bucket leaves the earlier answer alone
+    supersede_pending: bool = False
+    piece_text: str = ""                # this piece's own words (`final_text` is the joined chain)
+    chain_text: str = ""                # the earlier pieces' joined words
+    tail_of: str | None = None          # a continuation that added nothing: the turn whose card on screen answers it
 
 
 def _follow_safe(fn):
@@ -676,7 +753,7 @@ class Brain:
             self._status(state, message, **extra)
             for c in self.calls:
                 if not c.done.is_set():
-                    c.discard()
+                    c.discard("halt")
 
     @property
     def unprepared(self) -> bool:
@@ -1286,6 +1363,17 @@ class Brain:
                 probe: bool = False, quiet: bool = False, size: str | None = None) -> Call | None:
         if self.halted or self.session is None:
             return None
+        st = self.ts.get(turn_id)
+        if st is not None and st.superseded_by is not None:
+            # a piece of an utterance that a later piece continues (`continues`): the joined turn answers it, nothing more for it
+            self.emitter.metric(turn_id, "dropped_continues", tier=tier, by=st.superseded_by)
+            self._ev("call_dropped", turn=turn_id, tier=tier, reason="continues", by=st.superseded_by, launched=False)
+            return None
+        if st is not None and st.tail_of is not None:
+            # a continuation that added nothing to a question already answered on screen (`_tail_drop`): never answered by itself
+            self.emitter.metric(turn_id, "dropped_tail", tier=tier, by=st.tail_of)
+            self._ev("call_dropped", turn=turn_id, tier=tier, reason="tail", by=st.tail_of, launched=False)
+            return None
         if self.config.budget_usd is not None and self.spend >= self.config.budget_usd:
             self._halt("error", f"budget cap ${self.config.budget_usd:.2f} reached")
             return None
@@ -1299,9 +1387,12 @@ class Brain:
         est_in = (sum(len(b.get("text", "")) for b in req["messages"][0]["content"]) + len(self.about or "")) // 4
         if not self.limiters[model].try_acquire(est_in, req["max_tokens"]):
             self.emitter.metric(turn_id, "dropped_rate_bucket", tier=tier)
+            self._ev("call_dropped", turn=turn_id, tier=tier, reason="rate_bucket", launched=False)
             if tier in ("D", "A"):
                 self._status("rate_limited", "client-side token bucket empty", turn_id=turn_id)
             return None
+        if st is not None and st.supersede_pending:
+            self._supersede_pieces(st)     # the joined question is launched now: the earlier pieces' calls give way to it
         # V is sent with F's request but its own route label ("V"; the transport only tells D apart), so the fake transport, the
         # tests and the metrics can tell the hidden verdict check from an answer call
         call = Call(self, tier, turn_id, text, req, buffered=buffered, route="V" if tier == "V" else route, probe=probe,
@@ -1594,9 +1685,10 @@ class Brain:
             return
         if not st.cue or len(tokens(st.partial)) < self.config.embed_min_words:
             st.embed_match.reset()
+            st.embed_clause.reset()
             e.drop(st.turn_id)
             return
-        e.submit(st.turn_id, st.partial)
+        e.submit(st.turn_id, st.partial, clause=question_clause(st.partial, self._lang(st), self.config.embed_min_words))
 
     def _embed_final(self, st: TurnState) -> None:
         """One embedding match on the final text of a remote turn that closed with no bank hit (Swift's n-gram or the
@@ -1614,7 +1706,9 @@ class Brain:
             return
         st.embed_final_queued = True
         self.emitter.metric(st.turn_id, "embed_final_queued", kind=st.kind, words=len(tokens(st.final_text)))
-        e.submit(st.turn_id, st.final_text, final=True)
+        # the final text is the joined chain when the turn continues earlier pieces: its clause may open in an earlier piece
+        e.submit(st.turn_id, st.final_text, final=True,
+                 clause=question_clause(st.final_text, self._lang(st), self.config.embed_min_words))
 
     def _on_embed_result(self, job: Job, res: Result) -> None:
         cfg = self.config
@@ -1647,8 +1741,33 @@ class Brain:
         # a closed turn's final text, which needs one evaluation (the consecutive gate guards against locking on a short
         # prefix, and a final text is no prefix).
         hit = step(st.embed_match, rule, top[0][0] if top else None, s1, s2, final=job.final, support=sup, isolation=iso)
-        if hit is not None:
-            self._embed_hit(st, hit, s1)
+        best = (hit, s1) if hit is not None else None
+        chit = self._embed_clause_step(st, job, res, rule)
+        if chit is not None and (best is None or chit[1] > best[1]):
+            best = chit                      # the better of the two lanes' hits
+        if best is not None:
+            self._embed_hit(st, best[0], best[1])
+
+    def _embed_clause_step(self, st: TurnState, job: Job, res: Result, rule) -> tuple[str, float] | None:
+        """The question-clause lane of one job (embed.question_clause): its own accept-rule state, the same gates and step rule
+        as the whole turn. -> (bank id, top-1 cosine) when the clause hits now."""
+        cs: Scores | None = res.clause
+        if cs is None or job.clause is None:
+            return None
+        if job.clause_at != st.embed_clause_at:          # the clause opens at another word: a new clause, a new run
+            st.embed_clause.reset()
+            st.embed_clause_at = job.clause_at
+        top = cs.top
+        s1 = top[0][1] if top else -1.0
+        s2 = top[1][1] if len(top) > 1 else -1.0
+        sup, iso = cs.support, cs.isolation(rule.isolation_rank)
+        hit = step(st.embed_clause, rule, top[0][0] if top else None, s1, s2, final=job.final, support=sup, isolation=iso)
+        self.emitter.metric(job.turn_id, "embed_clause", top=top[0][0] if top else None, score=round(s1, 4),
+                            second=round(s2, 4), support=None if sup is None else round(sup, 4),
+                            isolation=None if iso is None else round(iso, 4), at=job.clause_at,
+                            words=len(tokens(job.clause)), accepted=bool(top) and gates_ok(rule, s1, s2, sup, iso),
+                            hit=hit, final=job.final)
+        return (hit, s1) if hit is not None else None
 
     def _embed_hit(self, st: TurnState, bank_id: str, score: float) -> None:
         if bank_id in st.rejected_banks:
@@ -1657,6 +1776,7 @@ class Brain:
         prev = st.bank_hit
         st.bank_hit = BankHit(bank_id, score, via="embed")
         st.embed_match.sent = bank_id
+        st.embed_clause.sent = bank_id       # neither lane re-sends the id the other one already sent
         if prev is not None and prev.bank_id != bank_id:
             st.verdict_sent = False          # Haiku's BANK line is checked against the new id
         self.emitter.emit({"type": "bank_hit", "turn_id": st.turn_id, "bank_id": bank_id, "score": round(score, 4),
@@ -1888,6 +2008,9 @@ class Brain:
                 speaker = rest.get("speaker", "room")
         if speaker not in REMOTE_SPEAKERS:
             self.turns.append(Turn(tid, speaker, text))
+            # his own turns: when and how long, for the after-call report (the transcript holds the words)
+            self._ev("turn", turn=tid, speaker=speaker, words=len(tokens(text)), t_audio_end=_num(msg.get("t_audio_end")),
+                     closed_by=turn_closed_by(msg))
             self._follow_me(msg, final=True)
             return
         st = self._ts(tid)
@@ -1904,16 +2027,25 @@ class Brain:
         st.kind = turn_kind(msg)
         if st.kind == "fragment" and st.bank_hit is not None:
             st.kind = "question"           # it matched a prepared question: answer it, don't drop it as a fragment
-        st.turns_before = list(self.turns)
+        cont = self._continue_utterance(st, turn_continues(msg), text)
+        st.turns_before = [t for t in self.turns if t.turn_id not in st.pieces]   # the earlier pieces are in the question itself
         self.turns.append(Turn(tid, speaker, text))
+        if st.kind == "fragment" and len(tokens(st.final_text)) >= LONG_FRAGMENT_WORDS:
+            # too long for a stray cut-off clause: the statement probe decides whether it asks something
+            st.kind = "statement"
+            self.emitter.metric(tid, "fragment_probed", words=len(tokens(st.final_text)))
         if st.kind != "fragment":      # a stray fragment must not make the pending question's retry look stale
             self.latest_remote_turn = tid
         if self.active_remote == tid:
             self.active_remote = None
         if st.d_timer is not None and not st.d_timer.done():
             st.d_timer.cancel()
+        sent = turn_kind(msg)
         self._ev("turn", turn=tid, speaker=speaker, kind=st.kind, cue=bool(msg.get("cue", st.cue)), cue_why=msg.get("cue_why"),
-                 cue_strong=msg.get("cue_strong"), lang=st.lang, words=len(tokens(text)), text=clip(text))
+                 cue_strong=msg.get("cue_strong"), lang=st.lang, words=len(tokens(text)), text=clip(text),
+                 kind_sent=sent if sent != st.kind else None, t_audio_end=_num(msg.get("t_audio_end")),
+                 closed_by=turn_closed_by(msg), continues=cont,
+                 joined_words=len(tokens(st.final_text)) if cont is not None else None)
         if st.addressee == "other":
             for c in st.s_calls:
                 c.discard()
@@ -1932,7 +2064,7 @@ class Brain:
             # room route (before diarization): one mic, no addressee; only a question with a cue gets a card by itself
             cue = (st.kind == "question") if st.kind is not None else bool(msg.get("cue", st.cue))
             st.cue = cue
-            n_words = len(tokens(text))
+            n_words = len(tokens(st.final_text))       # the whole utterance when the turn continues an earlier piece
             asked = cue and n_words >= self.config.room_min_words
             # An indirect ask has no cue ("one of the big decisions is which school ..."), and a yes/no question has no question
             # word in it ("ha avuto esperienza con ..."): a statement of enough words gets the statement probe, which shows a card
@@ -1958,10 +2090,96 @@ class Brain:
                 return
         self._start_endpoint(st)
 
+    def _continue_utterance(self, st: TurnState, cont: str | None, text: str) -> str | None:
+        """`turn.continues`: this remote turn continues the earlier remote turn `cont` (one utterance that Swift closed in pieces).
+        The tiers answer the joined text of the chain (the earlier pieces, then this one) as one question: `st.final_text` becomes
+        that text and `st.pieces` the earlier ids. The earlier pieces are superseded (their calls that can still put lines on screen
+        discarded, nothing more launched for them) only when this turn's first call is launched (`_supersede_pieces` from
+        `_launch`); a piece for someone else, a gated one or a refused launch leaves the earlier answer as it is. The kind is the strongest of the pieces' kinds (question, then statement, then fragment):
+        a question cut in two stays a question when its tail alone looks like a fragment. Returns `cont`, or None when it names
+        nothing the brain knows (then the turn is answered alone, as before)."""
+        if cont is None:
+            return None
+        prev = self.ts.get(cont)
+        if prev is not None:
+            if not prev.finished or prev.card_now or not prev.final_text.strip():
+                return None
+            prev_text, pieces = prev.final_text, prev.pieces + [cont]
+            esc = prev.fast is not None and prev.fast.probe and prev.fast.kind == "question"
+            prev_kind = "question" if prev.kind in (None, "question") or esc or prev.rescued else prev.kind
+        else:
+            # a piece the brain only knows from the transcript (a `history` replay after a restart): its words, no calls
+            row = next((t for t in reversed(self.turns) if t.turn_id == cont and t.speaker in REMOTE_SPEAKERS), None)
+            if row is None or not row.text.strip():
+                return None
+            prev_text, pieces, prev_kind = row.text, [cont], "fragment"
+        kinds = {st.kind or "question", prev_kind}
+        st.kind = "question" if "question" in kinds else "statement" if "statement" in kinds else "fragment"
+        st.pieces = pieces
+        st.piece_text, st.chain_text = text, prev_text
+        st.final_text = " ".join((prev_text + " " + text).split())
+        st.supersede_pending = True
+        # speculation on this piece's partials answered the piece alone, not the joined question
+        for c in st.s_calls:
+            c.discard("continues")
+        if st.d_call is not None:
+            st.d_call.discard("continues")
+            st.d_call = None
+        self.emitter.metric(st.turn_id, "turn_continues", of=cont, pieces=len(pieces) + 1, words=len(tokens(st.final_text)))
+        return cont
+
+    def _supersede_pieces(self, st: TurnState) -> None:
+        """The joined question of `st` is being launched: every earlier piece of its chain gives way. Their calls that can still put
+        lines on screen are discarded (`call_dropped{continues}`), their D timers cancelled, a held one dropped, and nothing more
+        is launched for them (`superseded_by`). Lines already on screen stay until the new answer replaces them."""
+        st.supersede_pending = False
+        for pid in st.pieces:
+            prev = self.ts.get(pid)
+            if prev is None:
+                continue
+            if prev.superseded_by is None:
+                prev.superseded_by = st.turn_id
+            for c in (*prev.s_calls, prev.d_call, prev.fast, prev.check_call):
+                if c is not None and (not c.done.is_set() or c.buffered):
+                    c.discard("continues")
+            if prev.d_timer is not None and not prev.d_timer.done():
+                prev.d_timer.cancel()
+            if self._held is prev:
+                self._drop_held("continues")
+
+    @staticmethod
+    def _answer_on_screen(st: TurnState) -> bool:
+        """The turn's answer card is out: its first SAY line has been shown, or its call finished with points shown. A statement
+        probe's acknowledgement ("Thanks, noted.") answers nothing: a question whose first piece looked like a statement is
+        answered whole when its second piece arrives."""
+        f = st.fast
+        return (f is not None and not f.discarded and f.error is None and not f.buffered and not (f.probe and f.kind != "question")
+                and (f.say_line is not None or (f.done.is_set() and bool(f.points))))
+
+    def _tail_drop(self, st: TurnState) -> bool:
+        """A continuation of an utterance whose answer is already on screen that adds no real content (`adds_content`): nothing is
+        launched, the card on screen stays (the owner is reading it) and `call_dropped{reason:"tail"}` says so. The answer is the
+        newest earlier piece that launched one (a piece dropped as a tail itself launched none). True when dropped."""
+        if not st.supersede_pending:
+            return False
+        ans = next((self.ts[p] for p in reversed(st.pieces) if p in self.ts and self.ts[p].fast is not None), None)
+        if ans is None or not self._answer_on_screen(ans) or adds_content(st.piece_text, st.chain_text):
+            return False
+        st.supersede_pending = False
+        st.tail_of = ans.turn_id
+        if self.latest_remote_turn == st.turn_id:
+            self.latest_remote_turn = ans.turn_id     # the answer on screen is still the current one (its D may retry)
+        new = len(content_words(st.piece_text) - content_words(st.chain_text))
+        self.emitter.metric(st.turn_id, "dropped_tail", by=ans.turn_id, new_words=new)
+        self._ev("call_dropped", turn=st.turn_id, tier="F", reason="tail", by=ans.turn_id, launched=False, new_words=new)
+        return True
+
     def _start_endpoint(self, st: TurnState) -> None:
         """A finished turn reaches the tiers: the paraphrase and library passes, then S/F (+ D), or the statement probe. For a held
         room card this is the moment it fires."""
         tid = st.turn_id
+        if self._tail_drop(st):
+            return
         if self._held is not None and self._held is not st:
             self._drop_held("superseded")
         self._embed_final(st)
@@ -2102,7 +2320,8 @@ class Brain:
                 self.emitter.metric(st.turn_id, "statement_skipped", words=len(tokens(st.final_text)), own=round(score, 2))
                 self._ev("card_suppressed", turn=st.turn_id, reason="probe_skipped_own_score", own=round(score, 2))
                 return
-        if self.unprepared and len(tokens(st.final_text)) < self.config.unprepared_statement_min_words:
+        floor = self.config.unprepared_statement_min_words if self.unprepared else PREPARED_STATEMENT_MIN_WORDS
+        if len(tokens(st.final_text)) < floor:
             self.emitter.metric(st.turn_id, "statement_skipped", words=len(tokens(st.final_text)))
             self._ev("card_suppressed", turn=st.turn_id, reason="statement_skipped", words=len(tokens(st.final_text)))
             return

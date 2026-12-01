@@ -235,6 +235,10 @@ public struct OverlayState: Equatable, Sendable {
     /// A live nudge from the prep note (`nudge` brain event): the island body while no card is open, the card's first point
     /// (amber) while one is. Apart from `card`: never in the answer history, Regenerate, the marks or the teleprompter.
     public var nudge: OverlayNudge?
+    /// The newest remote turn (not a fragment, not addressed to someone else) when it has no card of its own (a statement the brain only acknowledged, a question
+    /// whose continuation is still waiting for its SAY line); nil when that turn has a card or there is none yet. Regenerate then
+    /// asks for a card-now answer instead of answering the card on screen again.
+    public var newestUnansweredRemoteTurnID: String?
 
     public init() {}
 
@@ -466,8 +470,15 @@ public struct OverlayReducer: Sendable {
     /// Remote `statement` turns not addressed to someone else, by turn id: (text, addressee). The brain may still
     /// answer one as a question; its first S/F SAY line then opens the card.
     private var statements: [String: (text: String, addressee: String)] = [:]
-    /// The newest remote turn: only that one may open a card late.
+    /// The newest remote turn that is not a fragment: it may open a card late, even when a fragment came after it.
     private var lastRemoteTurnID: String?
+    /// The newest remote turn of any kind: a fragment that is the very newest turn may open its card late too.
+    private var newestRemoteTurnID: String?
+    /// Turns that got a card of their own (`openCard`), for `OverlayState.newestUnansweredRemoteTurnID`.
+    private var cardTurns: Set<String> = []
+    /// A question turn that continues the turn whose card is on screen (`continues`): that card keeps its text until this turn's
+    /// first SAY line, then becomes its card (`promoteContinuation`). Only the newest such turn waits.
+    private var pendingContinuation: (turnID: String, question: String, addressee: String)?
     /// Cards a regenerated card took the island from, by turn id: they keep streaming off screen (the history records them),
     /// so the answer to a newer question is neither frozen nor lost while the regenerated one is shown.
     private(set) var backgroundCards: [String: OverlayCard] = [:]
@@ -512,6 +523,9 @@ public struct OverlayReducer: Sendable {
         regenSince = 0
         statements = [:]
         lastRemoteTurnID = nil
+        newestRemoteTurnID = nil
+        cardTurns = []
+        pendingContinuation = nil
         backgroundCards = [:]
         lastHeard = ""
         topicSeen = [:]
@@ -555,12 +569,15 @@ public struct OverlayReducer: Sendable {
         case .brain(let o):
             applyBrain(o, now: now)
             refreshBackground(o[string: "turn_id"])
+            promoteContinuation(o[string: "turn_id"], now: now)
         case .chip(let o):
             applyChip(o, now: now)
             refreshBackground(o[string: "turn_id"])
+            promoteContinuation(o[string: "turn_id"], now: now)
         case .outbound(let o):
             applyOutbound(o, now: now)
             refreshBackground(o[string: "turn_id"])
+            promoteContinuation(o[string: "turn_id"], now: now)
         case .status(let st, let m): applyStatus(st, message: m)
         case .issue(let code, let m, let channel):
             applyIssue(code, message: m, channel: channel, now: now)
@@ -588,6 +605,8 @@ public struct OverlayReducer: Sendable {
             if code != 0, state.status == nil { state.status = .error(L10n.tr("The session ended with an error.")) }
             if code == 0, state.status == .restarting || state.status == .offline || state.status == .rateLimited { state.status = nil }
         }
+        if case .ended = e { pendingContinuation = nil }
+        state.newestUnansweredRemoteTurnID = lastRemoteTurnID.flatMap { cardTurns.contains($0) ? nil : $0 }
     }
 
     /// Collapses a card that has had no new content for `cardTimeout`.
@@ -604,6 +623,7 @@ public struct OverlayReducer: Sendable {
         }
         if state.card != nil, now - lastContent >= config.cardTimeout {
             state.card = nil
+            pendingContinuation = nil
             if state.activity == .thinking { state.activity = .listening }
         }
         if !state.topics.isEmpty {
@@ -644,6 +664,7 @@ public struct OverlayReducer: Sendable {
         state.nudge = nil
         if state.card != nil {
             state.card = nil
+            pendingContinuation = nil
             if state.activity == .thinking { state.activity = .listening }
         } else if hadNudge {
             return
@@ -841,7 +862,11 @@ public struct OverlayReducer: Sendable {
             let who = o[string: "addressee"] ?? "unknown"
             let kind = o[string: "kind"] ?? "question"
             let text = o[string: "text"] ?? ""
-            lastRemoteTurnID = tid
+            newestRemoteTurnID = tid
+            // A fragment never takes the "newest turn" from the turn before it: a late SAY line or bank hit of that turn still
+            // opens its card.
+            // A turn addressed to someone else is nobody's question to answer: not the newest unanswered turn either.
+            if kind != "fragment", who != "other" { lastRemoteTurnID = tid }
             if who == "other" {
                 state.addresseeTag = otherName(in: text).map { L10n.tr("for \($0)") } ?? L10n.tr("for someone else")
                 state.tagDimmed = true
@@ -854,10 +879,26 @@ public struct OverlayReducer: Sendable {
                 if turns[tid]?.bankHit != nil { openCard(turnID: tid, question: text, addressee: who, now: now) }
                 return
             }
+            // The next piece of the question on screen (`continues`): the card keeps its text until this turn's first SAY line.
+            if let c = o[string: "continues"], state.card != nil, c == state.card?.turnID || c == pendingContinuation?.turnID {
+                pendingContinuation = (tid, text, who)
+                return
+            }
             openCard(turnID: tid, question: text, addressee: who, now: now)
         default:
             break
         }
+    }
+
+    /// A late card (a statement the brain answers anyway, a late bank hit) is opened only for the newest remote turn: the newest
+    /// that is not a fragment, or a fragment that is itself the newest turn.
+    private func mayOpenLate(_ tid: String) -> Bool { tid == lastRemoteTurnID || tid == newestRemoteTurnID }
+
+    /// The waiting continuation takes the card once it has a SAY line of its own (P, the selected S, F, or D's correction).
+    private mutating func promoteContinuation(_ tid: String?, now: TimeInterval) {
+        guard let p = pendingContinuation, tid == p.turnID, state.card != nil,
+              assemble(OverlayCard(turnID: p.turnID, question: p.question))?.say != nil else { return }
+        openCard(turnID: p.turnID, question: p.question, addressee: p.addressee, now: now)
     }
 
     /// `nudgeTurn`: the turn the card answers, for the nudge rule (nil: `tid`). `keepNudge`: a regenerated card answers an
@@ -868,6 +909,8 @@ public struct OverlayReducer: Sendable {
         if !keepNudge, let n = state.nudge, n.isOutdated(byCardFor: nudgeTurn ?? tid) { state.nudge = nil }
         statements[tid] = nil
         backgroundCards[tid] = nil
+        cardTurns.insert(tid)
+        pendingContinuation = nil
         // A new remote question ends follow mode for the card it replaces.
         if let previous = state.card?.turnID, previous != tid { turns[previous]?.endFollow() }
         state.addresseeTag = who == "me" ? L10n.tr("for you") : nil
@@ -885,7 +928,7 @@ public struct OverlayReducer: Sendable {
     /// A statement the brain answers anyway: an S or F stream with a complete `SAY:` prefix means it took the turn
     /// as a question. Only the newest remote turn qualifies, so a late answer never takes over a newer card.
     private mutating func openReclassifiedStatement(turnID tid: String, tier: String, lines l: Lines, now: TimeInterval) {
-        guard state.card?.turnID != tid, tid == lastRemoteTurnID, let st = statements[tid],
+        guard state.card?.turnID != tid, mayOpenLate(tid), let st = statements[tid],
               tier == "S" || tier == "F",
               l.all.contains(where: { let t = $0.trimmingCharacters(in: .whitespaces); return t.hasPrefix("SAY:") && !ModelLine.isSentinel(t) }) else { return }
         openCard(turnID: tid, question: st.text, addressee: st.addressee, now: now)
@@ -908,7 +951,7 @@ public struct OverlayReducer: Sendable {
             state.topics.removeAll { gone.contains($0.text) }
             for t in gone { topicSeen[t] = nil; topicTurn[t] = nil }
         }
-        if state.card?.turnID != tid, tid == lastRemoteTurnID, let st = statements[tid] {
+        if state.card?.turnID != tid, mayOpenLate(tid), let st = statements[tid] {
             openCard(turnID: tid, question: st.text, addressee: st.addressee, now: now)
         } else if state.card?.turnID == tid {
             refreshCard(now: now)
@@ -944,6 +987,8 @@ public struct OverlayReducer: Sendable {
             bankHitLanded(turnID: tid, now: now)
         case "delta":
             guard let id = o[string: "id"], let tid = o[string: "turn_id"], let tier = o[string: "tier"] else { return }
+            // A statement acknowledgement ("Sure, go ahead.") is no answer: it never opens a card or changes the one on screen.
+            if o[bool: "ack"] == true { return }
             // A C line belongs to a follow card: it is kept by that card's id, apart from the original card's lines.
             let key = tier == "C" ? Self.followKey(o[string: "card_id"] ?? id) : id
             var l = lines[key] ?? Lines(tier: tier, turnID: tid, callID: id)
@@ -973,6 +1018,7 @@ public struct OverlayReducer: Sendable {
                     // answers (the newest remote one), not its own `now-<n>` id.
                     let answered = lastRemoteTurnID
                     lastRemoteTurnID = tid
+                    newestRemoteTurnID = tid
                     openCard(turnID: tid, question: lastHeard, addressee: "me", now: now, nudgeTurn: answered)
                 }
             }
@@ -1167,7 +1213,7 @@ public struct OverlayReducer: Sendable {
             if cardID == nil, sayTier != "P" { cardID = did }
         }
         // Follow my answer: once the newest follow card has a SAY line, its text replaces the question's answer (SAY and
-        // points; the D points belong to the original answer and go). Until then the card keeps what it shows.
+        // points; the D points of the answer he follows stay under the divider). Until then the card keeps what it shows.
         var fi = info
         var following = false
         var coveredNow: Set<Int>
@@ -1179,7 +1225,6 @@ public struct OverlayReducer: Sendable {
                 sayTier = "C"
                 cardID = lines[Self.followKey(shown)]?.callID ?? cardID
                 bullets = c.items
-                deep = []
                 corrected = false
                 following = true
             }

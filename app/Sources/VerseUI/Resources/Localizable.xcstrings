@@ -4591,18 +4591,18 @@
         }
       }
     },
-    "During a call: ⌥⌘← or ⇧< earlier answer, ⌥⌘→ newer answer, ⌥⌘R new answer to the same question, ⌥⌘↓ bad answer (again: clears the mark), or the buttons beside Stop on the island. While a call runs, these keys go to Verse instead of other apps.": {
+    "During a call: ⌥⌘→ newer answer, ⌥⌘R new answer to the same question, ⌥⌘↓ bad answer (again: clears the mark), or the buttons beside Stop on the island. While a call runs, these keys go to Verse instead of other apps.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Durante una chiamata: ⌥⌘← o ⇧< risposta precedente, ⌥⌘→ risposta successiva, ⌥⌘R nuova risposta alla stessa domanda, ⌥⌘↓ risposta cattiva (di nuovo: toglie il segno), oppure i pulsanti accanto a Interrompi sull’isola. Durante una chiamata questi tasti vanno a Verse invece che alle altre app."
+            "value": "Durante una chiamata: ⌥⌘→ risposta successiva, ⌥⌘R nuova risposta alla stessa domanda, ⌥⌘↓ risposta cattiva (di nuovo: toglie il segno), oppure i pulsanti accanto a Interrompi sull’isola. Durante una chiamata questi tasti vanno a Verse invece che alle altre app."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Görüşme sırasında: ⌥⌘← veya ⇧< önceki yanıt, ⌥⌘→ sonraki yanıt, ⌥⌘R aynı soruya yeni yanıt, ⌥⌘↓ kötü yanıt (yeniden basınca işaret kalkar) ya da adadaki Durdur düğmesinin yanındaki düğmeler. Görüşme sürerken bu tuşlar diğer uygulamalara değil Verse’e gider."
+            "value": "Görüşme sırasında: ⌥⌘→ sonraki yanıt, ⌥⌘R aynı soruya yeni yanıt, ⌥⌘↓ kötü yanıt (yeniden basınca işaret kalkar) ya da adadaki Durdur düğmesinin yanındaki düğmeler. Görüşme sürerken bu tuşlar diğer uygulamalara değil Verse’e gider."
           }
         }
       }
@@ -4619,22 +4619,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Önceki yanıt"
-          }
-        }
-      }
-    },
-    "Earlier answer (⌥⌘← or ⇧<)": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Risposta precedente (⌥⌘← o ⇧<)"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Önceki yanıt (⌥⌘← veya ⇧<)"
           }
         }
       }
@@ -9383,18 +9367,18 @@
         }
       }
     },
-    "Previous answer %@": {
+    "Previous answer": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Risposta precedente %@"
+            "value": "Risposta precedente"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Önceki yanıt %@"
+            "value": "Önceki yanıt"
           }
         }
       }

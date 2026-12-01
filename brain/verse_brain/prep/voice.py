@@ -15,6 +15,10 @@ asks the prep model (Sonnet) for a compact block of at most `WORD_CAP` words, so
 The pipeline (`pack.py`, `sim_pack.py`) appends the block, headed STYLE GUIDE, as the last section of the frozen pack when a profile is
 given. Rules about facts stay in the runtime prompts; the voice block carries only the personal style. Same profile
 text gives a byte-identical section: nothing per-run (path, time, hash) is ever rendered into it.
+
+Meeting packs (RC2 b) get the style rules without anything a model could copy as a fact: the style examples (complete
+first-person answers, so claims) are left out, and an opener, framing or position bullet that holds a digit, a name
+or a word of one of the pack's DO NOT SAY rules is dropped. voice.md itself is not changed.
 """
 
 from __future__ import annotations
@@ -55,7 +59,7 @@ MEETING_HEADER = (
     f"{VOICE_HEADING} (how to speak; not evidence, never cite. Wording only: every SAY line and point is phrased like "
     "this. Take no facts, numbers or names from it, and it never changes the line format or the length limits. "
     "\"Positions he holds\" are his own views: say one when the question calls for it, in his words, without a source "
-    "tag. The examples show style only)")
+    "tag. It holds no example answers on purpose: style rules only)")
 SIM_HEADER = (
     f"{VOICE_HEADING} (how the candidate speaks; not evidence, never cite. Only the COACH task uses it, to phrase the "
     "\"better sentence\"; the interviewer never imitates it. Take no facts, numbers or names from it: only the "
@@ -256,17 +260,94 @@ def load_voice(path: Path | str | None) -> str | None:
     return text + "\n" if text else None
 
 
-def render_voice_section(voice: str, kind: str = "meeting") -> str:
-    """The pack section: header line + profile body. Pure function of (voice, kind)."""
+# The pack section written from the prep note's prohibitions (pack.py renders it; with_voice reads its rule words).
+DO_NOT_SAY_HEADING = "## DO NOT SAY"
+UNCONFIRMED_LABEL = "unconfirmed: "
+FRAMING = "How projects and numbers are framed"
+_FACT_CHECKED = (OPENERS, FRAMING, POSITIONS)  # bullets a model could repeat as content: no digits, names, rule words
+_RULE_WORD = re.compile(r"[a-z]+")
+_RULE_STOP = frozenset({
+    "never", "mention", "mentions", "propose", "other", "others", "about", "their", "there", "these", "those", "which",
+    "would", "could", "should", "where", "while", "every", "without", "unless", "always", "answer", "answers", "state",
+    "guess", "things", "anything", "something", "someone", "people", "before", "after",
+})
+
+
+def do_not_say_terms(pack: str) -> frozenset[str]:
+    """Distinctive words (5+ letters) of the DO NOT SAY rules in a rendered pack; the unconfirmed facts are not used."""
+    start = pack.find(DO_NOT_SAY_HEADING)
+    if start == -1 or (start and pack[start - 1] != "\n"):
+        return frozenset()
+    nxt = _SECTION_START.search(pack, start + 3)
+    words: set[str] = set()
+    for ln in pack[start:nxt.start() if nxt else len(pack)].splitlines()[1:]:
+        if not ln.startswith("- ") or ln.startswith("- " + UNCONFIRMED_LABEL):
+            continue
+        text = ln[2:].rsplit(" | ", 1)[0]
+        words |= {w for w in _RULE_WORD.findall(text.lower()) if len(w) >= 5 and w not in _RULE_STOP}
+    return frozenset(words)
+
+
+def _has_name(s: str) -> bool:
+    """A capitalised word that does not start a sentence, a clause after ':' or a quote ("I" and "I'm" excepted)."""
+    for m in re.finditer(r"[A-Za-z][\w'’-]*", s):
+        w = m.group()
+        if not w[0].isupper() or w == "I" or w.startswith(("I'", "I’")):
+            continue
+        before = s[:m.start()].rstrip()
+        if before and before[-1] not in ".!?:\"“'‘(":
+            return True
+    return False
+
+
+def _copyable(bullet: str, terms: frozenset[str]) -> bool:
+    bullet = re.sub(r"^\s*[-*]\s+", "", bullet)
+    words = set(_RULE_WORD.findall(bullet.lower()))
+    return bool(re.search(r"\d", bullet)) or _has_name(bullet) or bool(words & terms)
+
+
+def meeting_body(voice: str, terms: frozenset[str] = frozenset()) -> str:
+    """The profile as the meeting pack carries it: no style examples; opener, framing and position bullets with a
+    digit, a name or a DO NOT SAY word are dropped; under an unknown heading only DO NOT SAY words drop a line. A section
+    left without bullets loses its heading. Pure function of (voice, terms)."""
+    blocks: list[tuple[str | None, str | None, list[str]]] = [(None, None, [])]  # (heading line, section, lines)
+    for ln in voice.strip().splitlines():
+        m = _HEADING.match(ln.strip())
+        if m:
+            name = next((s for s in SECTIONS if s.casefold() == m.group(1).strip().casefold()), None)
+            blocks.append((ln, name, []))
+        elif ln.strip():
+            blocks[-1][2].append(ln)
+    out: list[str] = []
+    for head, name, lines in blocks:
+        if name == SAMPLES:
+            continue
+        if name in _FACT_CHECKED:
+            lines = [ln for ln in lines if not _copyable(ln, terms)]
+        elif name is None:
+            lines = [ln for ln in lines if not set(_RULE_WORD.findall(ln.lower())) & terms]
+        if head is None:
+            out += lines + ([""] if lines else [])
+        elif lines:
+            out += [head, *lines, ""]
+    return "\n".join(out).strip("\n") + "\n"
+
+
+def render_voice_section(voice: str, kind: str = "meeting", terms: frozenset[str] = frozenset()) -> str:
+    """The pack section: header line + profile body. Pure function of (voice, kind, terms). The meeting body leaves out
+    whatever a model could copy as a fact (`meeting_body`); the sim body is the profile as is."""
     header = {"meeting": MEETING_HEADER, "sim": SIM_HEADER}[kind]
-    return header + "\n" + voice.strip() + "\n"
+    body = meeting_body(voice, terms) if kind == "meeting" else voice.strip() + "\n"
+    return header + "\n" + body
 
 
 def with_voice(pack: str, voice: str | None, kind: str = "meeting") -> str:
-    """Append the voice section to a rendered pack; `voice=None` returns the pack unchanged (byte for byte)."""
+    """Append the voice section to a rendered pack; `voice=None` returns the pack unchanged (byte for byte). A meeting
+    section drops bullets that use a word of the pack's own DO NOT SAY rules."""
     if voice is None:
         return pack
-    return pack.rstrip("\n") + "\n\n" + render_voice_section(voice, kind)
+    terms = do_not_say_terms(pack) if kind == "meeting" else frozenset()
+    return pack.rstrip("\n") + "\n\n" + render_voice_section(voice, kind, terms)
 
 
 _SECTION_START = re.compile(r"^## ", re.M)

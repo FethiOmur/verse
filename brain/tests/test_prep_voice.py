@@ -203,7 +203,9 @@ def test_render_pack_without_voice_is_unchanged():
     base = render_pack(facts, [], [], [])
     assert render_pack(facts, [], [], [], None) == base
     with_v = render_pack(facts, [], [], [], PROFILE)
-    assert with_v.startswith(base) and with_v.endswith(PROFILE)
+    assert with_v.startswith(base) and with_v.endswith(V.render_voice_section(PROFILE))
+    # RC2(b): the meeting pack keeps the style rules but not the example answers (they are claims a model copies)
+    assert "### Style examples" not in with_v and "### Positions he holds" in with_v
     assert with_v.count("\n## STYLE GUIDE") == 1 and with_v.index("## STYLE GUIDE") > with_v.index("## FACTS")
     assert "not evidence, never cite" in V.MEETING_HEADER and "not evidence, never cite" in V.SIM_HEADER
     assert "## VOICE" not in with_v
@@ -215,7 +217,7 @@ def test_fit_pack_never_trims_the_voice_and_counts_it():
 
     facts = [{"id": f"f{i:03d}", **extra_fields("f", i, "")} for i in range(1, 400)]
     text, tokens, cut = run(fit_pack(facts, [], [], [], count, cap=3000, voice=PROFILE))
-    assert text.endswith(PROFILE) and V.VOICE_HEADING in text
+    assert text.endswith(V.render_voice_section(PROFILE)) and V.VOICE_HEADING in text
     assert tokens <= int(3000 * 0.97) and cut["facts"] > 0
     plain, _, cut_plain = run(fit_pack(facts, [], [], [], count, cap=3000))
     assert cut["facts"] > cut_plain["facts"]  # the voice took room the facts would have had

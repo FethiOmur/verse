@@ -335,7 +335,8 @@ def test_late_hit_outside_the_window_is_ignored():
         return t, em
 
     t, em = run(go())
-    assert not f_calls(t) and not em.of("delta")
+    # an 8-word fragment gets the statement probe (engine LONG_FRAGMENT_WORDS); the late hit adds no answer to it
+    assert all("STATEMENT CHECK" in c.tail for c in f_calls(t)) and all(e.get("ack") for e in em.of("delta"))
     assert em.of("metric", stage="late_hit_ignored", reason="window")
 
 
@@ -351,7 +352,8 @@ def test_late_hit_is_ignored_once_a_newer_turn_started():
         return t, em
 
     t, em = run(go())
-    assert not f_calls(t) and not em.of("delta")
+    # an 8-word fragment gets the statement probe (engine LONG_FRAGMENT_WORDS); the late hit adds no answer to it
+    assert all("STATEMENT CHECK" in c.tail for c in f_calls(t)) and all(e.get("ack") for e in em.of("delta"))
     assert em.of("metric", stage="late_hit_ignored", reason="newer_turn")
 
 
