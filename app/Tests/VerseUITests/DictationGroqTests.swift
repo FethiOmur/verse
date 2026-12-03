@@ -15,21 +15,24 @@ extension DictationTests {
     final class StubGroqClient: GroqTranscribing, @unchecked Sendable {
         enum Reply { case text(String), fail(GroqTranscriptionError), hang }
         private let lock = NSLock()
-        private let reply: Reply
+        /// One reply per request in order; the last one repeats.
+        private let replies: [Reply]
         private var requests_: [GroqTranscriptionRequest] = []
         private var keys_: [String] = []
         private var timeouts_: [TimeInterval] = []
         private var sawCancel_ = false
-        init(_ reply: Reply) { self.reply = reply }
+        init(_ reply: Reply) { self.replies = [reply] }
+        init(replies: [Reply]) { self.replies = replies }
         var requests: [GroqTranscriptionRequest] { lock.withLock { requests_ } }
         var keys: [String] { lock.withLock { keys_ } }
         var timeouts: [TimeInterval] { lock.withLock { timeouts_ } }
         var sawCancel: Bool { lock.withLock { sawCancel_ } }
         func transcribe(_ request: GroqTranscriptionRequest, apiKey: String, timeout: TimeInterval) async throws -> String {
-            lock.withLock {
+            let reply: Reply = lock.withLock {
                 requests_.append(request)
                 keys_.append(apiKey)
                 timeouts_.append(timeout)
+                return replies[min(requests_.count, replies.count) - 1]
             }
             switch reply {
             case .text(let s): return s
@@ -67,15 +70,17 @@ extension DictationTests {
 
     private func groqRig(_ reply: StubGroqClient.Reply, apple: String = "cloud kod", key: String? = DictationTests.groqTestKey,
                          seconds: Double = 1, maxSeconds: TimeInterval = DictationAudioRecorder.maxSeconds,
-                         sleep: GroqDictationTranscriber.Sleep? = nil) -> GroqRig {
+                         sleep: GroqDictationTranscriber.Sleep? = nil, replies: [StubGroqClient.Reply]? = nil,
+                         samples: [Float]? = nil) -> GroqRig {
         let inner = FakeTranscriber()
         inner.finishText = apple
         let audio = DictationAudioRecorder(maxSeconds: maxSeconds)
-        if seconds > 0 { oneSecond(audio, seconds: seconds) }
-        let client = StubGroqClient(reply)
+        if let samples { audio.record(samples, sampleRate: 16_000) } else if seconds > 0 { oneSecond(audio, seconds: seconds) }
+        let client = replies.map { StubGroqClient(replies: $0) } ?? StubGroqClient(reply)
         let logs = Box<[String]>([])
         let t = GroqDictationTranscriber(inner: inner, audio: audio, apiKey: { key }, client: client,
-                                         sleep: sleep ?? { try await Task.sleep(for: $0) }, log: { logs.value.append($0) })
+                                         sleep: sleep ?? { try await Task.sleep(for: $0) }, inputDevice: { "Test Mic" },
+                                         log: { logs.value.append($0) })
         return GroqRig(transcriber: t, inner: inner, audio: audio, client: client, logs: logs)
     }
 
@@ -355,6 +360,157 @@ extension DictationTests {
         oneSecond(rec, seconds: 10.5)
         XCTAssertEqual(rec.snapshot.samples.count, 10 * 16_000)
         XCTAssertTrue(rec.snapshot.overflowed)
+    }
+
+    // MARK: short answers
+
+    /// Speech-level audio: a 220 Hz sine at 0.1 of full scale (-23 dBFS RMS).
+    private func voice(_ seconds: Double) -> [Float] {
+        (0..<Int(16_000 * seconds)).map { Float(sin(Double($0) * 2 * .pi * 220 / 16_000)) * 0.1 }
+    }
+
+    /// A quiet room: alternating +-0.0003 (-70 dBFS), under the voiced floor.
+    private func hush(_ seconds: Double) -> [Float] {
+        (0..<Int(16_000 * seconds)).map { $0 % 2 == 0 ? 0.0003 : -0.0003 }
+    }
+
+    private var longAnswer: String { "Yarın sabah toplantıdan önce raporun son halini gözden geçirip ekibe kısa bir özet göndermeyi planlıyorum, sonra da bütçe tablosunu güncelleyeceğim." }
+    private var longApple: String { "Kütüphaneye uğrayıp iade tarihini uzatmayı ve yeni gelen dergilere bakmayı unutma, akşam da annemi ara." }
+
+    func testGroqTakeStatsMeasureLevelAndVoicedTime() {
+        let empty = DictationTakeStats.measure([])
+        XCTAssertEqual(empty.voicedShare, 0)
+        XCTAssertEqual(empty.voicedSeconds, 0)
+        func int16(_ f: [Float]) -> [Int16] { f.map { DictationResampler.int16($0) } }
+        let silent = DictationTakeStats.measure(int16(hush(5)))
+        XCTAssertEqual(silent.voicedFrames, 0, "a quiet room is not voice")
+        XCTAssertEqual(silent.seconds, 5, accuracy: 1e-9)
+        let spoken = DictationTakeStats.measure(int16(voice(5)))
+        XCTAssertEqual(spoken.voicedShare, 1, accuracy: 1e-9, "a take without a pause is all voiced")
+        XCTAssertEqual(spoken.peak, 0.1, accuracy: 0.001)
+        XCTAssertEqual(DictationTakeStats.dBFS(spoken.rms), -23, accuracy: 0.2)
+        let paused = DictationTakeStats.measure(int16(voice(6) + hush(10) + voice(2)))
+        XCTAssertEqual(paused.voicedSeconds, 8, accuracy: 0.05)
+        XCTAssertEqual(DictationTakeStats.dBFS(0), -120)
+        // A weak microphone: speech at -50 dBFS over a -70 dBFS room still counts as voiced.
+        let weak = DictationTakeStats.measure(int16(voice(4).map { $0 * 0.05 } + hush(4)))
+        XCTAssertEqual(weak.voicedSeconds, 4, accuracy: 0.05)
+    }
+
+    func testGroqShortAnswerThresholds() {
+        XCTAssertFalse(GroqShortAnswer.isSuspicious(chars: 0, voicedSeconds: 3.9), "too little voice to judge")
+        XCTAssertTrue(GroqShortAnswer.isSuspicious(chars: 30, voicedSeconds: 21.6), "the 21.6 s take with 30 characters")
+        XCTAssertTrue(GroqShortAnswer.isSuspicious(chars: 7, voicedSeconds: 18.8))
+        XCTAssertFalse(GroqShortAnswer.isSuspicious(chars: 7 * 10, voicedSeconds: 10), "the slowest normal rate")
+        XCTAssertTrue(GroqShortAnswer.clearlyLonger(1, than: 0))
+        XCTAssertTrue(GroqShortAnswer.clearlyLonger(25, than: 12))
+        XCTAssertFalse(GroqShortAnswer.clearlyLonger(19, than: 12), "fewer than 8 more")
+        XCTAssertFalse(GroqShortAnswer.clearlyLonger(110, than: 100), "less than a quarter more")
+    }
+
+    func testGroqNormalLongTakeSendsOneRequest() async throws {
+        let g = groqRig(.text(longAnswer), samples: voice(10))
+        let text = try await run(g)
+        XCTAssertEqual(text, longAnswer)
+        XCTAssertEqual(g.client.requests.count, 1, "a normal take is never retried")
+        XCTAssertEqual(g.transcriber.outcome, .ok)
+        let line = try XCTUnwrap(g.logs.value.first { $0.hasPrefix("dictation: groq outcome=ok audio_ms=10000 ms=") }, "\(g.logs.value)")
+        XCTAssertEqual(g.logs.value.count, 1, "one line per take")
+        for part in ["device=\"Test Mic\"", "samples=160000", "peak_db=-20.0", "rms_db=-23.0", "voiced=1.00",
+                     "voiced_ms=10000", "chars=148", "apple_chars=9", "path=first"] {
+            XCTAssertTrue(line.contains(part), "\(part) missing: \(line)")
+        }
+        XCTAssertFalse(line.contains("retry"), line)
+        assertNoSecretsOrText(g.logs.value, texts: [longAnswer, "cloud kod"])
+    }
+
+    func testGroqShortAnswerOnAVoicedTakeIsRetriedWithoutThePrompt() async throws {
+        let g = groqRig(.text("never"), replies: [.text("Yarın sabah."), .text(longAnswer)], samples: voice(20))
+        let text = try await run(g, vocabulary: ["Claude Code"])
+        XCTAssertEqual(text, longAnswer, "the clearly longer retry is the transcript")
+        XCTAssertEqual(g.transcriber.outcome, .retried)
+        XCTAssertNil(g.transcriber.finishNotice)
+        let reqs = g.client.requests
+        XCTAssertEqual(reqs.count, 2)
+        guard reqs.count == 2 else { return }
+        XCTAssertEqual(reqs[0].prompt, "Claude Code.")
+        XCTAssertNil(reqs[1].prompt, "the retry leaves the vocabulary prompt out")
+        XCTAssertEqual(reqs[1].audio, reqs[0].audio, "the same audio")
+        XCTAssertEqual(reqs[1].language, "tr")
+        let timeouts = g.client.timeouts
+        XCTAssertLessThanOrEqual(timeouts[1], timeouts[0], "the retry only gets what is left of the same timeout")
+        XCTAssertEqual(g.logs.value.count, 1, "\(g.logs.value)")
+        let line = g.logs.value[0]
+        for part in ["outcome=retried", "chars=12", "retry=ok", "retry_chars=148", "retry_ms=", "apple_chars=9", "path=retry"] {
+            XCTAssertTrue(line.contains(part), "\(part) missing: \(line)")
+        }
+        assertNoSecretsOrText(g.logs.value, texts: [longAnswer, "Yarın sabah", "cloud kod"])
+    }
+
+    func testGroqBothAnswersShortReturnsTheLongerGroqAnswerAndLogsTheAppleLength() async throws {
+        let g = groqRig(.text("never"), apple: longApple, replies: [.text("Yarın sabah."), .text("Yarın sabah toplantı var.")],
+                        samples: voice(20))
+        let text = try await run(g)
+        XCTAssertEqual(text, "Yarın sabah toplantı var.", "the longer Groq answer, never the Apple text")
+        XCTAssertEqual(g.client.requests.count, 2)
+        XCTAssertEqual(g.transcriber.outcome, .retried)
+        XCTAssertNil(g.transcriber.finishNotice)
+        let line = g.logs.value.joined()
+        for part in ["chars=12", "retry_chars=25", "apple_chars=103", "path=retry"] {
+            XCTAssertTrue(line.contains(part), "\(part) missing: \(line)")
+        }
+        assertNoSecretsOrText(g.logs.value, texts: ["Yarın sabah", longApple])
+
+        // A retry no longer than the first keeps the first answer.
+        let k = groqRig(.text("never"), apple: longApple, replies: [.text("Yarın sabah."), .text("Yarın sabah!")],
+                        samples: voice(20))
+        let kept = try await run(k)
+        XCTAssertEqual(kept, "Yarın sabah.")
+        XCTAssertEqual(k.transcriber.outcome, .shortKept)
+        XCTAssertTrue(k.logs.value.joined().contains("path=first"), "\(k.logs.value)")
+    }
+
+    func testGroqMostlySilentTakeWithAShortAnswerIsNotRetried() async throws {
+        let g = groqRig(.text("Evet, tamam."), samples: voice(2) + hush(18))
+        let text = try await run(g)
+        XCTAssertEqual(text, "Evet, tamam.")
+        XCTAssertEqual(g.client.requests.count, 1, "a take that is mostly silence is allowed a short answer")
+        XCTAssertEqual(g.transcriber.outcome, .ok)
+        XCTAssertTrue(g.logs.value.joined().contains("voiced=0.10"), "\(g.logs.value)")
+    }
+
+    func testGroqLongThinkingPauseIsJudgedOnTheVoicedTime() async throws {
+        // 18 s of audio, 8 s of it voiced: 58 characters is 3.2 a second of raw time but 7.3 a second of voiced time.
+        let answer = "Bunu yarın konuşalım, şimdilik taslağı kenara bırakıyorum."
+        let g = groqRig(.text(answer), samples: voice(6) + hush(10) + voice(2))
+        let text = try await run(g)
+        XCTAssertEqual(text, answer)
+        XCTAssertEqual(g.client.requests.count, 1)
+        XCTAssertEqual(g.transcriber.outcome, .ok)
+    }
+
+    func testGroqShortAnswerWithoutAPromptIsNotSentAgain() async throws {
+        let g = groqRig(.text("Yarın sabah."), samples: voice(20))
+        let text = try await run(g, vocabulary: [])
+        XCTAssertEqual(text, "Yarın sabah.")
+        XCTAssertEqual(g.client.requests.count, 1, "the same request at temperature 0 would give the same answer")
+        XCTAssertEqual(g.transcriber.outcome, .shortKept)
+        XCTAssertTrue(g.logs.value.joined().contains("retry=no_prompt"), "\(g.logs.value)")
+    }
+
+    func testGroqCancelDuringTheRetryStopsIt() async throws {
+        let g = groqRig(.text("never"), replies: [.text("Yarın sabah."), .hang], samples: voice(20))
+        try await g.transcriber.begin(lang: "tr", vocabulary: ["Claude Code"], onFailure: { _ in })
+        let finish = Task { try await g.transcriber.finish(onCaptureClosed: {}) }
+        await groqWait("retry under way") { g.client.requests.count == 2 }
+        g.transcriber.cancelPending()
+        let text = try await finish.value
+        XCTAssertEqual(text, "cloud kod", "the controller drops it anyway")
+        XCTAssertEqual(g.transcriber.outcome, .cancelled)
+        XCTAssertNil(g.transcriber.finishNotice)
+        await groqWait("retry cancelled") { g.client.sawCancel }
+        XCTAssertTrue(g.logs.value.joined().contains("outcome=cancelled"), "\(g.logs.value)")
+        XCTAssertTrue(g.logs.value.joined().contains("path=none"), "\(g.logs.value)")
     }
 
     // MARK: through the controller

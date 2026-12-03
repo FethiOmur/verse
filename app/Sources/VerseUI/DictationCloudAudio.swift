@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 import os
 
@@ -96,6 +97,87 @@ public final class DictationAudioRecorder: @unchecked Sendable {
     public var seconds: TimeInterval {
         lock.lock(); defer { lock.unlock() }
         return Double(samples_.count) / DictationResampler.targetRate
+    }
+}
+
+/// The level of a dictation's 16 kHz audio and how much of it is voiced, for the Groq engine's short-answer check and its
+/// log line (`GroqDictationTranscriber`). Numbers only: nothing of the audio itself is kept.
+///
+/// Voiced time: the audio is cut into 20 ms frames, and a frame counts as voiced when its RMS is above a floor set from the
+/// take's own noise: the quietest tenth of the frames (pauses between words, the room) times `noiseMargin` (+12 dB), never
+/// under `absoluteFloor` (-60 dBFS, so digital silence or a mic's self-noise is never voice) and never over `floorCeiling`
+/// (-34 dBFS, so a take spoken without a single pause, whose quietest tenth is speech too, still counts as voiced). Relative
+/// rather than one fixed level, so a weak microphone's speech still counts as voiced: the log then shows the low level.
+public struct DictationTakeStats: Sendable, Equatable {
+    public static let frameSamples = 320
+    public static let absoluteFloor: Float = 0.001
+    public static let floorCeiling: Float = 0.02
+    public static let noiseMargin: Float = 4
+
+    /// Peak and RMS of the whole take, 0...1 of full scale.
+    public var peak: Float = 0
+    public var rms: Float = 0
+    public var frames = 0
+    public var voicedFrames = 0
+    public var seconds: Double = 0
+
+    public init() {}
+
+    public var voicedShare: Double { frames == 0 ? 0 : Double(voicedFrames) / Double(frames) }
+    public var voicedSeconds: Double { voicedShare * seconds }
+
+    public static func measure(_ samples: [Int16], sampleRate: Double = DictationResampler.targetRate) -> DictationTakeStats {
+        var s = DictationTakeStats()
+        guard !samples.isEmpty, sampleRate > 0 else { return s }
+        s.seconds = Double(samples.count) / sampleRate
+        var frameRMS: [Float] = []
+        frameRMS.reserveCapacity(samples.count / frameSamples + 1)
+        var total: Double = 0
+        var peak: Int32 = 0
+        samples.withUnsafeBufferPointer { buf in
+            var i = 0
+            while i < buf.count {
+                let end = min(i + frameSamples, buf.count)
+                var acc: Double = 0
+                for j in i..<end {
+                    let v = Int32(buf[j])
+                    peak = max(peak, abs(v))
+                    acc += Double(v * v)
+                }
+                total += acc
+                frameRMS.append(Float((acc / Double(end - i)).squareRoot() / 32768))
+                i = end
+            }
+        }
+        s.peak = Float(peak) / 32768
+        s.rms = Float((total / Double(samples.count)).squareRoot() / 32768)
+        s.frames = frameRMS.count
+        let noise = frameRMS.sorted()[frameRMS.count / 10]
+        let floor = min(floorCeiling, max(absoluteFloor, noise * noiseMargin))
+        s.voicedFrames = frameRMS.reduce(0) { $0 + ($1 > floor ? 1 : 0) }
+        return s
+    }
+
+    /// A level in dBFS for the log, -120 for silence.
+    static func dBFS(_ v: Float) -> Double { v > 1e-6 ? 20 * log10(Double(v)) : -120 }
+}
+
+/// The name of the default input device (CoreAudio), read when a Groq dictation starts so its log line says which
+/// microphone the take came from. nil when CoreAudio has none.
+enum DictationInputDevice {
+    static func defaultName() -> String? {
+        var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                           mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var dev = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &dev) == noErr,
+              dev != AudioObjectID(kAudioObjectUnknown) else { return nil }
+        var na = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal,
+                                            mElement: kAudioObjectPropertyElementMain)
+        var name: Unmanaged<CFString>?
+        var ns = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(dev, &na, 0, nil, &ns, &name) == noErr, let n = name else { return nil }
+        return n.takeRetainedValue() as String
     }
 }
 
