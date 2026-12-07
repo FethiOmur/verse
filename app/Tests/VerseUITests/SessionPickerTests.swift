@@ -257,6 +257,35 @@ final class SessionPickerTests: XCTestCase {
         XCTAssertNil(c.pickerModel().notPrepared)
     }
 
+    /// A session prepared outside the app is listed, newest first, the next time the menu opens; so is a second prep of a
+    /// session that was already listed.
+    func testOpeningTheMenuListsASessionPreparedOutsideTheApp() throws {
+        let root = try tempDir()
+        func prepare(_ name: String, created: String) throws {
+            let d = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+            try Data("pack".utf8).write(to: d.appendingPathComponent("pack.md"))
+            try Data("{\"created_at\":\"\(created)\"}".utf8).write(to: d.appendingPathComponent("meta.json"))
+        }
+        try prepare("alpha-notes", created: "2026-11-01T09:00:00+00:00")
+        try prepare("beta-notes", created: "2026-11-02T09:00:00+00:00")
+        let settings = AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        let c = VerseController(settings: settings, launch: LaunchOptions(arguments: ["verse"]))
+        c.sessionsRoot = root
+        c.selectionEvents = { _ in [] }
+        c.refreshSessions()
+        XCTAssertEqual(c.pickerModel().others.map(\.session), ["beta-notes", "alpha-notes"])
+
+        try prepare("gamma-notes", created: "2026-11-03T09:00:00+00:00")
+        XCTAssertEqual(c.pickerModel().others.map(\.session), ["beta-notes", "alpha-notes"], "not read until the menu opens")
+        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: nil)
+        XCTAssertEqual(c.pickerModel().others.map(\.session), ["gamma-notes", "beta-notes", "alpha-notes"])
+
+        try prepare("alpha-notes", created: "2026-11-04T09:00:00+00:00")
+        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: nil)
+        XCTAssertEqual(c.pickerModel().others.map(\.session), ["alpha-notes", "gamma-notes", "beta-notes"])
+    }
+
     /// Design 4: a pick by hand holds until the target changes. The background prep neither starts for the meeting he chose a
     /// session for, nor replaces his pick when a prep for that meeting finishes anyway; a prep he asked for still does.
     func testTheBackgroundPrepLeavesALiveManualPickAlone() throws {

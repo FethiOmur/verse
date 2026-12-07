@@ -320,6 +320,10 @@ public final class VerseController: ObservableObject {
         prompter.language = { [weak self] in self?.settings.language ?? "en" }
         if let s = launch.session { settings.sessionName = s }
         refreshSessions()
+        // A session prepared outside the app (the command line) reaches the pickers when the menu next opens.
+        NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.reloadSessions() } }
+            .store(in: &cancellables)
         monthSpend = SpendLedger.thisMonth()
         settings.objectWillChange.sink { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.overlay.config = self?.settings.overlayConfig ?? OverlayConfig() } }
@@ -334,6 +338,16 @@ public final class VerseController: ObservableObject {
         if let f = launch.file, !f.isEmpty { return f }
         let p = settings.testAudioPath.trimmingCharacters(in: .whitespaces)
         return p.isEmpty ? nil : p
+    }
+
+    /// Reads the session folders and their created times again from disk: a prep that ran outside the app, or a second prep
+    /// of a listed session, shows in the pickers in its place (newest first). Skipped when nothing on disk changed.
+    public func reloadSessions() {
+        let names = SessionCatalog.list(root: sessionsRoot).filter { !SessionCatalog.isAdhoc($0) && !GeneralPrep.isGeneral($0) }
+        let created = SessionAutoSelect.createdAt(sessions: names, root: sessionsRoot)
+        if names == sessions, let c = sessionInfoCache, c.names == names, c.createdAt == created { return }
+        sessionInfoCache = nil
+        refreshSessions()
     }
 
     public func refreshSessions() {
