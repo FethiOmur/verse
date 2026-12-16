@@ -69,6 +69,22 @@ The Apple engine's text is used instead of Groq's, with a short notice in the is
 
 Audio shorter than 0.1 s is not sent and gets no notice.
 
+## Incomplete answers
+
+Whisper sometimes returns less than was said. Two checks run on every answer, and neither shows a
+notice (the text is still Groq's):
+
+- Far too short: under 4 characters per voiced second on a take with at least 4 s of voice
+  (`GroqShortAnswer`). The same audio is sent once more without the vocabulary prompt, and the
+  clearly longer answer is used.
+- A passage missing: the answer is lined up word by word with the Apple text of the same take
+  (`DictationGapFill`). A run of at least 6 Apple words with at most a third as many Groq words
+  opposite it, in two texts that otherwise match (at least 8 matching words and 60 % of Groq's
+  words), is a dropped passage. The take is sent once more without the prompt; the answer with
+  fewer dropped words is used, and a passage that is still missing is put in from the Apple text.
+  The log shows `dropped_words=`, and `filled_words=` with `path=first+apple` when Apple words
+  were put in (`outcome=filled`).
+
 Esc during the upload cancels the request. Nothing is inserted. Esc marks the engine cancelled at
 once, so an upload that was about to start does not start.
 

@@ -640,6 +640,89 @@ extension DictationTests {
         XCTAssertFalse(GroqKey.terminalCommand.contains("gsk_"), "the command never carries a key")
         XCTAssertEqual(GroqKey.service, "verse-groq")
     }
+
+    // MARK: a passage Whisper left out (DictationGapFill)
+
+    private var gapDevice: String { "bugün ekiple toplantı yaptık ve yeni sürümün planını konuştuk sonra tasarım ekibinin hazırladığı ekranlara baktık ve birkaç yerde düzeltme istedik en sonunda da yayın tarihini gelecek cuma olarak belirledik" }
+    private var gapCloudFull: String { "Bugün ekiple toplantı yaptık ve yeni sürümün planını konuştuk. Sonra tasarım ekibinin hazırladığı ekranlara baktık ve birkaç yerde düzeltme istedik. En sonunda da yayın tarihini gelecek cuma olarak belirledik." }
+    private var gapCloudHole: String { "Bugün ekiple toplantı yaptık ve yeni sürümün planını konuştuk. En sonunda da yayın tarihini gelecek cuma olarak belirledik." }
+    private var gapFilled: String { "Bugün ekiple toplantı yaptık ve yeni sürümün planını konuştuk. sonra tasarım ekibinin hazırladığı ekranlara baktık ve birkaç yerde düzeltme istedik En sonunda da yayın tarihini gelecek cuma olarak belirledik." }
+
+    func testGapFillPutsADroppedPassageBackFromTheDeviceText() throws {
+        let f = try XCTUnwrap(DictationGapFill.fill(cloud: gapCloudHole, from: gapDevice))
+        XCTAssertEqual(f.text, gapFilled, "the cloud words stay as written; only the missing run comes from the device text")
+        XCTAssertEqual(f.passages, 1)
+        XCTAssertEqual(f.words, 11)
+        XCTAssertEqual(DictationGapFill.droppedWords(cloud: gapCloudHole, device: gapDevice), 11)
+
+        // The end of the take cut off.
+        let cut = "Bugün ekiple toplantı yaptık ve yeni sürümün planını konuştuk. Sonra tasarım ekibinin hazırladığı ekranlara baktık ve birkaç yerde düzeltme istedik."
+        let tail = try XCTUnwrap(DictationGapFill.fill(cloud: cut, from: gapDevice))
+        XCTAssertTrue(tail.text.hasSuffix("istedik. en sonunda da yayın tarihini gelecek cuma olarak belirledik"), tail.text)
+        XCTAssertEqual(tail.words, 9)
+    }
+
+    func testGapFillLeavesACompleteAnswerAlone() {
+        XCTAssertNil(DictationGapFill.fill(cloud: gapCloudFull, from: gapDevice), "nothing is missing")
+        XCTAssertEqual(DictationGapFill.droppedWords(cloud: gapCloudFull, device: gapDevice), 0)
+        // The same speech worded a little differently by the two engines: about as many words on both sides.
+        let device = "yarın sabah toplantıdan önce raporun son hali gözden geçirilip ekibe kısaca bir özet gönderme planım var sonra da bütçe tablosunu güncelleyeceğim"
+        XCTAssertNil(DictationGapFill.fill(cloud: longAnswer, from: device))
+        // Two unrelated texts are never mixed, however much longer the device text is.
+        XCTAssertNil(DictationGapFill.fill(cloud: longAnswer, from: longApple + " " + gapDevice))
+        XCTAssertNil(DictationGapFill.fill(cloud: "Yarın sabah.", from: gapDevice), "too few cloud words to line the texts up")
+        XCTAssertNil(DictationGapFill.fill(cloud: gapCloudHole, from: ""))
+        // A few extra device words (under the passage length) are not a dropped passage.
+        XCTAssertNil(DictationGapFill.fill(cloud: gapCloudFull, from: gapDevice + " tamam bu kadar"))
+    }
+
+    func testGapFillComparesWordsAcrossSpellings() {
+        XCTAssertEqual(String(DictationGapFill.key("Toplantıdan,")), "toplantidan")
+        XCTAssertEqual(String(DictationGapFill.key("İSTANBUL'a")), "istanbula")
+        XCTAssertTrue(DictationGapFill.key("—").isEmpty)
+        func same(_ a: String, _ b: String) -> Bool { DictationGapFill.same(DictationGapFill.key(a), DictationGapFill.key(b)) }
+        XCTAssertTrue(same("toplantıdan", "toplantıda"), "a different suffix")
+        XCTAssertTrue(same("Groq", "Grok"), "one letter apart")
+        XCTAssertFalse(same("ve", "ne"), "short words must be equal")
+        XCTAssertFalse(same("sabah", "akşam"))
+    }
+
+    func testGroqAnswerWithAPassageMissingIsRetriedAndTheCompleteAnswerUsed() async throws {
+        let g = groqRig(.text("never"), apple: gapDevice, replies: [.text(gapCloudHole), .text(gapCloudFull)], samples: voice(20))
+        let text = try await run(g, vocabulary: ["Claude Code"])
+        XCTAssertEqual(text, gapCloudFull, "the retry has the passage: it is the transcript, untouched")
+        XCTAssertEqual(g.transcriber.outcome, .retried)
+        XCTAssertNil(g.transcriber.finishNotice)
+        XCTAssertEqual(g.client.requests.count, 2)
+        XCTAssertNil(g.client.requests.last?.prompt, "the retry leaves the vocabulary prompt out")
+        let line = g.logs.value.joined()
+        for part in ["outcome=retried", "dropped_words=11", "retry=ok", "path=retry"] {
+            XCTAssertTrue(line.contains(part), "\(part) missing: \(line)")
+        }
+        XCTAssertFalse(line.contains("filled_words"), line)
+        assertNoSecretsOrText(g.logs.value, texts: [gapCloudFull, gapCloudHole, gapDevice, "tasarım"])
+    }
+
+    func testGroqPassageStillMissingAfterTheRetryIsFilledFromTheAppleText() async throws {
+        let g = groqRig(.text(gapCloudHole), apple: gapDevice, samples: voice(20))
+        let text = try await run(g, vocabulary: ["Claude Code"])
+        XCTAssertEqual(text, gapFilled, "nothing he said is lost")
+        XCTAssertEqual(g.transcriber.outcome, .filled)
+        XCTAssertNil(g.transcriber.finishNotice, "still Groq's text: no fallback notice")
+        XCTAssertEqual(g.client.requests.count, 2)
+        let line = g.logs.value.joined()
+        for part in ["outcome=filled", "dropped_words=11", "filled_words=11", "path=first+apple"] {
+            XCTAssertTrue(line.contains(part), "\(part) missing: \(line)")
+        }
+        assertNoSecretsOrText(g.logs.value, texts: [gapFilled, gapCloudHole, gapDevice, "tasarım"])
+
+        // Without a vocabulary prompt the same request would give the same answer: no retry, the passage is filled at once.
+        let n = groqRig(.text(gapCloudHole), apple: gapDevice, samples: voice(20))
+        let filled = try await run(n, vocabulary: [])
+        XCTAssertEqual(filled, gapFilled)
+        XCTAssertEqual(n.client.requests.count, 1)
+        XCTAssertEqual(n.transcriber.outcome, .filled)
+    }
 }
 
 /// The URLSession client against a stubbed `URLProtocol`: status codes and the answer are mapped; nothing reaches the network.

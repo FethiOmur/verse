@@ -259,6 +259,8 @@ public enum GroqDictationOutcome: String, Sendable, Equatable {
     case retried
     /// The first answer was short for the voiced time and the retry (or its absence) did not beat it: the first is kept.
     case shortKept = "short_kept"
+    /// A passage Whisper left out (also after the retry) was put in from the Apple text (`DictationGapFill`).
+    case filled
     case noKey = "no_key"
     /// The Keychain read did not return within `GroqWhisper.keyReadTimeout`.
     case keyTimeout = "key_timeout"
@@ -280,7 +282,9 @@ public enum GroqDictationOutcome: String, Sendable, Equatable {
 ///
 /// An answer far shorter than the take's voiced time predicts (`GroqShortAnswer`) is retried once, on the same audio
 /// without the vocabulary prompt, within what is left of the same timeout; the retry's text is used only when it is clearly
-/// longer. A normal take sends one request, as before.
+/// longer. An answer with a passage missing (`DictationGapFill`: a run of words the Apple text has and the answer does
+/// not) is retried the same way, and what is still missing is put in from the Apple text. A normal take sends one request,
+/// as before.
 ///
 /// Each take logs one line (`record`): outcome, durations, input device, sample count, peak and RMS level, voiced share,
 /// the character counts of the Groq answers and of the Apple text, and which text was used (`path=first|retry|apple`).
@@ -313,6 +317,9 @@ final class GroqDictationTranscriber: DictationTranscribing {
         var retry: String?
         var retryChars: Int?
         var retryMs: Int?
+        /// Words of a passage the first answer left out (`DictationGapFill`), and how many were put in from the Apple text.
+        var droppedWords: Int?
+        var filledWords: Int?
         var path = "apple"
     }
 
@@ -407,15 +414,19 @@ final class GroqDictationTranscriber: DictationTranscribing {
         }
         var best = GroqWhisper.strippingArtifacts(text)
         take?.chars = best.count
-        guard GroqShortAnswer.isSuspicious(chars: best.count, voicedSeconds: voicedSeconds) else {
+        let short = GroqShortAnswer.isSuspicious(chars: best.count, voicedSeconds: voicedSeconds)
+        // Words the on-device text has, in one run, where this answer has none: a passage Whisper left out.
+        var dropped = DictationGapFill.droppedWords(cloud: best, device: appleText)
+        if dropped > 0 { take?.droppedWords = dropped }
+        guard short || dropped > 0 else {
             guard !best.isEmpty else { return fallback(.empty, appleText, audioMs: audioMs, ms: elapsedMs(since: started)) }
             take?.path = "first"
             record(.ok, audioMs: audioMs, ms: elapsedMs(since: started))
             return best
         }
 
-        // Far too short for the voiced time: once more, the same audio without the vocabulary prompt (one suspected
-        // trigger), within what is left of the same timeout.
+        // Far too short for the voiced time, or a passage is missing: once more, the same audio without the vocabulary
+        // prompt (one suspected trigger), within what is left of the same timeout.
         var retried = false
         let remaining = timeout - (now() - started)
         if prompt == nil {
@@ -430,8 +441,11 @@ final class GroqDictationTranscriber: DictationTranscribing {
                 let again = GroqWhisper.strippingArtifacts(try await second.value)
                 take?.retry = "ok"
                 take?.retryChars = again.count
-                if GroqShortAnswer.clearlyLonger(again.count, than: best.count) {
+                let againDropped = DictationGapFill.droppedWords(cloud: again, device: appleText)
+                if GroqShortAnswer.clearlyLonger(again.count, than: best.count)
+                    || (dropped > 0 && againDropped < dropped && again.count >= best.count) {
                     best = again
+                    dropped = againDropped
                     retried = true
                 }
             } catch {
@@ -444,10 +458,17 @@ final class GroqDictationTranscriber: DictationTranscribing {
                 return appleText
             }
         }
+        // A passage that is still missing is put in from the on-device text: nothing he said is lost.
+        var filled = false
+        if dropped > 0, let f = DictationGapFill.fill(cloud: best, from: appleText) {
+            best = f.text
+            take?.filledWords = f.words
+            filled = true
+        }
         let ms = elapsedMs(since: started)
         guard !best.isEmpty else { return fallback(.empty, appleText, audioMs: audioMs, ms: ms) }
-        take?.path = retried ? "retry" : "first"
-        record(retried ? .retried : .shortKept, audioMs: audioMs, ms: ms)
+        take?.path = (retried ? "retry" : "first") + (filled ? "+apple" : "")
+        record(filled ? .filled : retried ? .retried : .shortKept, audioMs: audioMs, ms: ms)
         return best
     }
 
@@ -569,6 +590,8 @@ final class GroqDictationTranscriber: DictationTranscribing {
             if let r = t.retry { line += " retry=\(r)" }
             if let c = t.retryChars { line += " retry_chars=\(c)" }
             if let m = t.retryMs { line += " retry_ms=\(m)" }
+            if let w = t.droppedWords { line += " dropped_words=\(w)" }
+            if let w = t.filledWords { line += " filled_words=\(w)" }
             line += " apple_chars=\(t.appleChars) path=\(o == .cancelled ? "none" : t.path)"
         }
         if let status { line += " status=\(status)" }
