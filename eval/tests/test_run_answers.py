@@ -208,6 +208,27 @@ def test_score():
     assert R.score(recs, R.Labels(wanted, complete=True), 0.5)["unwanted_turns"] == ["r5", "r8"]
 
 
+def test_a_header_without_an_answer_is_a_failure(monkeypatch):
+    class Stalls:
+        dry = False
+
+        def __init__(self, text):
+            self.text = text
+
+        async def stream(self, request):
+            yield R.Ev(0.0, "text", text=self.text)
+            await asyncio.sleep(30)
+
+    def ends(call):
+        return {k for k, n in R.score([rec("r1") | call], R.Labels({"r1": True}), 1)["ends"].items() if n}
+    monkeypatch.setattr(R, "CALL_TIMEOUT_S", 0.05)
+    after = {t: asyncio.run(R.run_call(Stalls(t), {"model": R.OPUS}, "work", None)) for t in ("ASK: a\n", "ASK: a\nSAY: Seven.\n")}
+    assert all(c["verdict"] == "ask" and c["error"] == "timeout" for c in after.values())
+    assert [ends(c) for c in after.values()] == [{"failed"}, {"ask"}]       # a complete SAY line was on screen before the stall
+    assert ends(rec("r1", "ask", ask="a") | {"stop_reason": "max_tokens"}) == {"failed"}
+    assert ends(rec("r1", "ask", ask="a") | {"nofact": True}) == {"ask"}
+
+
 def test_intervals():
     assert R.wilson(22, 29) == pytest.approx((0.579, 0.878), abs=0.002)
     assert R.poisson(10) == pytest.approx((4.79, 18.39), abs=0.03)
@@ -231,7 +252,29 @@ def test_hedge():
     row = next(r for r in R.hedge([fast, slow, stall], second) if r["at_s"] == 1.0)
     assert (row["pairs"], row["started"], row["p50"]) == (3, 2, 2.0)       # r2: 1.0 + 1.0; r3 stops at 0.7, so 1.7 + 1.0
     assert row["p90"] == pytest.approx(2.7)
-    assert R.hedge([slow], [rec("r2", "skip")])[0]["pairs"] == 0
+
+
+def test_hedge_keeps_the_turns_the_second_request_does_not_help():
+    first = [rec(f"r{i}", "ask", "x", ms={"first_line": 700, "say": 1000}, text_s=[0.7, 1.0]) for i in range(8)]
+    first += [rec(f"r{i}", "ask", "x", ms={"first_line": 3000, "say": 5000}, text_s=[3.0, 5.0]) for i in (8, 9)]
+    second = [rec(f"r{i}", "ask", "x", ms={"say": 1000}) for i in range(8)]
+    for late in (rec("r8"), rec("r8", "ask") | {"nofact": True}, rec("r8", None) | {"error": "timeout"}, rec("r8", "ask", cancelled=True)):
+        row = R.hedge(first, [*second, late, late | {"turn": "r9"}])[0]
+        assert (row["pairs"], row["started"], row["unrescued"], row["p50"], row["p90"]) == (10, 2, 0, 1.0, 5.0)
+    assert R.hedge(first, second)[0]["pairs"] == 8                         # the second run ended before r8
+
+
+def test_hedge_counts_a_failure_nobody_rescued():
+    good = rec("r1", "ask", "x", ms={"first_line": 700, "say": 1000}, text_s=[0.7, 1.0])
+    failed = rec("r2", None) | {"error": "overloaded: 529"}
+    header = rec("r3", "ask", ask="a", ms={"first_line": 700}, text_s=[0.7])                       # cut at max_tokens after ASK
+    decided = [rec("r4"), rec("r5", "ask") | {"nofact": True}, rec("r6", "ask", cancelled=True)]
+    first = [good, failed, header, *decided]
+    row = R.hedge(first, [rec(c["turn"]) for c in first])[0]
+    assert (row["pairs"], row["unrescued"], row["p50"], row["p90"]) == (3, 2, math.inf, math.inf)
+    row = R.hedge(first, [rec(c["turn"], "ask", "x", ms={"say": 1000}) for c in first])[0]
+    assert (row["pairs"], row["unrescued"]) == (3, 0) and row["p90"] == pytest.approx(2.7)
+    assert R.hedge([good, good | {"turn": "r7"}, failed], [good, rec("r7"), rec("r2")])[0]["p50"] == 1.0       # not NaN
 
 
 def test_line_problems():

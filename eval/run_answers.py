@@ -35,6 +35,7 @@ import csv
 import json
 import math
 import re
+import statistics
 import sys
 import time
 import zlib
@@ -628,10 +629,11 @@ def utterances(calls: list[dict]) -> dict:
 def hedge(first: list[dict], second: list[dict]) -> list[dict]:
     """Time to a complete SAY line if a second request had been started, computed from two finished runs. The second request starts
     when the first line is not complete at T, or when text stops for STALL_S before the SAY line. Its answer counts only when it
-    has a SAY line; a SKIP does not beat a request that is still alive."""
-    other = {c["turn"]: c for c in second if c.get("say")}
-    pairs = [(c, other[c["turn"]]["ms"]["say"] / 1000) for c in first
-             if c["turn"] in other and not c.get("cancelled") and (c.get("say") or c.get("error"))]
+    has a SAY line: without one the first request's own time stands, and if that failed too the turn took forever (`unrescued`).
+    Left out are turns the first run cancelled or decided without a SAY line, and turns the second run never reached."""
+    other = {c["turn"]: c["ms"]["say"] / 1000 if c["say"] else math.inf for c in second}
+    pairs = [(c, other[c["turn"]]) for c in first
+             if c["turn"] in other and not c["cancelled"] and not c["nofact"] and (c["error"] or c["verdict"] in ("ask", None))]
     rows = []
     for T in HEDGE_AT_S:
         eff, started = [], 0
@@ -645,7 +647,9 @@ def hedge(first: list[dict], second: list[dict]) -> list[dict]:
             at = min(starts, default=math.inf)
             started += at < a
             eff.append(min(a, at + b))
-        rows.append({"at_s": T, "pairs": len(pairs), "started": started, "p50": pct(eff, 0.5), "p90": pct(eff, 0.9)})
+        # not pct() for the median: it interpolates, which gives NaN next to an infinite time
+        rows.append({"at_s": T, "pairs": len(pairs), "started": started, "unrescued": eff.count(math.inf),
+                     "p50": statistics.median(eff) if eff else None, "p90": pct(eff, 0.9)})
     return rows
 
 
@@ -688,7 +692,8 @@ def load_labels(cfg: dict, session: str) -> Labels:
 
 def score(recs: list[dict], labels: Labels, hours: float) -> dict:
     """Unwanted cards per call hour and what became of the turns that wanted a reply. A wanted turn is answered by the first card on
-    it or on a later piece of the same utterance, and that card is then not counted as unwanted."""
+    it or on a later piece of the same utterance, and that card is then not counted as unwanted. A header alone is no answer: it takes
+    a SAY or a NOFACT line."""
     turns = [r for r in recs if "turn" in r]
     taken: set[str] = set()
     ends = {"ask": 0, "maybe": 0, "skip": 0, "filtered": 0, "failed": 0}
@@ -697,7 +702,7 @@ def score(recs: list[dict], labels: Labels, hours: float) -> dict:
         if not labels.wanted.get(r["turn"]):
             continue
         same = [x for x in turns[i:] if x["root"] == r["root"]]
-        hit = next((x for x in same if x.get("verdict") == "ask" and not x["cancelled"] and x["turn"] not in taken), None)
+        hit = next((x for x in same if (x.get("say") or x.get("nofact")) and x["turn"] not in taken), None)
         if hit:
             taken.add(hit["turn"])
             end = "ask"
@@ -774,7 +779,7 @@ def baseline(session: Path, labels: Labels) -> dict:
 
 # ------------------------------------------------------------------------------------------------ output
 def _n(x: float | None, f: str = ".2f") -> str:
-    return "-" if x is None or x == math.inf else format(x, f)
+    return "-" if x is None else "never" if x == math.inf else format(x, f)
 
 
 def print_score(s: dict | None) -> None:
@@ -830,8 +835,8 @@ async def run_arms(arms: list[Arm], cfg: dict, out: Path, client, budget: Budget
     for x, y in cfg.get("hedge") or []:
         if x in runs and y in runs:
             rows = hedge([r for r in runs[x] if "ms" in r], [r for r in runs[y] if "ms" in r])
-            result["hedge"][f"{x} + {y}"] = rows
-            print(f"hedge {x} + {y} ({rows[0]['pairs']} pairs): " + ", ".join(
+            result["hedge"][f"{x} + {y}"] = [{k: None if v == math.inf else v for k, v in r.items()} for r in rows]     # JSON has no infinity
+            print(f"hedge {x} + {y} ({rows[0]['pairs']} pairs, {rows[0]['unrescued']} without a SAY from either): " + ", ".join(
                 f"{r['at_s']} s -> {_n(r['p50'])}/{_n(r['p90'])} ({r['started']})" for r in rows))
     _write_json(out / "summary.json", result)
     return result

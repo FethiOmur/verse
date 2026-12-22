@@ -96,8 +96,10 @@ $PY run_answers.py --config arms.json --out <private folder> --judge --live --bu
   `judge.jsonl`. The terminal shows counts, times and money only. The session folder is only read.
 - Times count from the recorded close of the turn. A newer piece of the same utterance cancels a call that has no complete SAY line
   yet; the cancelled call counts in time and cost. The calls run back to back, so the prompt cache never expires as it could in a long silence.
-- `hedge` computes from two finished runs what a second request started after T seconds would have saved. Two slow requests at the same
-  moment may share a cause, so for a repeat of the same model this is a best case. Retries after an error are not simulated.
+- `hedge` computes from two finished runs what a second request started after T seconds would have saved. Where the second run
+  has no SAY line, the first request's own time counts; `unrescued` is the number of turns without a SAY from either, and they count as
+  endless in p50 and p90 (`never`, null in the file). Two slow requests at the same moment may share a cause, so for a repeat of the
+  same model this is a best case. Retries after an error are not simulated.
 - Labels are CSV files: `session,turn,label,reply_wanted` for turns that got a card, `session,turn,missed,note` for silent turns that
   wanted one. `labels_complete` names sessions in which every other turn was read and wants no reply; elsewhere a card on an unlabelled
   turn is counted apart. All intervals are 95 %.
