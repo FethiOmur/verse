@@ -74,6 +74,54 @@ final class RehearsalCommandTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["pack.md"], "nothing written to the session")
     }
 
+    // MARK: the URL key
+
+    /// Whether a URL reached the controller: with a real call running, a carried-out command leaves the refusal in `message`.
+    private func carriedOut(_ desk: RehearsalDesk, _ url: String) async throws -> Bool {
+        XCTAssertTrue(desk.handle(url: URL(string: url)!), "one of ours either way")
+        try await Task.sleep(for: .milliseconds(100))
+        return desk.message != nil
+    }
+
+    func testAURLWithoutTheKeyIsNotCarriedOut() async throws {
+        let (c, dir, cleanup) = try makeController()
+        defer { cleanup() }
+        c.setRunningForPreview(true, session: dir)
+        let desk = RehearsalDesk(controller: c)
+        desk.presentsPanel = false
+        let say = "verse-rehearse://say?speaker=them&text=Hi&session=s1"
+        var acted = try await carriedOut(desk, say + "&key=")
+        XCTAssertFalse(acted, "no key loaded: nothing passes")
+        desk.key = "k1"
+        for url in [say, say + "&key=wrong", say + "&key=", "verse-rehearse://start?session=s1"] {
+            acted = try await carriedOut(desk, url)
+            XCTAssertFalse(acted, url)
+        }
+        acted = try await carriedOut(desk, say + "&key=k1")
+        XCTAssertTrue(acted, "the script's URL is carried out")
+        XCTAssertTrue(RehearsalCommand.end.needsKey)
+        XCTAssertFalse(RehearsalCommand.open.needsKey, "showing the panel does nothing by itself")
+    }
+
+    func testTheKeyFileIsPrivateAndKept() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("verse-key-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("Verse/rehearse.key")
+        let key = try RehearsalKey.loadOrCreate(file)
+        XCTAssertEqual(key.count, 64)
+        let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o600)
+        XCTAssertEqual(try RehearsalKey.loadOrCreate(file), key, "the same key after a restart")
+        try "".write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try RehearsalKey.loadOrCreate(file).count, 64, "an empty file is replaced, never used as a key")
+    }
+
+    func testALineOverTheLimitIsRefused() {
+        let base = "verse-rehearse://say?speaker=them&text="
+        XCTAssertNotNil(parse(base + String(repeating: "a", count: RehearsalCommand.maxLine)))
+        XCTAssertNil(parse(base + String(repeating: "a", count: RehearsalCommand.maxLine + 1)))
+    }
+
     func testPracticeAndUnknownSessionsAreRefused() throws {
         let (c, _, cleanup) = try makeController()
         defer { cleanup() }

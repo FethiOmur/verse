@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
 from verse_brain.runtime.nudges import (WINDOW_WORDS, Evaluation, Nudge, NudgeTracker, fake_judge_line, key_hits, load,
+                                         money_amounts,
                                          norm_tokens, parse_output, quote_in, says_money)
 from verse_brain.runtime.prompt import nudge_tail
 
@@ -546,3 +548,20 @@ def test_a_word_the_judge_added_is_tolerated_only_in_long_quotes():
     assert quote_in(hay, norm_tokens("the start date would we can pretty much start as soon as we sorted out contractual side"))
     assert not quote_in(hay, norm_tokens("the start date would"))                     # short: every word must be there
     assert not quote_in(hay, norm_tokens("the first start date would we can pretty much begin as soon as we sorted it"))
+
+
+@pytest.mark.parametrize("rule", [money_amounts, says_money])
+def test_repeated_a_hundred_does_not_backtrack(rule):
+    """"a hundred" has one reading in the number grammar. With two, every repeat doubled the time (20 repeats: 26 s), so the
+    other side's speech could stall the nudges. The short text comes first: it fails in seconds instead of hanging."""
+    for repeats in (18, 200, 5000):
+        t0 = time.perf_counter()
+        rule("a hundred " * repeats + "x")
+        assert time.perf_counter() - t0 < 1.0, f"{repeats} repeats"
+
+
+def test_a_hundred_still_counts_as_an_amount():
+    assert money_amounts("a hundred euros") == [("currency", "a hundred euros")]
+    assert money_amounts("a hundred and fifty thousand dollars") == [("currency", "a hundred and fifty thousand dollars")]
+    assert money_amounts("about a hundred thousand") == [("scaled", "a hundred thousand")]
+    assert says_money("a  hundred francs") and says_money("a hundred thousand")

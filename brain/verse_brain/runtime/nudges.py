@@ -62,8 +62,9 @@ WHO_SPEAKER = {"me": "me", "them": "remote"}
 _TOKEN = re.compile(r"[\w']+", re.UNICODE)
 
 # --------------------------------------------------------------------------------------------- money
+# One word per alternative: "a hundred" is "a" + "hundred" of the repeat. A second reading of it backtracks exponentially.
 _NUMWORD = (r"(?:a|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
-            r"seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|a\s+hundred)")
+            r"seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)")
 _CURWORD = r"(?:francs?|euros?|dollars?|pounds?|bucks|chf|usd|eur|gbp|lira|liras|lire)"
 _MONEY = re.compile(
     r"[$€£¥₺]\s?\d"                                                          # $80, € 5
@@ -75,11 +76,15 @@ _MONEY = re.compile(
     r"|\b" + _NUMWORD + r"(?:[\s-]+(?:" + _NUMWORD + r"|and))*\s+" + _CURWORD + r"\b",                     # fifty euros
     re.IGNORECASE)
 
+# The money rules read the last this many characters of a turn (about five minutes of speech): their time grows with the square of
+# the length on a text of number words only.
+MONEY_MAX_CHARS = 4000
+
 
 def says_money(text: str) -> bool:
     """True when the text names an amount of money (digits with a currency word or symbol, k, thousand, or number words
     followed by thousand / a currency word). Deterministic, English."""
-    return bool(_MONEY.search(text or ""))
+    return bool(_MONEY.search((text or "")[-MONEY_MAX_CHARS:]))
 
 
 # The tracker's money rule (`money_amounts` + `NudgeTracker._money`) is stricter than `says_money`: only digits with a currency
@@ -194,7 +199,7 @@ def money_amounts(text: str) -> list[tuple[str, str]]:
     (a bare number of two digits or more, not a year, or number words with a tens or hundred word: "one hundred seventy",
     "seven fifty"; not digit by digit, not a percentile "P ninety five", not a year after "in" / "since" / "until").
     Amounts that count a non-money noun (`_counted`) are left out. Only "currency" and "km" are money without context."""
-    text = text or ""
+    text = (text or "")[-MONEY_MAX_CHARS:]
     taken: list[tuple[int, int]] = []
     out: list[tuple[int, str, str]] = []
 

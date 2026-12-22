@@ -51,7 +51,8 @@ public enum RehearsalRefusal: Equatable, Sendable {
 ///     verse-rehearse://end
 ///     verse-rehearse://open                                               (shows the panel)
 ///
-/// Query values are percent-encoded (`app/scripts/rehearse.sh` does that).
+/// Query values are percent-encoded (`app/scripts/rehearse.sh` does that). Everything except `open` also needs `key=<key>`
+/// (`RehearsalKey`): any web page or app can open a URL, and a rehearsal starts the brain and spends on models.
 public enum RehearsalCommand: Equatable, Sendable {
     case open
     case start(session: String)
@@ -59,6 +60,11 @@ public enum RehearsalCommand: Equatable, Sendable {
     case end
 
     public static let scheme = "verse-rehearse"
+    /// The longest line a URL may carry, in characters. Longer ones are refused, not cut.
+    public static let maxLine = 4000
+
+    /// Whether the command acts on a rehearsal, so a URL that asks for it must carry the key.
+    public var needsKey: Bool { self != .open }
 
     /// The command a URL carries, or nil for a URL that is not one (wrong scheme, unknown action, missing or empty values).
     public static func parse(_ url: URL) -> RehearsalCommand? {
@@ -78,7 +84,7 @@ public enum RehearsalCommand: Equatable, Sendable {
         case "say":
             guard let raw = value("speaker"), let speaker = speaker(raw), let text = value("text") else { return nil }
             let line = RehearsalFeed.clean(text)
-            guard !line.isEmpty else { return nil }
+            guard !line.isEmpty, line.count <= maxLine else { return nil }
             return .say(speaker: speaker, text: line, session: value("session"))
         case "end", "stop": return .end
         default: return nil
@@ -94,6 +100,40 @@ public enum RehearsalCommand: Equatable, Sendable {
     }
 }
 
+/// The key a script puts in its `verse-rehearse://` URLs: random, made once per Mac, in a file only the owner's account can read.
+/// It keeps out web pages and sandboxed apps; a program already running as the owner can read the file.
+public enum RehearsalKey {
+    /// `~/Library/Application Support/Verse/rehearse.key` (`app/scripts/rehearse.sh` reads it).
+    public static var defaultFile: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Verse/rehearse.key")
+    }
+
+    /// The key in `file`; makes the file when it is missing or does not hold a key.
+    public static func loadOrCreate(_ file: URL = defaultFile) throws -> String {
+        let fm = FileManager.default
+        if let old = try? String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), isKey(old) {
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            return old
+        }
+        var rng = SystemRandomNumberGenerator()
+        let key = (0..<32).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max, using: &rng)) }.joined()
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fm.removeItem(at: file)
+        guard fm.createFile(atPath: file.path, contents: Data(key.utf8), attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return key
+    }
+
+    private static func isKey(_ s: String) -> Bool { s.count == 64 && s.allSatisfy { $0.isASCII && $0.isHexDigit } }
+
+    /// Whether the URL carries `key`. No key (its file could not be made): nothing is let through.
+    static func matches(_ url: URL, _ key: String?) -> Bool {
+        guard let key, !key.isEmpty else { return false }
+        return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.last(where: { $0.name == "key" })?.value == key
+    }
+}
+
 /// The rehearsal's front end: the panel's state and the commands of both entry points, carried out on the controller.
 @MainActor
 public final class RehearsalDesk: ObservableObject {
@@ -106,6 +146,8 @@ public final class RehearsalDesk: ObservableObject {
     public let controller: VerseController
     /// Tests: false keeps refusals off the screen (the message is still set).
     var presentsPanel = true
+    /// The key URLs must carry (`prepareKey`). Nil: every URL command except `open` is refused.
+    var key: String?
     private var panel: NSPanel?
     private var panelDelegate: PanelDelegate?
     private var subs: Set<AnyCancellable> = []
@@ -122,12 +164,22 @@ public final class RehearsalDesk: ObservableObject {
     /// Whether a rehearsal runs now.
     public var rehearsing: Bool { controller.rehearsal != nil }
 
-    /// A URL from the scheme: carried out when it is a rehearsal command. False: not one of ours.
+    /// Loads the URL key, making its file at the first launch so that scripts find it.
+    public func prepareKey(_ file: URL = RehearsalKey.defaultFile) {
+        do { key = try RehearsalKey.loadOrCreate(file) } catch { controller.log("rehearsal: no URL key, scripts are refused (\(error.localizedDescription))") }
+    }
+
+    /// A URL from the scheme: carried out when it is a rehearsal command with the key. False: not one of ours.
     @discardableResult
     public func handle(url: URL) -> Bool {
         guard url.scheme?.lowercased() == RehearsalCommand.scheme else { return false }
         guard let cmd = RehearsalCommand.parse(url) else {
             controller.log("rehearsal: unreadable command \(url.host ?? url.path)")
+            return true
+        }
+        // Only logged: a page that keeps opening URLs must not put a panel on the screen each time.
+        guard !cmd.needsKey || RehearsalKey.matches(url, key) else {
+            controller.log("rehearsal: refused a URL without the right key")
             return true
         }
         Task { @MainActor in _ = await self.perform(cmd) }
