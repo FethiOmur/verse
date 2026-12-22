@@ -45,7 +45,8 @@ from pathlib import Path
 from ..prep.pack import TOKEN_CAP, fit_pack
 from ..prep.sources import significant_numbers
 from ..prep.voice import MEETING_HEADER, VOICE_HEADING, strip_voice
-from .review import _ME_LINE, about_pay, disfluent, me_line_text, number_words, seeds_blocked, vault_blocked, without_blocked
+from .blocked import vault_blocked, without_blocked
+from .review import _ME_LINE, about_pay, disfluent, me_line_text, number_words
 from .store import (BETTER_KINDS, RANK, PersonaError, PersonaGuardError, PersonaStore, atomic_write, one_line, same_question,
                     sha)
 
@@ -313,30 +314,12 @@ def build(store: PersonaStore, me_text: str = "") -> dict:
     """The compiled records (pure: reads the loaded store, writes nothing). `me_text` is me.md, whose figures win."""
     profile = Profile(me_text, store)
     winners, held = better_records(store, profile)
-    seeds = {k: store.live(k) for k in ("seed_bank", "seed_fact", "seed_glossary")}
-    blocked = seeds_blocked([e for es in seeds.values() for e in es])
-
-    def seed(e: dict) -> dict | None:
-        """The seed's record without forbidden sources. One that rests on nothing else is left out (None), unless the owner
-        edited it: then only the fields of his own line stay."""
-        d = dict(e.get("data") or {})
-        kept = without_blocked(d, blocked)
-        if kept is not None or not e.get("edited"):
-            return kept
-        d = {"lang": d.get("lang") or "en", "sources": [{"kind": "owner", "ref": OWNER_CORRECTION, "quote": ""}]}
-        if e["kind"] == "seed_bank":
-            say = store.fields(e).get("opener", "")
-            d.update(points=[say], deep=say)
-        elif e["kind"] == "seed_fact":
-            d["kind"] = "owner"
-        return d
+    seeds = {k: store.seeds(k) for k in ("seed_bank", "seed_fact", "seed_glossary")}
+    held += len(store.live(*seeds)) - sum(map(len, seeds.values()))      # they rest on forbidden folders alone
 
     cands: list[tuple[dict, bool]] = []              # (record, may stand in the bank)
     for e in seeds["seed_bank"]:
-        d = seed(e)
-        if d is None:
-            held += 1
-            continue
+        d = dict(e["data"])
         f = store.fields(e)
         d["question"], d["opener"] = f.get("question", d.get("question", "")), f.get("opener", d.get("opener", ""))
         d["origin"] = e.get("origin", "")
@@ -372,10 +355,7 @@ def build(store: PersonaStore, me_text: str = "") -> dict:
         rec["id"] = f"b{i:03d}"
     facts: list[dict] = []
     for e in seeds["seed_fact"]:
-        d = seed(e)
-        if d is None:
-            held += 1
-            continue
+        d = dict(e["data"])
         f = store.fields(e)
         d["text"], d["value"] = f.get("text", d.get("text", "")), f.get("value", d.get("value", ""))
         if not e.get("edited") and (new := profile.use(d)) is not d:
@@ -394,10 +374,7 @@ def build(store: PersonaStore, me_text: str = "") -> dict:
         facts.append({**rec, "text": f"{f['topic']}: {rec['text']}", "value": _values(rec["text"])})
     glossary: list[dict] = []
     for e in seeds["seed_glossary"]:
-        d = seed(e)
-        if d is None:
-            held += 1
-            continue
+        d = dict(e["data"])
         f = store.fields(e)
         d["term"], d["line"] = f.get("term", d.get("term", "")), f.get("line", d.get("line", ""))
         if not e.get("edited"):

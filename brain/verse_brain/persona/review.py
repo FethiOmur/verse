@@ -58,7 +58,6 @@ Logs carry counts only.
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 import re
@@ -70,10 +69,9 @@ from ..runtime.ask import est_tokens
 from ..runtime.me import content_words, jaccard
 from ..runtime.own import content_stems
 from ..runtime.settings import SONNET
-from ..prep.vault import VaultError, blocked_names, blocked_source
 from .extract import CardFacts, Confirmed, json_object, months_in, name_tokens, names_not_in_row
 from .rows import CardRec, Mark, PRow, SessionRows, _wkey, final_marks, is_backchannel, merge_rows
-from .store import (BETTER_KINDS, LEARNED_KINDS, NOTE_ANSWER_INDENT, SEED_KINDS, TOPIC_OVERLAP, PersonaError, _differs,
+from .store import (BETTER_KINDS, LEARNED_KINDS, NOTE_ANSWER_INDENT, TOPIC_OVERLAP, _differs,
                     one_line)
 
 log = logging.getLogger("verse.persona.review")
@@ -180,48 +178,6 @@ def about_pay(*texts: str) -> bool:
     """A question or answer about his rate or salary: only he decides what is said there, so it is never banked automatically."""
     return any(_PAY.search(s) or (_COMPENSATION.search(s) and not _ENGINEERED.search(s))
                for t in texts for s in re.split(r"(?<=[.!?])\s+|\n+", t or ""))
-
-
-def vault_blocked():
-    """`ref -> bool`: a record's `vault:` ref lies in a folder the owner profile forbids. Fails closed: a profile that cannot be
-    read, or that is not the one this process started with, says nothing about what is forbidden, so it raises."""
-    from ..owner import OWNER, load_owner, owner_file
-
-    try:
-        ok = isinstance(json.loads(owner_file().read_text(encoding="utf-8")), dict)
-    except (OSError, ValueError):
-        ok = False
-    now = load_owner()
-    if not ok or (now.forbidden_vault_folders, now.private_project_folders, now.projects_folder) != (
-            OWNER.forbidden_vault_folders, OWNER.private_project_folders, OWNER.projects_folder):
-        raise PersonaError("the owner profile cannot be read: which vault folders are forbidden is not known")
-    try:
-        forbidden, private = blocked_names()
-    except VaultError as e:
-        raise PersonaError(str(e)) from None
-    return lambda ref: (str(ref or "").startswith("vault:")
-                        and blocked_source(str(ref).removeprefix("vault:"), forbidden, private))
-
-
-def _refs(rec: dict) -> list[str]:
-    return [str(s.get("ref", "")) for s in rec.get("sources") or [] if isinstance(s, dict)] + [str(rec.get("ref", ""))]
-
-
-def without_blocked(rec: dict, blocked) -> dict | None:
-    """The record without its sources in forbidden vault folders; None when it rests on nothing else."""
-    if blocked(rec.get("ref")):
-        return None
-    srcs = rec.get("sources")
-    if not srcs:
-        return rec
-    keep = [s for s in srcs if not (isinstance(s, dict) and blocked(s.get("ref")))]
-    return {**rec, "sources": keep} if keep else None
-
-
-def seeds_blocked(seeds: list[dict]):
-    """`vault_blocked()` when an imported entry names a vault file; without one the owner profile is not needed."""
-    named = any(r.startswith("vault:") for e in seeds for r in _refs(e.get("data") or {}))
-    return vault_blocked() if named else lambda ref: False
 
 
 # ---------------------------------------------------------------- confirmed sources
@@ -334,17 +290,11 @@ class SourceBook:
             elif any(ev.get("evidence") == "own" for ev in evs):
                 q = next((ev.get("quote", "") for ev in evs if ev.get("evidence") == "own"), "")
                 book.add(e["id"], f"{store.fields(e)['text']} (\"{one_line(q)}\")")
-        seeds = store.entries(*SEED_KINDS, statuses=("live", "superseded"))
-        blocked = seeds_blocked(seeds)
-        for e in seeds:
+        for e in store.seeds(statuses=("live", "superseded")):
             if e.get("superseded") and not e["superseded"].get("mark"):
                 continue                    # a BAD mark takes the seed's card out of the bank, not its facts out of the sources
             f = store.fields(e)
             d = e.get("data") or {}
-            if without_blocked(d, blocked) is None:         # imported before the folder check: that text is never sent
-                if e["kind"] == "seed_snippet" or not e.get("edited"):
-                    continue
-                d = {}                      # what he wrote on the line himself (`f`) stays, the imported rest does not
             if e["kind"] == "seed_bank":
                 pts = " ".join(str(p) for p in d.get("points", []) if isinstance(p, str))
                 book.add(e["id"], f"{f.get('question', '')}: {f.get('opener', '')} {pts}")

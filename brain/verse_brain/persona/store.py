@@ -83,6 +83,7 @@ SECTION_OF_KIND = {"style": HOW, "preference": HOW, "answer": ANSWERS, "claim": 
                    "seed_bank": SEED, "seed_fact": SEED, "seed_glossary": SEED, "seed_snippet": SEED,
                    "improved": BETTER, "adopted": BETTER, "kept": BETTER}
 SEED_KINDS = ("seed_bank", "seed_fact", "seed_glossary", "seed_snippet")
+_SEED_NEEDS = {"seed_bank": ("question", "opener"), "seed_fact": ("text",), "seed_glossary": ("term", "line")}   # of a line he rewrote
 LEARNED_KINDS = ("answer", "claim", "style", "preference")
 BETTER_KINDS = ("improved", "adopted", "kept")
 # Which answer to a question the bank shows: the owner's own edit first, then a card he marked GOOD, then his own strong spoken
@@ -632,10 +633,39 @@ class PersonaStore:
     def live(self, *kinds: str) -> list[dict]:
         return self.entries(*kinds, statuses=("live",))
 
+    def seeds(self, *kinds: str, statuses: tuple[str, ...] = ("live",)) -> list[dict]:
+        """The imported entries that may be used, without sources in forbidden vault folders. Every reader that sends or compiles
+        them comes through here. An entry that rests on such a folder alone is left out, unless the owner rewrote its line: then
+        that line is all there is of it, and `fields` has nothing imported to fall back on."""
+        from .blocked import seeds_blocked, without_blocked
+
+        found = self.entries(*(kinds or SEED_KINDS), statuses=statuses)
+        blocked = seeds_blocked(found)
+        out = []
+        for e in found:
+            d = e.get("data") or {}
+            kept = without_blocked(d, blocked)
+            if kept is not None:
+                out.append({**e, "data": kept})
+            elif e.get("edited") and e["kind"] in _SEED_NEEDS:
+                own = {**e, "topic": "", "text": "", "data": {"lang": d.get("lang") or "en"}}
+                f = self.fields(own)
+                if not all(f.get(k) for k in _SEED_NEEDS[e["kind"]]):
+                    continue
+                own["data"]["sources"] = [{"kind": "owner", "ref": "owner correction", "quote": ""}]
+                if e["kind"] == "seed_bank":
+                    own["data"].update(points=[f["opener"]], deep=f["opener"])
+                elif e["kind"] == "seed_fact":
+                    own["data"]["kind"] = "owner"
+                out.append(own)
+        return out
+
     def persona_lines(self) -> list[str]:
         """CURRENT PERSONA for the extraction request: one compact line per entry that is not superseded."""
         out = []
-        for e in self.entries(*LEARNED_KINDS, "seed_bank", "seed_fact", statuses=("live", "contested")):
+        now = ("live", "contested")
+        for e in sorted(self.entries(*LEARNED_KINDS, statuses=now) + self.seeds("seed_bank", "seed_fact", statuses=now),
+                        key=lambda e: e["id"]):
             f = self.fields(e)
             mark = " (unsettled)" if e.get("status") == "contested" else ""
             if e["kind"] == "seed_bank":
@@ -649,12 +679,13 @@ class PersonaStore:
     def confirmed_texts(self) -> list[str]:
         """What the persona itself holds as confirmed: the seed, his corrections, his own lines and entries he spoke himself."""
         out = list(self.corrections) + list(self.owner_lines)
-        for e in self.entries(statuses=("live", "contested")):
+        now = ("live", "contested")
+        for e in sorted(self.entries(*LEARNED_KINDS, statuses=now) + self.seeds(statuses=now), key=lambda e: e["id"]):
             if e["kind"] in SEED_KINDS:
                 out.append(" ".join(str(v) for v in self.fields(e).values() if isinstance(v, str)))
                 d = e.get("data") or {}
                 out += [str(p) for p in d.get("points", []) if isinstance(p, str)] + [str(d.get("deep", ""))]
-            elif e["kind"] in LEARNED_KINDS and (e.get("edited") or any(ev.get("evidence") == "own" for ev in e.get("evidence", []))):
+            elif (e.get("edited") or any(ev.get("evidence") == "own" for ev in e.get("evidence", []))):
                 out.append(self.fields(e)["text"])
         for e in self.live(*BETTER_KINDS):           # his own words: an answer he spoke, or one he edited
             if e.get("edited") or e["kind"] == "adopted":

@@ -544,10 +544,18 @@ def test_what_came_from_a_forbidden_vault_folder_is_not_imported_sent_or_compile
     sent, rec = SourceBook.build([], s).lines, build(s)
     assert not {e["id"] for e in seeds.values()} & set(sent)
     assert rec["held_back"] == held + 3 and "Imported" not in json.dumps(rec) and "AgentLogs" not in json.dumps(rec)
+    # nor does it reach the after-call request by the other way in, or vouch for an answer
+    assert not any(e["id"] in " ".join(s.persona_lines()) for e in seeds.values())
+    assert "Imported" not in " ".join(s.confirmed_texts())
+    # a rewritten line without its answer is no entry: nothing imported fills the gap
+    say = old["data"]["opener"]
+    old["edited"] = f"- [{old['id']}] Q: How do you plan?"
+    assert not build(s)["bank"] and old["id"] not in SourceBook.build([], s).lines and say not in " ".join(s.persona_lines())
     # the line he rewrote stays, without the imported rest
     old["edited"] = f"- [{old['id']}] Q: How do you plan? | SAY: On paper."
     [b] = build(s)["bank"]
     assert (b["opener"], b["points"], b["deep"]) == ("On paper.", ["On paper."], "On paper.") and "AgentLogs" not in json.dumps(b)
+    assert "On paper." in " ".join(s.persona_lines()) and "Imported" not in " ".join(s.confirmed_texts())
     assert "On paper." in SourceBook.build([], s).lines[old["id"]] and "Imported" not in SourceBook.build([], s).lines[old["id"]]
     # a profile that cannot be read says nothing about what is forbidden: nothing is imported
     before = s.state_path.read_text()
