@@ -34,9 +34,7 @@ final class SessionStopTests: XCTestCase {
     }
 
     func testControllerMirrorsStoppingIntoTheOverlayAndWiresStop() {
-        let suite = "dev.example.verse.test-stop-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = TestDefaults.make()
         let c = VerseController(settings: AppSettings(defaults: defaults))
         XCTAssertNotNil(c.overlay.stopActions, "the island's Stop is wired to the controller")
         XCTAssertFalse(c.overlay.stopping)

@@ -6,7 +6,7 @@ import XCTest
 /// Interim AUTO language (spec 2.1, 2.5): the setting value, and how the start card's state follows a switch.
 @MainActor
 final class AutoLanguageUITests: XCTestCase {
-    private func defaults() -> UserDefaults { UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")! }
+    private func defaults() -> UserDefaults { TestDefaults.make() }
 
     // MARK: settings
 

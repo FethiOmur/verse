@@ -7,7 +7,7 @@ import XCTest
 /// "Play test file as remote…": the session config.
 @MainActor
 final class RemoteFileConfigTests: XCTestCase {
-    private func settings() -> AppSettings { AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!) }
+    private func settings() -> AppSettings { AppSettings(defaults: TestDefaults.make()) }
 
     func testRemoteFileRunKeepsTheMicrophoneOpenAsMe() {
         let dir = URL(fileURLWithPath: "/tmp/verse-session")
@@ -112,7 +112,7 @@ final class VaultSummaryTests: XCTestCase {
         c.runFinished(run(try session()))
         XCTAssertNil(host.overlay.state.meetingPrompt)
         XCTAssertTrue(notes(in: v).isEmpty)
-        let fresh = MeetingSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        let fresh = MeetingSettings(defaults: TestDefaults.make())
         XCTAssertFalse(fresh.offerSummaryToVault, "the setting defaults to off")
         XCTAssertTrue(fresh.detectMeetings)
         XCTAssertFalse(fresh.useCalendar)
@@ -168,7 +168,8 @@ final class VaultSummaryTests: XCTestCase {
 
     func testNoteTitleIsTheEventWhenTheMeetingStartedFromAnEvent() async throws {
         let v = try vault(), host = FakeHost(), c = try coordinator(host, vault: v)
-        let ev = MeetingEvent(id: "e1", title: "Mara / Northwind Labs call", start: started, end: started.addingTimeInterval(1800), provider: .meet)
+        let ev = MeetingEvent(id: "e1", title: "Mara / Northwind Labs call", start: started, end: started.addingTimeInterval(1800), provider: .meet,
+                              participation: .accepted)
         c.handle(.started(MeetingInfo(bundleID: "ai.perplexity.comet", appName: "Comet", since: started, event: ev)))
         host.overlay.promptAction(.accept)
         XCTAssertEqual(host.startCount, 1)

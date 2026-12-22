@@ -28,11 +28,8 @@ enum FolderFixtures {
         return d
     }
 
-    static func defaults() -> (UserDefaults, () -> Void) {
-        let suite = "dev.example.verse.test-\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: suite)!
-        return (d, { d.removePersistentDomain(forName: suite) })
-    }
+    /// The closure is there for the callers' `defer`; `TestDefaults` removes its files by itself.
+    static func defaults() -> (UserDefaults, () -> Void) { (TestDefaults.make(), {}) }
 
     /// Every file under `dir` (relative path -> SHA-256 of its bytes), plus the directory names.
     static func snapshot(_ dir: URL) throws -> [String: String] {

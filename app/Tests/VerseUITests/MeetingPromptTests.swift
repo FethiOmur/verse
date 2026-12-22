@@ -45,7 +45,7 @@ final class FakeHost: MeetingHost {
 
     init(sessions: [String] = ["mara-northwindlabs", "sample-interview"], selected: String = "sample-interview") {
         self.sessions = sessions
-        settings = AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        settings = AppSettings(defaults: TestDefaults.make())
         settings.sessionName = selected
     }
 
@@ -70,7 +70,7 @@ final class FakeHost: MeetingHost {
 
 @MainActor
 func meetingSettings(detect: Bool = true, calendar: Bool = false, vault: Bool = false, vaultPath: String = "~/nowhere") -> MeetingSettings {
-    let s = MeetingSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+    let s = MeetingSettings(defaults: TestDefaults.make())
     s.detectMeetings = detect
     s.useCalendar = calendar
     s.offerSummaryToVault = vault

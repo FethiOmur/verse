@@ -33,9 +33,7 @@ final class TranscriptViewTests: XCTestCase {
     }
 
     func testTheTabChoiceIsRememberedAppWide() {
-        let suite = "dev.example.verse.test-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = TestDefaults.make()
         let store = SessionsDetailTabStore(defaults: defaults)
         XCTAssertEqual(store.tab, .summary, "Summary until a choice is made")
         store.tab = .transcript

@@ -20,10 +20,7 @@ struct MemoryPaths: Sendable, Equatable {
 
     init(base: URL) { self.base = base }
 
-    static var live: MemoryPaths {
-        MemoryPaths(base: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Verse/memory", isDirectory: true))
-    }
+    static var live: MemoryPaths { MemoryPaths(base: TestRun.stopIfOwnerFile(TestRun.ownerFile("memory", isDirectory: true))) }
 
     var dir: URL { base }
     var db: URL { base.appendingPathComponent("index.sqlite") }

@@ -6,10 +6,7 @@ import XCTest
 /// Start reliability and the start-up panel (2026-10-14 fix).
 @MainActor
 final class StartReadyTests: XCTestCase {
-    private func settings() -> AppSettings {
-        let suite = "verse.tests.\(UUID().uuidString)"
-        return AppSettings(defaults: UserDefaults(suiteName: suite)!)
-    }
+    private func settings() -> AppSettings { AppSettings(defaults: TestDefaults.make()) }
 
     /// Root cause: the app left `RunOptions.seconds` nil, so a live run fell back to the runner's 60 s CLI default
     /// and ended itself one minute after listening started.

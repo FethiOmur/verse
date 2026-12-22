@@ -6,7 +6,7 @@ import XCTest
 /// Settings of the anytime-calls spec (2.2 toggle, default call language, room auto cards) and how they reach the runner.
 @MainActor
 final class SettingsAnytimeTests: XCTestCase {
-    private func defaults() -> UserDefaults { UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")! }
+    private func defaults() -> UserDefaults { TestDefaults.make() }
 
     func testDefaults() {
         let s = AppSettings(defaults: defaults())

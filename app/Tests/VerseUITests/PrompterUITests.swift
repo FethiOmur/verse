@@ -37,10 +37,7 @@ func tempDirectory() throws -> URL {
 }
 
 @MainActor
-func scratchDefaults() -> UserDefaults {
-    let suite = "dev.example.verse.tests.\(UUID().uuidString)"
-    return UserDefaults(suiteName: suite)!
-}
+func scratchDefaults() -> UserDefaults { TestDefaults.make() }
 
 // MARK: - state mapping
 

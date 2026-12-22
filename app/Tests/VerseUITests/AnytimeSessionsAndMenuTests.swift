@@ -61,7 +61,7 @@ final class AnytimeSessionsAndMenuTests: XCTestCase {
     // MARK: menu: route and language
 
     private func controller() -> VerseController {
-        let settings = AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        let settings = AppSettings(defaults: TestDefaults.make())
         return VerseController(settings: settings, launch: LaunchOptions(arguments: []))
     }
 
@@ -154,7 +154,7 @@ final class AnytimeSessionsAndMenuTests: XCTestCase {
 
     /// The app binds the practice controller: the block follows its running state.
     func testBindPracticeFollowsThePracticesRunningState() {
-        let defaults = UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!
+        let defaults = TestDefaults.make()
         let c = VerseController(settings: AppSettings(defaults: defaults), launch: LaunchOptions(arguments: []))
         let sim = SimController(settings: c.settings, simSettings: SimSettings(defaults: defaults), meeting: c)
         XCTAssertFalse(c.startBlocked())

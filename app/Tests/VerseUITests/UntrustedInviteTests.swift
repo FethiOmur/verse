@@ -60,7 +60,7 @@ final class UntrustedInviteTests: XCTestCase {
     }
 
     private func autoPrep(suite: String, calls: Calls, logs: @escaping (String) -> Void = { _ in }) -> (MeetingAutoPrep, MeetingSettings) {
-        let settings = MeetingSettings(defaults: UserDefaults(suiteName: suite)!)
+        let settings = MeetingSettings(defaults: TestDefaults.make(suite: suite))
         settings.useCalendar = true
         let prep = MeetingAutoPrep(settings: settings, prepare: { event, _ in
             calls.add(event.id)
@@ -74,8 +74,7 @@ final class UntrustedInviteTests: XCTestCase {
     }
 
     func testTheCapStopsTheSixthBackgroundPrepSurvivesARelaunchAndResetsTheNextDay() async {
-        let suite = "verse.tests.\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let suite = TestDefaults.suite()
         let calls = Calls()
         var logs: [String] = []
         let (prep, settings) = autoPrep(suite: suite, calls: calls, logs: { logs.append($0) })
@@ -102,8 +101,7 @@ final class UntrustedInviteTests: XCTestCase {
     }
 
     func testPrepareByHandIgnoresHisAnswerAndTheCapAndIsNotCounted() async {
-        let suite = "verse.tests.\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let suite = TestDefaults.suite()
         let calls = Calls()
         let (prep, settings) = autoPrep(suite: suite, calls: calls)
         settings.autoPrepBackgroundRuns = Array(repeating: at(-5), count: AutoPrepGate.dailyCap)   // the cap is reached

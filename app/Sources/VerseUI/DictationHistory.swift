@@ -32,9 +32,7 @@ public final class DictationHistory: ObservableObject {
     static let fileName = "dictation-recent.json"
 
     /// `~/Library/Application Support/Verse/dictation-recent.json`.
-    public static var defaultURL: URL {
-        URL.applicationSupportDirectory.appendingPathComponent("Verse", isDirectory: true).appendingPathComponent(fileName)
-    }
+    public static var defaultURL: URL { TestRun.ownerFile(fileName, isDirectory: false) }
 
     /// Where an unreadable `url` is moved: the same name with `.bak` appended.
     nonisolated static func backupURL(for url: URL) -> URL {
@@ -90,7 +88,7 @@ public final class DictationHistory: ObservableObject {
     private func loadIfNeeded() {
         guard !loaded else { return }
         loaded = true
-        guard let url = fileURL, let data = try? Data(contentsOf: url) else { return }
+        guard let url = fileURL.map(TestRun.stopIfOwnerFile), let data = try? Data(contentsOf: url) else { return }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let list = try? decoder.decode([DictationRecord].self, from: data) else {

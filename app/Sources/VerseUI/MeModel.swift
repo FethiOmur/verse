@@ -430,7 +430,10 @@ public final class MeModel: ObservableObject {
     /// A build older than this, with a source changed since, shows "Sources changed · Refresh" (spec 2.2).
     public static let staleAfter: TimeInterval = 7 * 24 * 3600
 
-    public init(directory: URL = MeProfilePaths.defaultDirectory, runner: @escaping () -> any MeRunning = { MePrep() },
+    /// `~/Library/Application Support/Verse/profile/`.
+    public static var defaultDirectory: URL { TestRun.stopIfOwnerFile(TestRun.ownerFile("profile", isDirectory: true)) }
+
+    public init(directory: URL = MeModel.defaultDirectory, runner: @escaping () -> any MeRunning = { MePrep() },
                 brainDir: (() -> URL?)? = nil, fake: @escaping () -> Bool = { false },
                 now: @escaping () -> Date = { Date() }) {
         self.directory = directory

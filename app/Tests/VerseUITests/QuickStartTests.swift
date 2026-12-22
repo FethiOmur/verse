@@ -171,7 +171,7 @@ final class QuickStartTests: XCTestCase {
 
     /// The controller applies it with its injected clock and shows the confirmation state for the island.
     func testControllerArmsAndStopsWithTheInjectedClock() {
-        let settings = AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        let settings = AppSettings(defaults: TestDefaults.make())
         let c = VerseController(settings: settings, launch: LaunchOptions(arguments: []))
         var t = now
         c.clock = { t }

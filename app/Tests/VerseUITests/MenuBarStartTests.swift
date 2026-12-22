@@ -34,7 +34,7 @@ final class MenuBarStartTests: XCTestCase {
             let created = ISO8601DateFormatter().string(from: now.addingTimeInterval(Double(i - sessions.count) * 3600))
             try Data((meta[name] ?? #"{"created_at":"\#(created)"}"#).utf8).write(to: d.appendingPathComponent("meta.json"))
         }
-        let settings = AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        let settings = AppSettings(defaults: TestDefaults.make())
         let c = VerseController(settings: settings, launch: LaunchOptions(arguments: []))
         c.sessionsRoot = root
         c.clock = { self.now }

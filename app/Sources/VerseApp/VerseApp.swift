@@ -86,6 +86,9 @@ struct VerseMenu: View {
         .keyboardShortcut(",")
         Button { NSApp.terminate(nil) } label: { Text("Quit Verse", bundle: L10n.bundle) }
             .keyboardShortcut("q")
+        Divider()
+        // Which build this is: the version, the build number and the commit.
+        Text(verbatim: BuildInfo.current.menuLine)
     }
 }
 
@@ -242,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The `verse-rehearse://` URLs (Info.plist `CFBundleURLTypes`) come in as Apple events. Handled here, before SwiftUI's
     /// default handling, so a URL never opens a window of its own.
     func applicationWillFinishLaunching(_ notification: Notification) {
+        FileLog.shared.write(BuildInfo.current.logLine)
         NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleGetURL(_:withReplyEvent:)),
                                                      forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
         rehearsal.prepareKey()

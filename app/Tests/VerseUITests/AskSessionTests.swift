@@ -245,9 +245,7 @@ final class AskSessionTests: XCTestCase {
     }
 
     func testAskModelIsRememberedAppWide() {
-        let suite = "dev.example.verse.test-\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: suite)!
-        defer { d.removePersistentDomain(forName: suite) }
+        let d = TestDefaults.make()
         let a = AppSettings(defaults: d)
         XCTAssertEqual(a.askModel, .sonnet, "the default")
         a.askModel = .opus

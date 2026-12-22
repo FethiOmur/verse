@@ -213,12 +213,7 @@ final class DictationTests: XCTestCase {
         }
     }
 
-    func defaults() -> UserDefaults {
-        let name = "verse.dictation.tests.\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: name)!
-        addTeardownBlock { d.removePersistentDomain(forName: name) }
-        return d
-    }
+    func defaults() -> UserDefaults { TestDefaults.make() }
 
     struct Rig {
         let controller: DictationController

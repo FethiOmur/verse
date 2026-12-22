@@ -6,7 +6,7 @@ import XCTest
 /// Settings → Meetings → "Follow my answer", and how it reaches the brain's `start`.
 @MainActor
 final class FollowSettingsTests: XCTestCase {
-    private func defaults() -> UserDefaults { UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")! }
+    private func defaults() -> UserDefaults { TestDefaults.make() }
 
     func testDefaultsOnAndSurvivesANewInstance() {
         let d = defaults()

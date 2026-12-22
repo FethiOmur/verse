@@ -59,7 +59,7 @@ final class MeetingRouteUpgradeTests: XCTestCase {
     // MARK: the coordinator tells the host
 
     private final class RunHost: MeetingHost {
-        let settings = AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        let settings = AppSettings(defaults: TestDefaults.make())
         let overlay = OverlayModel()
         var running = false
         var stopping = false
@@ -112,7 +112,7 @@ final class MeetingRouteUpgradeTests: XCTestCase {
 
     private func controller(meetingAppHoldsMic: Bool) throws -> (VerseController, () -> [LaunchRequest]) {
         let root = try tempDir()
-        let settings = AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        let settings = AppSettings(defaults: TestDefaults.make())
         let c = VerseController(settings: settings, launch: LaunchOptions(arguments: []))
         c.sessionsRoot = root
         c.clock = { self.t0 }

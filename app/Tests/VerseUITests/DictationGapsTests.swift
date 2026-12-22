@@ -77,7 +77,6 @@ extension DictationTests {
         memory.add(DictationRecord(text: "only here", date: Date(), app: nil))
         XCTAssertEqual(memory.last?.text, "only here")
         XCTAssertEqual(DictationHistory.defaultURL.lastPathComponent, "dictation-recent.json")
-        XCTAssertTrue(DictationHistory.defaultURL.path.hasSuffix("Application Support/Verse/dictation-recent.json"))
     }
 
     func testAFinishedDictationIsKeptWithTheAppInFrontBeforeItIsPasted() async throws {

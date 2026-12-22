@@ -81,7 +81,7 @@ final class GeneralPrepTests: XCTestCase {
         let other = r.appendingPathComponent("acme-interview", isDirectory: true)
         try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
         try "pack".write(to: other.appendingPathComponent("pack.md"), atomically: true, encoding: .utf8)
-        let c = VerseController(settings: AppSettings(defaults: UserDefaults(suiteName: "verse-general-\(UUID().uuidString)")))
+        let c = VerseController(settings: AppSettings(defaults: TestDefaults.make()))
         c.sessionsRoot = r
         c.refreshSessions()
         // The picker, the calendar mapping and Start prepared all read this list.
@@ -99,7 +99,7 @@ final class GeneralPrepTests: XCTestCase {
     }
 
     func testSettingDefaultsOn() {
-        let d = UserDefaults(suiteName: "verse-general-\(UUID().uuidString)")!
+        let d = TestDefaults.make()
         XCTAssertTrue(AppSettings(defaults: d).useGeneralPrep)
     }
 }

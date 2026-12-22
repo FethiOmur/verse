@@ -2,18 +2,18 @@ import Foundation
 
 /// Session folders under `~/Library/Application Support/Verse/sessions/` that have a `pack.md`.
 public enum SessionCatalog {
-    public static var root: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Verse/sessions", isDirectory: true)
-    }
+    public static var root: URL { TestRun.ownerFile("sessions", isDirectory: true) }
 
+    /// Empty for the default root in a test run: `VerseController` lists it before a test can give it another one.
     public static func list(root: URL = root) -> [String] {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: root.path) else { return [] }
         return names.filter { !$0.hasPrefix(".") && fm.fileExists(atPath: root.appendingPathComponent($0).appendingPathComponent("pack.md").path) }.sorted()
     }
 
-    public static func url(_ name: String, root: URL = root) -> URL { root.appendingPathComponent(name, isDirectory: true) }
+    public static func url(_ name: String, root: URL = root) -> URL {
+        TestRun.stopIfOwnerFile(root.appendingPathComponent(name, isDirectory: true))
+    }
 }
 
 /// What Verse spent, from the brain's `metric.cost_usd`. Each run of a session is one record in `<session>/spend.json`;
@@ -73,7 +73,8 @@ public struct SpendLedger: Sendable {
     /// The total of every session's runs in the calendar month of `now`. For the app's own sessions folder it also counts the briefs
     /// that belong to no session (`memory/spend.json`); a scratch `root` never reads the real memory folder.
     public static func thisMonth(root: URL = SessionCatalog.root, now: Date = Date(), calendar: Calendar = .current) -> Double {
-        let live = root.standardizedFileURL == SessionCatalog.root.standardizedFileURL
+        // `VerseController` asks for this while it is made, also in a test.
+        let live = !TestRun.isActive && root.standardizedFileURL == SessionCatalog.root.standardizedFileURL
         return thisMonth(root: root, now: now, calendar: calendar, extraDirs: live ? [MemoryPaths.live.spendDir] : [])
     }
 

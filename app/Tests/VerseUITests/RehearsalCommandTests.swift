@@ -39,8 +39,7 @@ final class RehearsalCommandTests: XCTestCase {
     // MARK: guards
 
     private func makeController() throws -> (VerseController, URL, () -> Void) {
-        let suite = "dev.example.verse.test-rehearsal-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = TestDefaults.make()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("verse-rehearsal-test-\(UUID().uuidString)", isDirectory: true)
         let dir = root.appendingPathComponent("s1", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -49,7 +48,6 @@ final class RehearsalCommandTests: XCTestCase {
         c.sessionsRoot = root
         c.refreshSessions()
         return (c, dir, {
-            defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: root)
         })
     }

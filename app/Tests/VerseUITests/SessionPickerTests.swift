@@ -230,7 +230,7 @@ final class SessionPickerTests: XCTestCase {
             try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
             try Data("pack".utf8).write(to: d.appendingPathComponent("pack.md"))
         }
-        let settings = AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        let settings = AppSettings(defaults: TestDefaults.make())
         settings.sessionName = "old-notes"
         let c = VerseController(settings: settings, launch: LaunchOptions(arguments: ["verse"]))
         c.sessionsRoot = root
@@ -269,7 +269,7 @@ final class SessionPickerTests: XCTestCase {
         }
         try prepare("alpha-notes", created: "2026-11-01T09:00:00+00:00")
         try prepare("beta-notes", created: "2026-11-02T09:00:00+00:00")
-        let settings = AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        let settings = AppSettings(defaults: TestDefaults.make())
         let c = VerseController(settings: settings, launch: LaunchOptions(arguments: ["verse"]))
         c.sessionsRoot = root
         c.selectionEvents = { _ in [] }
@@ -295,7 +295,7 @@ final class SessionPickerTests: XCTestCase {
             try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
             try Data("pack".utf8).write(to: d.appendingPathComponent("pack.md"))
         }
-        let settings = AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        let settings = AppSettings(defaults: TestDefaults.make())
         settings.sessionName = "20261124-091500-cd34ef56"
         let c = VerseController(settings: settings, launch: LaunchOptions(arguments: ["verse"]))
         // Never the app's own meeting settings: the calendar and the background prep are on in a throwaway suite.
@@ -338,7 +338,7 @@ final class SessionPickerTests: XCTestCase {
             try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
             try Data("pack".utf8).write(to: d.appendingPathComponent("pack.md"))
         }
-        let settings = AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        let settings = AppSettings(defaults: TestDefaults.make())
         settings.sessionName = "old-notes"
         let c = VerseController(settings: settings, launch: LaunchOptions(arguments: ["verse"]))
         c.sessionsRoot = root
@@ -364,7 +364,7 @@ final class SessionPickerTests: XCTestCase {
         let d = root.appendingPathComponent("design-review")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         try Data("pack".utf8).write(to: d.appendingPathComponent("pack.md"))
-        let settings = AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        let settings = AppSettings(defaults: TestDefaults.make())
         let c = VerseController(settings: settings, launch: LaunchOptions(arguments: ["verse"]))
         c.sessionsRoot = root
         settings.sessionName = "design-review"

@@ -60,7 +60,7 @@ final class AskPanelRenderTests: XCTestCase {
         session.clearChat()
         let ink = VT.Window(dark: false)
         let size = NSSize(width: 340, height: 520)
-        let view = AskPanel(session: session, settings: AppSettings(defaults: UserDefaults(suiteName: "dev.example.verse.test-panel-render")),
+        let view = AskPanel(session: session, settings: AppSettings(defaults: TestDefaults.make()),
                             stamps: Set(Self.lines.keys), lines: Self.lines, onCitation: { _ in }, onClose: {})
             .environment(\.homeInk, ink).environment(\.colorScheme, .light)
             .frame(width: size.width, height: size.height).background(ink.background)
@@ -121,7 +121,7 @@ final class AskPanelRenderTests: XCTestCase {
         session.applyRender(state)
         let ink = VT.Window(dark: dark)
         let size = NSSize(width: 340, height: height)
-        let view = AskPanel(session: session, settings: AppSettings(defaults: UserDefaults(suiteName: "dev.example.verse.test-panel-render")),
+        let view = AskPanel(session: session, settings: AppSettings(defaults: TestDefaults.make()),
                             stamps: Set(Self.lines.keys), lines: Self.lines, onCitation: { _ in }, onClose: {})
             .environment(\.homeInk, ink)
             .environment(\.colorScheme, dark ? .dark : .light)

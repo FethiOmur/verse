@@ -303,7 +303,7 @@ final class SessionAutoSelectTests: XCTestCase {
 
     private func selector(_ box: Box, sessions: [String]? = nil, links: [String: String] = [:],
                           created: [String: Date] = [:]) -> (SessionSelector, AppSettings) {
-        let settings = AppSettings(defaults: UserDefaults(suiteName: "verse.tests.\(UUID().uuidString)")!)
+        let settings = AppSettings(defaults: TestDefaults.make())
         let names = sessions ?? self.sessions
         let s = SessionSelector(settings: settings, busy: { box.busy }, sessions: { names },
                                 readEvents: { _ in box.reads += 1; return box.events },
@@ -392,25 +392,24 @@ final class SessionAutoSelectTests: XCTestCase {
     }
 
     func testARelaunchKeepsALiveManualPickAndDropsAnEndedOne() {
-        let suite = "verse.tests.\(UUID().uuidString)"
+        let suite = TestDefaults.suite()
         let lena = meeting("lena", start: 30)
         let links = [lena.occurrenceKey: "lena-prep"]
         func launch(now: Date, events: [MeetingEvent]) -> AppSettings {
-            let settings = AppSettings(defaults: UserDefaults(suiteName: suite)!)
+            let settings = AppSettings(defaults: TestDefaults.make(suite: suite))
             let s = SessionSelector(settings: settings, busy: { false }, sessions: { self.sessions }, readEvents: { _ in events },
                                     loadMatcher: { SessionMatcher(sessions: $0, links: links) }, createdAt: { _ in [:] },
                                     clock: { now }, log: { _ in })
             s.reevaluate()
             return settings
         }
-        let first = AppSettings(defaults: UserDefaults(suiteName: suite)!)
+        let first = AppSettings(defaults: TestDefaults.make(suite: suite))
         first.sessionName = "old-prep"
         first.sessionPickManual = ManualChoice(session: "old-prep", targetKey: lena.occurrenceKey, at: ten)
         XCTAssertEqual(launch(now: at(5), events: [lena]).sessionName, "old-prep", "still Lena's call: the pick holds")
         let afterwards = launch(now: at(5), events: [meeting("omar", start: 20)])
         XCTAssertEqual(afterwards.sessionName, "old-prep", "another meeting without a session: kept, but no longer manual")
         XCTAssertNil(afterwards.sessionPickManual)
-        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
     }
 
     func testAFinishedPrepTakesTheSelectionOnlyForTheTargetOrWithNoTarget() {

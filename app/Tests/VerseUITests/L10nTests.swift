@@ -7,12 +7,7 @@ import XCTest
 /// `l10n-sync.sh` adds new keys to a catalog.
 @MainActor
 final class L10nTests: XCTestCase {
-    private func settingsDefaults() -> UserDefaults {
-        let name = "verse-l10n-tests-\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: name)!
-        d.removePersistentDomain(forName: name)
-        return d
-    }
+    private func settingsDefaults() -> UserDefaults { TestDefaults.make() }
 
     // MARK: Catalog and lookup
 
