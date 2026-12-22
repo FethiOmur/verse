@@ -66,3 +66,39 @@ recognizer would (see the module docstring). `score_twotrack.py` adds, per label
 (first `follow` event after the first off-card word was spoken), `first_sentence_ms` (first complete SAY line of the follow card),
 the card's point count and the `covered` events. Detection and first-sentence times assume the audio clock starts at `session_t0.t`
 (exact for `run_follow.py`).
+
+## Answer prompt replay (`run_answers.py`)
+
+Replays every turn of the other side of a recorded call through `verse_brain/runtime/answer_prompt.py` (one writer that first decides
+whether the owner is being asked, then writes one short card) and measures several arms: model, settings, pack, call type. It needs
+no engine and no audio, only a session folder with `transcript.jsonl` (and `events.jsonl` for the exact close times).
+
+```
+PY=../brain/.venv/bin/python
+$PY run_answers.py --config arms.json --baseline                                          # score the cards the recorded call showed
+$PY run_answers.py --config arms.json --out <private folder> --dry-run                    # fake answers: no network, no key, no cost
+$PY run_answers.py --config arms.json --out <private folder> --live --budget-usd 3 --turns 10    # paid
+$PY run_answers.py --config arms.json --out <private folder> --judge --live --budget-usd 2       # paid, blind judge over those cards
+```
+
+```json
+{"arms": [{"name": "opus", "session": "sessions/demo", "pack": "packs/demo", "call_type": "interview",
+           "model": "claude-opus-5-6", "effort": "low", "zero_thinking": true, "repeat": 2},
+          {"name": "haiku", "session": "sessions/demo", "pack": "packs/demo", "call_type": "interview",
+           "model": "claude-haiku-5-5", "thinking": "disabled"}],
+ "hedge": [["opus#1", "opus#2"], ["opus#1", "haiku"]],
+ "labels": ["cards.csv"], "labels_silent": ["silent.csv"], "labels_complete": ["demo"]}
+```
+
+- Optional per arm: `max_tokens`, `ask_words`, `window` (transcript turns sent), `start` and `turns` (a slice), `prompt` (a file that
+  replaces the system template). `pack` is a folder with `pack.md` and optionally `about.md`; the default is the session folder.
+- **Results hold transcript text.** `--out` must be outside every git checkout and is never overwritten: `<arm>.jsonl`, `summary.json`,
+  `judge.jsonl`. The terminal shows counts, times and money only. The session folder is only read.
+- Times count from the recorded close of the turn. A newer piece of the same utterance cancels a call that has no complete SAY line
+  yet; the cancelled call counts in time and cost. The calls run back to back, so the prompt cache never expires as it could in a long silence.
+- `hedge` computes from two finished runs what a second request started after T seconds would have saved. Two slow requests at the same
+  moment may share a cause, so for a repeat of the same model this is a best case. Retries after an error are not simulated.
+- Labels are CSV files: `session,turn,label,reply_wanted` for turns that got a card, `session,turn,missed,note` for silent turns that
+  wanted one. `labels_complete` names sessions in which every other turn was read and wants no reply; elsewhere a card on an unlabelled
+  turn is counted apart. All intervals are 95 %.
+- Prices are gross list prices. The output of a cancelled call is estimated, because its final usage never arrives.
