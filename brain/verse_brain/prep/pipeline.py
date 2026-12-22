@@ -521,6 +521,15 @@ def import_note(
     if final.exists() and from_session is None and old_meta.get("prep_note") != str(path):
         raise PrepError(f"{sid} exists and was not made from this note. For a new session add: --session-id {_free_name(out, sid)}; "
                         f"to replace what is prepared there: --from-session {sid}")
+    text = "\n".join(note.lines) + "\n"
+    own_note = path == (final / NOTE_FILE).resolve()
+    # the version of the file outside the session that was imported last; what differs from it in the session's note.md is his edit
+    file_sha = old_meta.get("prep_note_file_sha256") if own_note else sha256_text(text)
+    if from_session is None and (final / NOTE_FILE).is_file():
+        kept = sha256_text("\n".join(read_note(final / NOTE_FILE).lines) + "\n")
+        if kept not in (file_sha, old_meta.get("prep_note_file_sha256")):
+            raise PrepError(f"{final / NOTE_FILE} was edited after the import, and this import would overwrite the edits. To use the edited "
+                            f"note: --from-session {sid} without a file; to replace it with this file: give both the file and --from-session {sid}")
 
     call_file = final / CALL_FILE
     directives = _read_json(call_file)
@@ -544,16 +553,16 @@ def import_note(
     pack = render_note_pack(note, None if whole_pack else TOKEN_CAP, voice)
     problems = check_note(note)
     bank, facts, terms = bank_records(note), fact_records(note), term_records(note)
-    text = "\n".join(note.lines) + "\n"
     warnings = [f"L{p.line}: {p.text}" for p in note.problems] + list(note.nudges.warnings)
     if pack.left_out:
         warnings.append(f"the pack limit of {TOKEN_CAP} tokens: {len(pack.entries_out)} answers are not in the pack and "
                         f"{len(pack.left_out) - len(pack.entries_out)} other parts are shortened or left out (listed in review.md)")
     if not whole_pack and pack.tokens > TOKEN_CAP:
-        warnings.append(f"the pack has about {pack.tokens} tokens, more than {TOKEN_CAP}: facts, rules and positions are never cut")
-    own_note = path == (final / NOTE_FILE).resolve()
+        warnings.append(f"the pack has about {pack.tokens} tokens, more than {TOKEN_CAP}: facts, rules, positions, your questions and your update "
+                        "are never cut")
     meta = {
         "session_id": sid, "created_at": now.isoformat(timespec="seconds"), "prep_note": old_meta.get("prep_note", str(path)) if own_note else str(path),
+        "prep_note_file_sha256": file_sha,
         "repos": [], "languages": [note.language], "prep_model": None, "prep_usage": Usage().as_dict(), "prep_spend_usd": 0, "budget_usd": 0,
         "sections": [], "dropped_unsourced_points": 0, "warnings": warnings, "pack_format": PACK_FORMAT,
         "stats": {

@@ -9,7 +9,7 @@ they stay in `note.md` and out of the pack: the "How to read this note" paragrap
 (runtime/answer_prompt.py). It only warns: the text is his.
 
 `render_note_pack` writes the whole note, or, with a budget, what fits, and then says what it left out. Meeting, rules, facts,
-positions, his update and his way of speaking are never cut.
+positions, his questions, his update and his way of speaking are never cut.
 """
 
 from __future__ import annotations
@@ -264,10 +264,14 @@ def _never_item(p: _Para) -> Rule:
 
 _LABELS = "Why they ask|Answer|Points|Follow-ups?|Fallback"
 _BLOCK_LABEL = re.compile(rf"^\s*({_LABELS})\s*:\s*|(?<=[\"”'’.!?;)])\s+(Points|Follow-ups?|Fallback)\s*:\s*")
-# "OWNER TO CONFIRM: <fact>" marks something he has not confirmed. It is never spoken: the marker with a colon becomes a rule through
-# ground.do_not_say, one inside a sentence ("The date is OWNER TO CONFIRM") through `_without_markers`.
+# "OWNER TO CONFIRM: <fact>" marks something he has not confirmed. It is never spoken: `_without_markers` takes its sentence out of
+# every line he could say. The marker with a colon becomes a rule through ground.do_not_say, one inside a sentence ("The date is
+# OWNER TO CONFIRM") there. "OWNER TO SUPPLY" names a gap and no value, so outside the answers it may stay.
 _MARKER = re.compile(r"\bOWNER TO (CONFIRM|SUPPLY)\b(:?)")
-_FOLLOW_UP_MARKER = re.compile(r"\bOWNER TO (?:CONFIRM|SUPPLY)\b.*?(?:[.;,]?\s*fallback:\s*|\.(?=\s|$)|$)", re.IGNORECASE)
+_CONFIRM_MARKER = re.compile(r"\bOWNER TO CONFIRM\b(:?)")
+# an unconfirmed answer to a follow-up question together with the label of its fallback, which then is the answer
+_FOLLOW_UP_FALLBACK = re.compile(r"((?<=[.?!])[\"'”’]+)?(?:[^.?!]|\.(?=\d))*\bOWNER TO (?:CONFIRM|SUPPLY)\b[^?]*?\bfallback:\s*", re.IGNORECASE)
+_QUOTE_END = re.compile(r"(?:(?<=[.!?…])['’]|(?<=\S)[\"”])(?=\s|$)")
 
 
 def _segments(body: list[tuple[int, str]]) -> dict[str, list[Item]]:
@@ -281,7 +285,7 @@ def _segments(body: list[tuple[int, str]]) -> dict[str, list[Item]]:
         while rest is not None:
             m = _BLOCK_LABEL.search(rest)
             if m and m.group(2) == "Fallback" and label == "Follow-ups":
-                m = None                              # a follow-up's own fallback is its answer (`_FOLLOW_UP_MARKER`)
+                m = None                              # a follow-up's own fallback is its answer (`_FOLLOW_UP_FALLBACK`)
             text, rest, nxt = (rest[: m.start()], rest[m.end():], (m.group(1) or m.group(2))) if m else (rest, None, None)
             pieces = out.setdefault(label, [])
             b = _BULLET.match(text)
@@ -354,15 +358,25 @@ def _first_sentence(text: str) -> str:
     return text
 
 
-def _without_markers(sentences: list[str], line: int, rules: list[Rule]) -> list[str]:
+def _marked(text: str) -> tuple[str, bool]:
+    """(what a marker names, whether it was cut). ground.py reads whole lines, so for a marker in a quotation it also takes what
+    follows the quotation; that is the next part of the block and not forbidden."""
+    end = next((m.start() for m in _QUOTE_END.finditer(text) if not _in_quotes(text[: m.start()])), None)
+    return (text, False) if end is None else (text[:end], bool(text[end + 1:].strip(" .")))
+
+
+def _without_markers(sentences: list[str], line: int, rules: list[Rule], marker: re.Pattern = _MARKER) -> list[str]:
     """The sentences without those that hold an OWNER TO CONFIRM marker; what such a sentence is about is added to `rules`."""
     out: list[str] = []
     for s in sentences:
-        m = _MARKER.search(s)
+        m = marker.search(s)
         if m is None:
             out.append(s)
             continue
-        before, after = re.sub(r"\s+(?:is|are)$", "", s[: m.start()].strip(" ,;:")), s[m.end():].strip(" ,;.")
+        before, after = _BLOCK_LABEL.sub("", s[: m.start()]).strip(" ,;:"), s[m.end():].strip(" ,;.")
+        if after.startswith(")"):                     # "(OWNER TO CONFIRM)" goes, "(the reason, OWNER TO CONFIRM)" keeps its words
+            before, after = before[:-1] if before.endswith("(") else before + ")", after[1:].strip(" ,;.")
+        before, after = re.sub(r"\s+(?:is|are)$", "", before.lstrip("\"'“‘").strip()), _marked(after)[0].strip(" ,;.")
         about = ", ".join(x for x in (before, after) if x)
         if about and (before or m.group() != "OWNER TO CONFIRM:"):
             rules.append(Rule(about, line, unconfirmed=True))
@@ -385,29 +399,37 @@ def _entry(question: str, body: list[tuple[int, str]], rules: list[Rule]) -> tup
     answer = _strip_sources(" ".join(p.text for p in seg["Answer"]), sources)
     q = _quoted(answer.strip())
     if q is not None:
-        opener, more = q
-        points = spoken([Item(more, line)])
+        opener, points = " ".join(spoken([Item(q[0], line)])) if _MARKER.search(q[0]) else q[0], spoken([Item(q[1], line)])
     else:
         said = spoken([Item(answer, line)])
         opener, points = (said[0], said[1:]) if said else ("", [])
     opener = _flat(opener.replace(_CUT, " "))
-    if not opener:
-        return None, "its answer is empty", []
     given = seg.get("Points", [])
     # one paragraph of points is cut into sentences; a list of points is already cut
     points += spoken(given) if len(given) < 2 else [t for p in given if (t := " ".join(spoken([p])))]
     follow = _strip_sources(" ".join(p.text for p in seg.get("Follow-ups", [])), sources)
-    follow = _FOLLOW_UP_MARKER.sub("", follow)
+    follow_ups = _follow_ups(_FOLLOW_UP_FALLBACK.sub(r"\1 ", follow))
+    for f in follow_ups:
+        if _MARKER.search(f"{f.question} {f.answer}"):
+            f.question, f.answer = (" ".join(_without_markers(_sentences(x), line, rules if _CONFIRM_MARKER.search(x) else []))
+                                    for x in (f.question, f.answer))
     fallback: list[str] = []
     for p in seg.get("Fallback", []):                 # its quotation; what follows the quotation is a point again
         fq = _quoted(_strip_sources(p.text, sources).strip())
         said = _flat((fq[0] if fq else p.text).replace(_CUT, " "))
-        if said.rstrip(".") not in opener:
+        if _MARKER.search(said):
+            said = " ".join(_without_markers(_sentences(said), p.line, rules))
+        if said and said.rstrip(".") not in opener:
             fallback.append(said)
         points += spoken([Item(fq[1], p.line)]) if fq else []
+    if not opener and fallback:                       # the answer is not confirmed, so he says what he prepared for that case
+        opener, fallback = " ".join(fallback), []
+    if not opener:
+        return None, "its answer is not confirmed yet" if _MARKER.search(answer) else "its answer is empty", []
     for p in seg.get("Why they ask", []):
         _strip_sources(p.text, sources)
-    return Entry(question, opener, points, _follow_ups(follow), " ".join(fallback), sources, line), "", seg.get("", [])
+    follow_ups = [f for f in follow_ups if f.question or f.answer]
+    return Entry(question, opener, points, follow_ups, " ".join(fallback), sources, line), "", seg.get("", [])
 
 
 # ------------------------------------------------------------------------------------------------------------ the parser
@@ -423,7 +445,8 @@ def parse_note(text: str) -> Note:
         no = int(r["ref"].removeprefix("prep:L"))
         # a marker with a `Fallback:` has its remedy there; what ground.py took for one is then the text around it
         instead = "" if re.search(r"\bfallback:", raw[no - 1], re.IGNORECASE) else r.get("instead", "")
-        rules.append(Rule(r["text"], no, instead, True))
+        fact, cut = _marked(r["text"])
+        rules.append(Rule(fact, no, "" if cut else _marked(instead)[0], True))
 
     section, title, title_line = "header", "", 0
     part = ""                                         # the `###` heading inside My update
@@ -436,13 +459,22 @@ def parse_note(text: str) -> Note:
             note.topics.append(topic)
         return topic
 
+    def stated(text: str, line: int, marker: re.Pattern = _CONFIRM_MARKER) -> str:
+        """Text that goes into the pack as it is, without its sources and without what he has not confirmed. A table is left whole:
+        it has no sentences, and one marked cell would forbid all others."""
+        text = _strip_sources(text)
+        if marker.search(text) and not text.lstrip().startswith("|"):
+            text = " ".join(_without_markers(_sentences(text), line, rules, marker))
+        return _flat(text.replace(_CUT, " "))
+
     def put(kind: str, p: _Para) -> None:
-        item = Item(_flat(_strip_sources(p.text).replace(_CUT, " ")), p.line)
-        if not item.text:
-            return
         if kind == NEVER:
             rules.append(_never_item(p))
-        elif kind == TERMS:
+            return
+        item = Item(stated(p.text, p.line), p.line)
+        if not item.text:
+            return
+        if kind == TERMS:
             term, colon, line = item.text.partition(": ")
             if not colon:
                 note.problems.append(Problem(p.line, "unread", "a term needs the form `term: what it means`"))
@@ -496,7 +528,7 @@ def parse_note(text: str) -> Note:
             entry, why, loose = _entry(_flat(q.group(1)), body, rules)
             if entry is None:
                 note.problems.append(Problem(no, "unread", f"this question block could not be read and is kept as plain text: {why}"))
-                kept = " ".join(_flat(_strip_sources(x).replace(_CUT, " ")) for _, x in body if x.strip())
+                kept = stated("\n".join(x for _, x in body), no, _MARKER)
                 in_topic().blocks.append(Item(_flat(f"{q.group(1)} {kept}"), no))
             else:
                 entry.id = f"b{len(note.entries) + 1:03d}"
@@ -507,7 +539,7 @@ def parse_note(text: str) -> Note:
                     in_topic().blocks.append(entry)
                 for x in loose:
                     note.problems.append(Problem(x.line, "unread", "text before `Answer:` without a label is kept as plain text"))
-                    in_topic().blocks.append(Item(_flat(_strip_sources(x.text)), x.line))
+                    in_topic().blocks.append(Item(stated(x.text, x.line), x.line))
         elif len(h.group(1)) == 1 and not note.title and section == "header":
             note.title = h.group(2)
             take(body)
@@ -649,7 +681,8 @@ def _entry_lines(e: Entry, level: int = FULL) -> list[str]:
 def render_note_pack(note: Note, budget: int | None = None, voice: str | None = None) -> NotePack:
     """The pack of a note. Without a budget it holds the whole note. With one (tokens, estimated), answers are shortened from the end
     of the note, and an answer in one sentence is kept as long as possible: first the follow-ups go, then all points but one, then the
-    plain text of the topics, then the last point, and only then whole answers. Whatever goes is listed in `left_out`."""
+    plain text of the topics, then the last point, and only then whole answers. Whatever goes is listed in `left_out`.
+    His own questions are never shortened, also not a "Do you have questions for us?" block: its points are the questions."""
     level: dict[int, int] = {}                        # id(block) -> level; a block that is not listed is complete
 
     def render() -> str:
@@ -685,9 +718,9 @@ def render_note_pack(note: Note, budget: int | None = None, voice: str | None = 
     text = render()
     if budget is not None and estimate_tokens(text) > budget:
         topic_blocks = [b for t in note.topics for b in t.blocks]
-        prose = [b for b in topic_blocks if isinstance(b, Item)]
-        steps = [(b, lv) for lv in (NO_FOLLOW_UPS, ONE_POINT) for b in reversed(note.entries)]
-        steps += [(b, OUT) for b in reversed(prose)] + [(b, lv) for lv in (ANSWER_ONLY, OUT) for b in reversed(note.entries)]
+        prose, answers = [b for b in topic_blocks if isinstance(b, Item)], [b for b in topic_blocks if isinstance(b, Entry)]
+        steps = [(b, lv) for lv in (NO_FOLLOW_UPS, ONE_POINT) for b in reversed(answers)]
+        steps += [(b, OUT) for b in reversed(prose)] + [(b, lv) for lv in (ANSWER_ONLY, OUT) for b in reversed(answers)]
         limit, size = int(budget * CHARS_PER_TOKEN), len(text)
 
         def chars(b: Entry | Item, lv: int) -> int:
@@ -700,7 +733,7 @@ def render_note_pack(note: Note, budget: int | None = None, voice: str | None = 
             level[id(b)] = lv
         text = render()
 
-    cut = [(b, level[id(b)]) for b in [*(b for t in note.topics for b in t.blocks), *note.my_questions] if id(b) in level
+    cut = [(b, level[id(b)]) for t in note.topics for b in t.blocks if id(b) in level
            and not (isinstance(b, Entry) and _entry_lines(b, level[id(b)]) == _entry_lines(b))]
     cut.sort(key=lambda x: x[0].line)
     left = [f"L{b.line}: {_short(b.question if isinstance(b, Entry) else b.text)} ({_CUT_LABEL[lv]})" for b, lv in cut]

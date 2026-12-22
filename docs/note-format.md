@@ -67,7 +67,7 @@ Follow-ups: When can we launch? 'After the pilot, in two weeks.' Who tests it? '
 | `### Q:` | `Answer:` is needed. Its quoted text is what you say first. `Points:` is one line of sentences or a list. `Follow-ups:` are questions, each with its answer. `Fallback:` is what to say when you do not know. |
 | `Why they ask:` | For you. It does not reach the live model. |
 | `(source: ...)` | For checking. It is removed from every spoken line and kept in the session's `bank.jsonl`. |
-| `OWNER TO CONFIRM: <fact>; <what to say instead>` | The fact is never stated until you confirm it. |
+| `OWNER TO CONFIRM: <fact>; <what to say instead>` | The fact is never stated until you confirm it: its sentence is left out wherever it stands (only a table is kept as it is), and the fact becomes a "do not say" rule. When a whole answer is marked, its `Fallback:` is said instead; without one the block is reported. |
 | `### Nudge:` | A reminder that comes up at its moment, see `brain/verse_brain/prep/nudges.py`. |
 
 Notes without these sections still work: labels above the first `##`, such as `Confirmed facts (...):`, `Fixed positions:` and `How I speak today:`,
@@ -89,8 +89,12 @@ The import lists every line that breaks one. It only warns and never changes the
 A session folder, named after the title and the date of the meeting (`--session-id` sets another name): `note.md`, `pack.md`, `bank.jsonl`,
 `facts.jsonl`, `glossary.jsonl`, `snippets.jsonl`, `nudges.jsonl` when there are any, `review.md`, `meta.json`, and `call_type` in `call.json`.
 
-`pack.md` is what the live model reads. It is limited to about 12,000 tokens. Facts, rules, positions, your questions and your update always stay.
+`pack.md` is what the live model reads. It is limited to about 12,000 tokens. Facts, rules, positions, your questions
+(a "Do you have questions for us?" block too) and your update always stay.
 When the rest is too long, follow-up questions go first, then further points, and a whole answer only when nothing else is left.
 `review.md` lists everything that was shortened or left out.
+
+To change a prepared session, edit its `note.md` and import with `--from-session S`. After such an edit, importing the original file again stops
+with an error, so the edit is not lost. To replace the edited note on purpose, give both: `import NOTE.md --from-session S`.
 
 A session that already has a transcript is never changed. Import the note under a new name instead.

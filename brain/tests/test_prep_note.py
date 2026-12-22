@@ -178,6 +178,35 @@ def test_an_unconfirmed_fact_is_a_rule_and_never_a_spoken_line():
     assert "OWNER TO" not in N.render_note_pack(n).text
 
 
+@pytest.mark.parametrize("body, opener, rule", [
+    ('Answer: "It works. We have 50 users (OWNER TO CONFIRM)."', "It works.", "We have 50 users"),
+    ('Answer: "The count is OWNER TO CONFIRM." Fallback: "I will look it up."', "I will look it up.", "The count"),
+    ('Answer: "OWNER TO CONFIRM: we have 50 users." Points: It works.', None, "we have 50 users"),
+    ("Answer: OWNER TO CONFIRM: we have 50 users; say several. It works.", "It works.", "we have 50 users"),
+    ('Answer: "It works." Fallback: "Maybe 50 users, OWNER TO CONFIRM."', "It works.", "Maybe 50 users"),
+    ("Answer: \"It works.\"\nFollow-ups: How many? 'We have 50 users (OWNER TO CONFIRM).' Is it open? 'No.'", "It works.", "We have 50 users"),
+])
+def test_an_unconfirmed_answer_is_never_what_he_says(body, opener, rule):
+    n = N.parse_note(f"# T\n\n### Q: How many?\n{body}\n")
+    pack = N.render_note_pack(n).text
+    assert [e.opener for e in n.entries] == ([opener] if opener else [])
+    assert [r.text.rstrip(".") for r in n.never_say] == [rule]
+    rest = [ln for ln in pack.splitlines() if not ln.startswith("- unconfirmed: ")]
+    assert "OWNER TO" not in pack and "50" not in "\n".join(rest) and "50" not in json.dumps(N.bank_records(n))
+    if opener is None:          # no answer is left: he is told, and the rest of the block stays
+        assert "not confirmed" in n.problems[0].text and "It works." in "\n".join(rest)
+    if "Is it open?" in body:
+        assert [(f.question, f.answer) for f in n.entries[0].follow_ups] == [("How many?", ""), ("Is it open?", "No.")]
+
+
+@pytest.mark.parametrize("section", ["Facts", "Positions", "Meeting", "How I speak", "My questions", "My update", "The import tool"])
+def test_an_unconfirmed_line_of_a_section_is_a_rule_only(section):
+    n = N.parse_note(f"# T\n\n## {section}\n- OWNER TO CONFIRM: 50 users; say several\n- The date is OWNER TO CONFIRM. It works.\n")
+    pack = N.render_note_pack(n).text
+    assert [(r.text, r.instead) for r in n.never_say] == [("50 users", "say several"), ("The date", "")]
+    assert "OWNER TO" not in pack and pack.count("50 users") == 1 and "It works." in pack and "50" not in json.dumps(N.fact_records(n))
+
+
 def test_a_block_that_cannot_be_read_stays_as_text_and_is_reported_with_its_line():
     n = N.parse_note(LABELLED)
     assert (n.q_blocks, len(n.entries)) == (2, 1)
@@ -230,6 +259,16 @@ def test_a_budget_keeps_facts_rules_and_answers_longest_and_names_what_it_cut(n,
     assert absent == pack.entries_out and bool(absent) == answers_lost
     changed = [e for e in note.entries if any(ln not in pack.text for ln in N._entry_lines(e))]
     assert {f"L{e.line}" for e in changed} <= {x.split(":")[0] for x in pack.left_out}
+
+
+@pytest.mark.parametrize("n", [150, 700])
+def test_his_questions_for_them_are_never_cut(n):
+    note = N.parse_note(long_note(n) + "\n### Q: Do you have questions for us?\nAnswer: \"Yes, two.\"\nPoints:\n- Who will use it first?\n"
+                        "- Who decides?\nFollow-ups: Anything else? 'Not today.'\n")
+    pack = N.render_note_pack(note, TOKEN_CAP)
+    asked = note.entries[-1]
+    assert pack.tokens <= TOKEN_CAP and pack.left_out and len(asked.points) == 2
+    assert "\n".join(N._entry_lines(asked)) in pack.text and asked.id not in pack.entries_out
 
 
 def test_same_note_same_bytes():
@@ -331,6 +370,28 @@ def test_a_prepared_session_is_imported_again_from_its_own_note(tmp_path):
     assert json.loads((folder / "call.json").read_text()) == {"call_type": "private", "card_lines": 2}
     assert (folder / "brief.md").read_text() == "earlier" and not (folder / "nudges.jsonl").exists()
     assert json.loads((folder / "meta.json").read_text())["prep_note"] == str(note)
+
+
+def test_his_edits_in_the_session_are_not_overwritten_by_the_original_file(tmp_path):
+    note = write(tmp_path, SECTIONED)
+    folder = import_note(note, tmp_path, now=NOW).folder
+    write(tmp_path, SECTIONED.replace("one release", "two releases"))
+    import_note(note, tmp_path, now=NOW)                        # the file changed and the session did not: a normal second import
+    edited = SECTIONED.replace("ready for the pilot", "done")
+    (folder / "note.md").write_text(edited)
+    for again in (False, True):                                 # before and after the edit was imported, also a second time
+        if again:
+            import_note(None, tmp_path, from_session=folder.name, now=NOW)
+            import_note(None, tmp_path, from_session=folder.name, now=NOW)
+        before = tree(folder)
+        with pytest.raises(PrepError, match=f"was edited after the import.*--from-session {folder.name}"):
+            import_note(note, tmp_path, now=NOW)
+        assert tree(folder) == before
+    write(tmp_path, edited)                                     # the same text on both sides: nothing to lose
+    import_note(note, tmp_path, now=NOW)
+    (folder / "note.md").write_text(SECTIONED)
+    import_note(note, tmp_path, from_session=folder.name, now=NOW)
+    assert (folder / "note.md").read_text() == edited           # replaced on request
 
 
 def test_a_session_from_another_note_is_only_replaced_on_request(tmp_path):
