@@ -3,7 +3,8 @@
 Display lines (`SAY: ...`, `- ...`) are forwarded as soon as their start cannot be a control token. Control lines
 (`BANK: <id>|none`, `KIND: question|statement`, `OPENER_OK`, `OPENER_WRONG`) are held until complete and reported through `on_control`, never
 forwarded as text. With `hold_first_line`, nothing is forwarded until the first line is complete (D: the opener
-verdict must reach Swift before any D text).
+verdict must reach Swift before any D text). With `hide_refs`, the sources a model cites ("(b012)", "(prep:L14, f010)") never reach
+the text: `split_refs` takes them out before a line, or a part of it, is forwarded.
 """
 
 from __future__ import annotations
@@ -67,22 +68,59 @@ def is_meta(line: str) -> bool:
     return bool(_META.search(_after_marker(line)))
 
 
+# The sources a model writes behind a line: ids of the pack (`f010`, `b012`, `g003`, `m201`, `s001`, `u001`), `prep:L14`, `me:m412`,
+# `lib:c14d315`. Lower case and exactly three digits, so "(AB-1234)", "(M4)" and "(2 weeks)" stay.
+_REF = r"(?:\b(?:prep|me|lib|vault|commit):[^\s,;()\[\]]+|\b[bfgmsu]\d{3}\b)"
+_NO_REF = r"(?i:none|no source(?: in (?:the )?pack)?)"       # what it writes there when it has no source
+_REF_PARTS = re.compile(
+    # brackets that name a source, whatever else stands in them; the closing one may be missing when the answer was cut off
+    rf"\s*[(\[][^()\[\]]*{_REF}[^()\[\]]*(?:[)\]]|$)"
+    rf"|\s*[(\[]\s*(?:transcript|{_NO_REF})\s*[)\]]"
+    # a source without brackets, and the bank verdict written behind the line instead of on its own
+    r"|\s*\b(?:prep:L\d+|me:m\d+|lib:[0-9a-f]{6,})\b(?:\s*[,;]\s*(?:prep:L\d+|me:m\d+|lib:[0-9a-f]{6,})\b)*"
+    r"|\s*\|\s*BANK:.*$")
+_REF_ID = re.compile(rf"{_REF}|\btranscript\b")
+_LAST_WORD = re.compile(r"[\s,;]+\S*$")
+_OPEN_PART = re.compile(r"[\s,;]*(?:\|.*|[(\[][^()\[\]]*)$")
+
+
+def split_refs(line: str) -> tuple[str, list[str]]:
+    """`line` as he may read it, and the sources it cited, in order and once each: "- It cut entry time (prep:L14, f010)." ->
+    ("- It cut entry time.", ["prep:L14", "f010"]). Other brackets ("(2 weeks)") stay."""
+    refs: list[str] = []
+
+    def take(m: re.Match[str]) -> str:
+        refs.extend(r for r in _REF_ID.findall(m.group(0)) if r not in refs)
+        return ""
+
+    return _REF_PARTS.sub(take, line).rstrip(), refs
+
+
+def _settled(partial: str) -> str:
+    """The part of an unfinished line that `split_refs` will leave as it is whatever comes next: without its last word (it may be
+    the start of a source) and without a bracket that is still open."""
+    return split_refs(_OPEN_PART.sub("", _LAST_WORD.sub("", partial)))[0]
+
+
 class LineAssembler:
     def __init__(self, on_text: Callable[[str, bool, str], None], on_control: Callable[[str], None],
                  hold_first_line: bool = False, on_sentinel: Callable[[str], None] | None = None,
-                 on_drop: Callable[[str], None] | None = None) -> None:
+                 on_drop: Callable[[str], None] | None = None, hide_refs: bool = False) -> None:
         """on_text(chunk, line_done, full_line_so_far); on_control(line); on_sentinel(line) for a dropped sentinel; `on_drop(line)`
         for a point line that talks about the preparation (`is_meta`): a "- " line is held until it is complete when `on_drop` is set,
-        so that such a line can be dropped before anything of it is shown."""
+        so that such a line can be dropped before anything of it is shown. `hide_refs`: the forwarded text and `full_line` come
+        without the sources the line cites (`split_refs`); `refs` holds those of the line that was just completed."""
+        self._hide_refs = hide_refs
+        self.refs: list[str] = []
         self._on_drop = on_drop
         self._on_sentinel = on_sentinel
         self._on_text = on_text
         self._on_control = on_control
         self._cur = ""          # current line, all of it
-        self._sent = 0          # chars of the current line already forwarded
+        self._sent = 0          # chars of the current line already forwarded (of its shown text with `hide_refs`)
         self._mode: str | None = None  # None = undecided, "ctrl", "text"
         self._hold = hold_first_line
-        self.lines: list[str] = []
+        self.lines: list[str] = []            # as the model wrote them
 
     def _classify(self) -> None:
         s = self._cur.lstrip()
@@ -98,10 +136,13 @@ class LineAssembler:
     def _forward_partial(self) -> None:
         if self._on_drop is not None and self._cur.lstrip().startswith("- "):
             return                    # a point is shown whole, once it is known not to be about the preparation
-        if self._mode == "text" and not self._hold and self._sent < len(self._cur) and not could_become_sentinel(self._cur):
-            chunk = self._cur[self._sent:]
-            self._sent = len(self._cur)
-            self._on_text(chunk, False, self._cur)
+        if self._mode != "text" or self._hold:
+            return
+        cur = _settled(self._cur) if self._hide_refs else self._cur
+        if self._sent < len(cur) and not could_become_sentinel(cur):
+            chunk = cur[self._sent:]
+            self._sent = len(cur)
+            self._on_text(chunk, False, cur)
 
     def _finish_line(self) -> None:
         line = self._cur.strip()
@@ -116,6 +157,12 @@ class LineAssembler:
             if self._hold:
                 self._release_hold()
             return
+        if self._hide_refs:
+            cur, self.refs = split_refs(cur)
+            text = cur.strip()
+            if text != line and not _after_marker(text):
+                return                    # nothing but a source: there is no line to show
+            line = text
         if is_sentinel(line):
             # "NONE" and friends: nothing of the line was forwarded (it was held while it could still be one). The
             # first-line hold stays: the next line is the first one that counts.

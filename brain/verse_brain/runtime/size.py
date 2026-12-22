@@ -7,8 +7,10 @@ cannot put more on the screen than the class allows.
     short   small talk, a greeting, a logistics check ("can you hear me?", "are you ready?"): the SAY line only, no points;
             the deep tier (D) is not fired.
     normal  an ordinary question: SAY (<= 20 words) and one or two points. This is the shape of every card before the classes.
-    deep    "walk me through", "tell me about", "how did you design ...", a behavioural question, or a long multi-part
-            question: a longer SAY (<= 32 words) and the full set of points (F two, D up to four).
+    deep    "walk me through", "tell me about", "how did you design ...", a behavioural question:
+            a longer SAY (<= 32 words) and the full set of points (F two, D up to four).
+
+The length of a turn never makes its card bigger: people who talk for long are mostly explaining, not asking for more.
 
 The class is a lexicon, not a model: a question matches `deep` first (a turn that holds a greeting AND a real question is a real
 question), then `short` (only for turns of <= SHORT_MAX_WORDS words, and only when the whole turn is the phrase: once the matched
@@ -24,7 +26,6 @@ from dataclasses import dataclass
 SIZES = ("short", "normal", "deep")
 SHORT_MAX_WORDS = 10          # a turn longer than this is never small talk
 SHORT_ANY_WORDS = 3           # ... and one this short ("right?", "okay?") always is
-DEEP_MIN_WORDS = 28           # a question this long asks for several things at once
 
 
 @dataclass(frozen=True)
@@ -146,7 +147,7 @@ def card_size(text: str, lang: str = "en") -> str:  # noqa: ARG001 - the lexicon
     if not words:
         return "normal"
     flat = " ".join(words)
-    if _DEEP.search(flat) or len(words) >= DEEP_MIN_WORDS:
+    if _DEEP.search(flat):
         return "deep"
     if len(words) <= SHORT_ANY_WORDS:
         return "short"

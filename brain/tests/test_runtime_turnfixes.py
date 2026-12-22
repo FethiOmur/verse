@@ -14,7 +14,7 @@ import asyncio
 import pytest
 from test_runtime_helpers import DEEP_OK, FAST_OK, lines_script, make, partial, run, settle, start, turn
 
-from verse_brain.runtime.lines import LineAssembler, is_sentinel
+from verse_brain.runtime.lines import LineAssembler, is_sentinel, split_refs
 
 STATEMENT = "i will be taking notes during the call, i hope that is not distracting"
 
@@ -63,6 +63,42 @@ def test_is_sentinel_true(line):
                                   "NONE: no wait", "", "SAY:", "-", "I handled none of the billing."])
 def test_is_sentinel_false(line):
     assert not is_sentinel(line)
+
+
+@pytest.mark.parametrize("line,text,refs", [
+    ("- It cut entry time (prep:L14)", "- It cut entry time", ["prep:L14"]),
+    ("- It cut entry time (f010, b003).", "- It cut entry time.", ["f010", "b003"]),
+    ("SAY: I led it. (b012)", "SAY: I led it.", ["b012"]),
+    ("- I live near Turin [me:m412]", "- I live near Turin", ["me:m412"]),
+    ("- I can travel. me:m602, me:m603", "- I can travel.", ["me:m602", "me:m603"]),
+    ("- I profile first (lib:c14d315).", "- I profile first.", ["lib:c14d315"]),
+    ("- We agreed on it (transcript)", "- We agreed on it", ["transcript"]),
+    ("- One glossary term (g003, transcript) in the middle", "- One glossary term in the middle", ["g003", "transcript"]),
+    ("- Same source twice (m201; m201)", "- Same source twice", ["m201"]),
+    ("- A snippet (s001)", "- A snippet", ["s001"]),
+    ("- Mixed (prep:b001, b014)", "- Mixed", ["prep:b001", "b014"]),
+    ("- Merged in spring (in May, per b007) and live", "- Merged in spring and live", ["b007"]),
+    ("- Cut off by the limit (prep:L1", "- Cut off by the limit", ["prep:L1"]),
+    ("- Common knowledge (no source in pack)", "- Common knowledge", []),
+    ("- Common knowledge (none)", "- Common knowledge", []),
+    ("SAY: About eighty. | BANK: b013", "SAY: About eighty.", ["b013"]),
+    ("SAY: About eighty. | BANK: none", "SAY: About eighty.", []),
+    ("- It took a sprint (2 weeks)", "- It took a sprint (2 weeks)", []),
+    ("- See the ticket (AB-1476) and the M4 (16 GB)", "- See the ticket (AB-1476) and the M4 (16 GB)", []),
+    ("- We cut it a lot (time:20 now, 45 before)", "- We cut it a lot (time:20 now, 45 before)", []),
+    ("- For me: none of it (not one) | all fine", "- For me: none of it (not one) | all fine", []),
+])
+def test_split_refs(line, text, refs):
+    assert split_refs(line) == (text, refs)
+    # streamed in pieces of any size, no part of a source is ever forwarded
+    for size in (1, 3, 8):
+        got = []
+        a = LineAssembler(lambda c, d, ln: got.append(c), lambda c: None, hide_refs=True)
+        for i in range(0, len(line), size):
+            a.feed(line[i:i + size])
+            assert text.startswith("".join(got).rstrip())
+        a.close()
+        assert "".join(got) == text and a.refs == refs
 
 
 def feed_chunks(chunks: list[str], hold_first_line=False):
@@ -186,7 +222,7 @@ def test_deep_tier_never_shows_a_sentinel():
         return em
 
     em = run(go())
-    assert shown(em, "D") == ["- Lantern ran on supplier invoices (prep:L13)"]
+    assert shown(em, "D") == ["- Lantern ran on supplier invoices"]
 
 
 def test_speculative_answer_never_shows_a_sentinel():
@@ -309,7 +345,8 @@ def test_late_hit_after_the_probe_escalated_does_not_answer_twice():
     assert em.of("metric", stage="verdict_check", why="moot")
 
 
-def test_late_hit_after_an_acknowledgement_was_shown_does_not_add_a_second_answer():
+def test_late_hit_after_a_statement_verdict_answers_once():
+    """The probe called it a statement and wrote a line anyway: none of it is on screen, so the prepared answer still comes."""
     async def go():
         fe = FakeEmbedder(PARA, delay=0.5)
         b, t, em = embed_make(fe, late_responder("KIND: statement\nSAY: Thanks, noted."))
@@ -320,9 +357,9 @@ def test_late_hit_after_an_acknowledgement_was_shown_does_not_add_a_second_answe
         return t, em
 
     t, em = run(go())
-    assert len(f_calls(t)) == 1
-    assert shown(em, "F") == ["SAY: Thanks, noted."]
-    assert em.of("metric", stage="late_hit_ignored", reason="ack_shown")
+    assert len([c for c in f_calls(t) if "STATEMENT CHECK" not in c.tail]) == 1
+    assert em.of("metric", stage="late_hit_rescue")
+    assert "Thanks, noted." not in all_text(em) and shown(em, "F")[0] == "SAY: Sure, here is the short version."
 
 
 def test_late_hit_outside_the_window_is_ignored():
@@ -338,7 +375,7 @@ def test_late_hit_outside_the_window_is_ignored():
 
     t, em = run(go())
     # an 8-word fragment gets the statement probe (engine LONG_FRAGMENT_WORDS); the late hit adds no answer to it
-    assert all("STATEMENT CHECK" in c.tail for c in f_calls(t)) and all(e.get("ack") for e in em.of("delta"))
+    assert all("STATEMENT CHECK" in c.tail for c in f_calls(t)) and not em.of("delta")
     assert em.of("metric", stage="late_hit_ignored", reason="window")
 
 
@@ -355,7 +392,7 @@ def test_late_hit_is_ignored_once_a_newer_turn_started():
 
     t, em = run(go())
     # an 8-word fragment gets the statement probe (engine LONG_FRAGMENT_WORDS); the late hit adds no answer to it
-    assert all("STATEMENT CHECK" in c.tail for c in f_calls(t)) and all(e.get("ack") for e in em.of("delta"))
+    assert all("STATEMENT CHECK" in c.tail for c in f_calls(t)) and not em.of("delta")
     assert em.of("metric", stage="late_hit_ignored", reason="newer_turn")
 
 

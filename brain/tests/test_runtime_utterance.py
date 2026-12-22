@@ -3,7 +3,8 @@
 - A remote `turn` with `continues` answers the joined text of the chain (previous pieces, then this one) as the current question;
   the previous piece's unfinished calls are discarded and never reach the app. Without the field nothing changes.
 - A `fragment` turn of 8 or more words goes to the statement probe instead of being dropped.
-- A statement acknowledgement line is a `delta` with `ack: true` and a `card{kind:"ack"}` event.
+- A statement never puts a card on screen; each piece keeps its own kind, and only an unanswered question carries over.
+- The sources a line cites go to `card_done.refs`, never to the screen.
 - In prepared mode the statement probe needs 5 words (a short turn with a bank hit is still answered).
 - events.jsonl records owner turns, the new turn fields and every dropped call with its reason.
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
 from test_runtime_helpers import DEEP_OK, FAST_OK, lines_script, make, session_copy, settle, run
 
 from verse_brain.runtime.fake import Script
@@ -219,37 +221,19 @@ def test_a_short_fragment_is_still_dropped(tmp_path, monkeypatch):
     assert [r for r in events_of(sdir, "card_suppressed") if r["reason"] == "fragment"]
 
 
-# ---------------------------------------------------------------- 3. acknowledgement lines
-def test_an_acknowledgement_is_marked_and_logged_as_an_ack_card(tmp_path, monkeypatch):
+# ---------------------------------------------------------------- 3. no acknowledgement lines
+@pytest.mark.parametrize("reply", ["KIND: statement\nSAY: Thanks, noted.", "SAY: Thanks, noted."])
+def test_a_statement_puts_no_card_on_screen(reply, tmp_path, monkeypatch):
     async def go():
-        b, t, em, sdir = env(tmp_path, monkeypatch, responder("KIND: statement\nSAY: Thanks, noted."))
+        b, t, em, sdir = env(tmp_path, monkeypatch, responder(reply))
         await begin(b, sdir)
         await rturn(b, "s1", "i will be sharing my screen in a moment", kind="statement")
         await settle(b)
         return em, sdir
 
     em, sdir = run(go())
-    (d,) = em.of("delta", turn_id="s1")
-    assert d["ack"] is True and d["text"].startswith("SAY:")
-    cards = [r for r in events_of(sdir, "card") if r["turn"] == "s1"]
-    assert len(cards) == 1 and cards[0]["kind"] == "ack" and cards[0]["tier"] == "F"
-
-
-def test_answer_lines_carry_no_ack(tmp_path, monkeypatch):
-    escalated = "KIND: question\n" + FAST_OK
-
-    async def go():
-        b, t, em, sdir = env(tmp_path, monkeypatch, responder(escalated))
-        await begin(b, sdir)
-        await rturn(b, "s1", "i would like to hear how the pilot went", kind="statement")
-        await rturn(b, "q1", "what did the pilot achieve?")
-        await settle(b)
-        return em, sdir
-
-    em, sdir = run(go())
-    assert em.of("delta", turn_id="s1") and em.of("delta", turn_id="q1")
-    assert not any("ack" in e for e in em.of("delta"))
-    assert not [r for r in events_of(sdir, "card") if r.get("kind") == "ack"]
+    assert not em.of("delta") and not events_of(sdir, "card")
+    assert [r["reason"] for r in events_of(sdir, "card_suppressed")] == ["probe_statement"]
 
 
 # ---------------------------------------------------------------- 4. prepared-mode probe floor
@@ -407,14 +391,14 @@ def test_adds_content_rule():
     assert not adds_content("can you", chain)                                    # ... but not the one the chain already has
 
 
-def tail_run(tmp_path, monkeypatch, *pieces: str):
+def tail_run(tmp_path, monkeypatch, *pieces: str, kind: str = "fragment"):
     async def go():
         b, t, em, sdir = env(tmp_path, monkeypatch)
         await begin(b, sdir)
         await rturn(b, "r1", FIRST)
         await settle(b)                                # r1's card is complete on screen
         for i, text in enumerate(pieces, 2):
-            await rturn(b, f"r{i}", text, kind="fragment", continues=f"r{i - 1}")
+            await rturn(b, f"r{i}", text, kind=kind, continues=f"r{i - 1}")
             await settle(b)
         return b, t, em, sdir
     return run(go())
@@ -434,7 +418,7 @@ def test_a_tail_after_a_shown_answer_launches_nothing(tmp_path, monkeypatch):
 
 def test_a_continuation_with_real_content_re_answers_the_joined_question(tmp_path, monkeypatch):
     more = "and which budget did the client teams approve"
-    b, t, em, sdir = tail_run(tmp_path, monkeypatch, "right?", more)
+    b, t, em, sdir = tail_run(tmp_path, monkeypatch, "right?", more, kind="question")
     qs = [question_of(c) for c in t.by_route("F")]
     assert qs == [FIRST, " ".join([FIRST, "right?", more])]
     assert b.ts["r1"].superseded_by == "r3" and b.ts["r2"].superseded_by == "r3"
@@ -443,7 +427,7 @@ def test_a_continuation_with_real_content_re_answers_the_joined_question(tmp_pat
 
 
 def test_a_short_new_question_re_answers(tmp_path, monkeypatch):
-    b, t, em, sdir = tail_run(tmp_path, monkeypatch, "and why?")
+    b, t, em, sdir = tail_run(tmp_path, monkeypatch, "and why?", kind="question")
     assert [question_of(c) for c in t.by_route("F")] == [FIRST, FIRST + " and why?"]
     assert not [d for d in events_of(sdir, "call_dropped") if d["reason"] == "tail"]
 
@@ -463,47 +447,100 @@ def test_a_tail_before_the_answer_shows_still_re_answers(tmp_path, monkeypatch):
     assert not [d for d in events_of(sdir, "call_dropped") if d["reason"] == "tail"]
 
 
-# ---------------------------------------------------------------- 8. a probe reply without a KIND line is no acknowledgement
-def test_a_probe_reply_without_a_kind_line_is_not_flagged_ack(tmp_path, monkeypatch):
+# ---------------------------------------------------------------- 8. each piece keeps its own kind
+ASIDE = "and we moved the whole reporting team to the new office in spring"
+
+
+def test_a_statement_after_a_shown_answer_gives_no_new_answer(tmp_path, monkeypatch):
+    """The answer is on screen: what they say next is judged by its own words, and the running detail tier is left alone."""
     async def go():
-        b, t, em, sdir = env(tmp_path, monkeypatch, responder("SAY: Thanks, noted."))
+        b, t, em, sdir = env(tmp_path, monkeypatch, responder(deep_delay=0.4))
         await begin(b, sdir)
-        await rturn(b, "s1", "i will be sharing my screen in a moment", kind="statement")
+        await rturn(b, "r1", FIRST)
+        await asyncio.sleep(0.2)                       # r1's first lines are on screen, its D still runs
+        await rturn(b, "r2", ASIDE, kind="statement", continues="r1")
+        await settle(b)
+        return b, t, em, sdir
+
+    b, t, em, sdir = run(go())
+    assert [question_of(c) for c in t.by_route("F") if not is_probe(c)] == [FIRST]
+    (probe,) = [c for c in t.calls if is_probe(c)]
+    assert question_of(probe) == ASIDE, "the joined text would ask the answered question again"
+    assert any(FIRST in x["text"] for x in probe.request["messages"][0]["content"][:-1]), "the question stays in the transcript"
+    assert {e["turn_id"] for e in em.of("delta")} == {"r1"} and em.of("delta", tier="D")
+    assert not [d for d in events_of(sdir, "call_dropped") if d["reason"] == "continues"]
+
+
+def test_a_statement_before_any_line_is_answered_with_the_question(tmp_path, monkeypatch):
+    """Joining cancels the first call, so its question carries over: one answer, to the joined text."""
+    async def go():
+        b, t, em, sdir = env(tmp_path, monkeypatch, responder(fast_delay=0.3, deep_delay=0.3))
+        await begin(b, sdir)
+        await rturn(b, "r1", FIRST)
+        await asyncio.sleep(0.05)
+        await rturn(b, "r2", ASIDE, kind="statement", continues="r1")
+        await settle(b)
+        return t, em
+
+    t, em = run(go())
+    assert not [c for c in t.calls if is_probe(c)]
+    assert question_of(t.by_route("F")[-1]) == FIRST + " " + ASIDE
+    assert {e["turn_id"] for e in em.of("delta")} == {"r2"}
+
+
+def test_a_monologue_after_an_answer_stays_a_statement(tmp_path, monkeypatch):
+    more = "then the finance people asked for monthly numbers from every single region"
+
+    async def go():
+        b, t, em, sdir = env(tmp_path, monkeypatch)
+        await begin(b, sdir)
+        await rturn(b, "r1", FIRST)
+        await settle(b)
+        await rturn(b, "r2", ASIDE, kind="statement", continues="r1")
+        await rturn(b, "r3", more, kind="statement", continues="r2")
+        await settle(b)
+        return t, em
+
+    t, em = run(go())
+    assert question_of([c for c in t.calls if is_probe(c)][-1]) == ASIDE + " " + more, "the statement pieces are still one utterance"
+    assert {e["turn_id"] for e in em.of("delta")} == {"r1"}
+
+
+def test_a_short_follow_up_sent_as_a_fragment_reaches_the_probe(tmp_path, monkeypatch):
+    async def go():
+        b, t, em, sdir = env(tmp_path, monkeypatch, responder("KIND: question\n" + FAST_OK))
+        await begin(b, sdir)
+        await rturn(b, "r1", FIRST)
+        await settle(b)
+        await rturn(b, "r2", "and why?", kind="fragment", continues="r1")
+        await settle(b)
+        return b, em
+
+    b, em = run(go())
+    assert {e["turn_id"] for e in em.of("delta")} == {"r1", "r2"} and b.latest_remote_turn == "r2"
+
+
+# ---------------------------------------------------------------- 9. sources never reach the screen
+def test_sources_are_logged_and_not_shown(tmp_path, monkeypatch):
+    def r(info):
+        if info.route == "D":
+            return lines_script("OPENER_OK\n- Entry time fell to two minutes (prep:L14, f010).\n- (b003)")
+        return lines_script("SAY: I led the pilot (2 weeks) for a year. (b012)\n- It ran in six depots [me:m412]\nBANK: none")
+
+    async def go():
+        b, t, em, sdir = env(tmp_path, monkeypatch, r)
+        await begin(b, sdir)
+        await rturn(b, "q1", "what did the pilot achieve?")
         await settle(b)
         return em, sdir
 
     em, sdir = run(go())
-    (d,) = em.of("delta", turn_id="s1")
-    assert "ack" not in d and d["text"].startswith("SAY:")
-    cards = [r for r in events_of(sdir, "card") if r["turn"] == "s1"]
-    assert len(cards) == 1 and cards[0]["kind"] == "say"
-
-
-# ---------------------------------------------------------------- 9. DO NOT SAY in the system prompt
-def test_do_not_say_rule_only_with_a_pack_that_has_the_section():
-    import json as _json
-
-    from verse_brain.prep.pack import render_pack
-    from verse_brain.runtime.prompt import SYSTEMS, SYSTEMS_ME, Turn, build_request, render_about_block
-    from verse_brain.runtime.settings import route_params
-
-    facts = [{"id": "f001", "kind": "number", "text": "Team size", "value": "12", "sources": [{"ref": "prep:L3"}]}]
-    plain = render_pack(facts, [], [], [])
-    ruled = render_pack(facts, [], [], [], do_not_say=[{"kind": "rule", "text": "the salary range", "ref": "prep:L9"}])
-    for route in ("S", "F", "C", "D"):
-        params = route_params("D" if route == "D" else "F")
-        assert [b["text"] for b in build_request(route, params, plain, [], "tail")["system"]] == [SYSTEMS[route]]
-        text = build_request(route, params, ruled, [], "tail")["system"][0]["text"]
-        assert text.startswith(SYSTEMS[route]) and "DO NOT SAY" in text[len(SYSTEMS[route]):]
-        rule = text[len(SYSTEMS[route]):]
-        assert "give no value for it" in rule and "Never open the SAY line with a deferral" in rule
-        assert "confirm it in writing" not in rule   # the old rule handed the fast tier a deferral to copy
-        about = render_about_block("## WHO I AM\n- [m101] engineer | owner")
-        me = build_request(route, params, ruled, [], "tail", about=about)["system"][0]["text"]
-        assert me.startswith(SYSTEMS_ME[route]) and "DO NOT SAY" in me[len(SYSTEMS_ME[route]):]
-    sys_of = lambda r, turns, tail: _json.dumps(build_request(r, route_params("F"), ruled, turns, tail)["system"])  # noqa: E731
-    # S, F and C keep one system prompt (one cache entry), and it does not change between the requests of a call
-    assert sys_of("S", [], "a") == sys_of("F", [], "a") == sys_of("C", [Turn("t1", "remote", "hi")], "b")
+    lines = {tier: "".join(e["text"] + ("\n" if e["line_done"] else "") for e in em.of("delta", tier=tier)).splitlines() for tier in "FD"}
+    assert lines == {"F": ["SAY: I led the pilot (2 weeks) for a year.", "- It ran in six depots"],
+                     "D": ["- Entry time fell to two minutes."]}
+    done = {r["tier"]: r for r in events_of(sdir, "card_done")}
+    assert done["F"]["refs"] == ["b012", "me:m412"] and done["D"]["refs"] == ["prep:L14", "f010"]
+    assert done["F"]["say"] == "I led the pilot (2 weeks) for a year."
 
 
 # ---------------------------------------------------------------- 10. acknowledgements are not answer cards

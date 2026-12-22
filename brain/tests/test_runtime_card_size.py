@@ -71,9 +71,10 @@ def test_the_size_class_of_a_question(text, size):
     assert card_size(text) == size
 
 
-def test_a_long_multi_part_question_is_deep():
+def test_a_long_turn_does_not_get_a_bigger_card():
     q = " ".join(["and then there is the part about the rollout plan with the two depots and the budget"] * 3)
-    assert len(q.split()) >= 28 and card_size(q) == "deep"
+    assert len(q.split()) >= 28 and card_size(q) == "normal"
+    assert card_size(q + " so walk me through your plan") == "deep"      # what is asked decides, not how long it took
 
 
 def test_caps_per_class_and_the_call_json_cap():

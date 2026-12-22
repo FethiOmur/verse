@@ -1,8 +1,7 @@
 """Turn kind (Swift `turn.kind`: question | statement | fragment; absent from older senders).
 
 fragment  -> no S/F/D output for that turn, kept as transcript context only.
-statement -> no D; at most one short acknowledgement line (or nothing); Haiku answers `KIND: question` to escalate
-             to the normal path (F answer + D).
+statement -> nothing on screen and no D, unless Haiku answers `KIND: question`: then the normal path (F answer + D).
 question / missing kind -> unchanged.
 """
 
@@ -125,7 +124,7 @@ def test_fragment_does_not_displace_the_pending_question():
 
 
 # ---------------------------------------------------------------- statement
-def test_statement_gets_one_short_line_and_no_d():
+def test_a_statement_shows_nothing_and_gets_no_d():
     async def go(addressee):
         b, t, em = make(responder_for("KIND: statement\nSAY: Not at all, please go ahead."))
         await start(b)
@@ -136,12 +135,7 @@ def test_statement_gets_one_short_line_and_no_d():
     for addressee in ("me", "unknown"):
         b, t, em = run(go(addressee))
         assert len(t.by_route("F")) == 1 and not t.by_route("D") and not t.by_route("S")
-        assert {e["tier"] for e in em.of("delta")} == {"F"}
-        shown = lines_shown(em)
-        assert shown == ["SAY: Not at all, please go ahead."]
-        assert len(shown[0].split()) - 1 <= 12
-        assert not any("KIND" in x for x in texts(em))
-        assert not em.of("opener_status") and not em.of("bank_verdict")
+        assert not em.of("delta") and not em.of("opener_status") and not em.of("bank_verdict")
         assert em.of("metric", stage="statement_probe", turn_id="s1")
 
 
@@ -175,14 +169,12 @@ def test_statement_that_needs_no_reply_shows_nothing():
         assert em.of("metric", stage="statement_no_reply", turn_id="s1")
 
 
-def test_statement_output_is_clamped_to_one_short_line():
-    # a model that ignores the format: points, a BANK line and a second SAY must not reach the screen
-    chatty = "KIND: statement\nSAY: Sure, go ahead.\n- A point nobody asked for.\n- Another.\nBANK: none"
-    # no KIND line at all: still a statement (the safe default), still one line
+def test_only_a_question_verdict_puts_lines_on_screen():
+    # whatever the model writes behind another verdict, or without one, must not reach the screen
+    chatty = "KIND: statement\nSAY: Sure, go ahead.\n- A point nobody asked for.\nBANK: none"
     no_kind = "SAY: Sure, go ahead.\n- A point nobody asked for.\nBANK: none"
-    # too long for an acknowledgement: dropped rather than shown cut off
-    too_long = "KIND: statement\nSAY: " + " ".join(["word"] * 20)
-    for body, expect in ((chatty, ["SAY: Sure, go ahead."]), (no_kind, ["SAY: Sure, go ahead."]), (too_long, [])):
+    unsure = "KIND: unsure\nSAY: Sure, go ahead."
+    for body in (chatty, no_kind, unsure):
         async def go():
             b, t, em = make(responder_for(body))
             await start(b)
@@ -191,9 +183,8 @@ def test_statement_output_is_clamped_to_one_short_line():
             return t, em
 
         t, em = run(go())
-        assert lines_shown(em) == expect, body
+        assert not em.of("delta"), body
         assert not t.by_route("D")
-        assert not any(x.startswith("- ") or "BANK" in x for x in texts(em))
 
 
 def test_statement_discards_speculation_started_on_partials():
@@ -209,8 +200,7 @@ def test_statement_discards_speculation_started_on_partials():
     b, t, em = run(go())
     assert t.by_route("S"), "S still fires on partials (the kind is unknown until the turn)"
     assert not em.of("select")
-    assert {e["tier"] for e in em.of("delta")} == {"F"}
-    assert lines_shown(em) == ["SAY: Of course."]
+    assert not em.of("delta")
     assert all(c.discarded for c in b.calls if c.tier in ("S", "D"))
 
 
@@ -345,7 +335,7 @@ def test_statement_probe_shares_the_question_cache_prefix():
 
 # ---------------------------------------------------------------- over the pipe (--fake)
 def test_kind_over_pipes(tmp_path):
-    """`kind` travels as JSON: a fragment is silent, a statement gets one line and no D."""
+    """`kind` travels as JSON: a fragment and a statement are silent, the question after them is answered."""
     import queue
     import threading
     import time
@@ -364,8 +354,10 @@ def test_kind_over_pipes(tmp_path):
                   "t_audio_end": time.time(), "kind": "fragment"})
         _send(p, {"type": "turn", "turn_id": "s1", "speaker": "remote", "text": STATEMENT, "addressee": "me",
                   "t_audio_end": time.time(), "kind": "statement"})
+        _send(p, {"type": "turn", "turn_id": "q1", "speaker": "remote", "text": QUESTION, "addressee": "me",
+                  "t_audio_end": time.time(), "kind": "question"})
         seen = _until(q, lambda e: e["type"] == "delta" and e["line_done"], 5)
-        assert seen, "no acknowledgement line"
+        assert seen, "no answer line"
         time.sleep(0.5)
         while True:
             try:
@@ -375,8 +367,7 @@ def test_kind_over_pipes(tmp_path):
             if line:
                 seen.append(json.loads(line))
         deltas = [e for e in seen if e["type"] == "delta"]
-        assert {e["turn_id"] for e in deltas} == {"s1"} and {e["tier"] for e in deltas} == {"F"}
-        assert "".join(e["text"] for e in deltas).strip() == "SAY: Thanks, noted."
+        assert {e["turn_id"] for e in deltas} == {"q1"}
         _send(p, {"type": "control", "action": "stop"})
         assert p.wait(timeout=5) == 0
     finally:

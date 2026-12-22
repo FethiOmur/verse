@@ -170,7 +170,7 @@ def test_engine_re_answers_a_fragment_that_asks_permission(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("piece", ["and your experience with Kubernetes and Terraform in production",
                                    "and then the same for the frontend side React Vue Angular"])
-def test_engine_re_answers_an_elliptical_follow_up_fragment(piece, tmp_path, monkeypatch):
+def test_engine_probes_an_elliptical_follow_up_fragment(piece, tmp_path, monkeypatch):
     async def go():
         b, t, em, sdir = env(tmp_path, monkeypatch)
         await begin(b, sdir)
@@ -181,7 +181,7 @@ def test_engine_re_answers_an_elliptical_follow_up_fragment(piece, tmp_path, mon
         return t, sdir
 
     t, sdir = run(go())
-    assert [question_of(c) for c in t.by_route("F")] == [FIRST_ASK, FIRST_ASK + " " + piece], "a new F answers the joined text"
+    assert [question_of(c) for c in t.by_route("F")] == [FIRST_ASK, piece], "the statement probe decides on the piece's own words"
     assert not [d for d in events_of(sdir, "call_dropped") if d["reason"] == "tail"]
 
 
