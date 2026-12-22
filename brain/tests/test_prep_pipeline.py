@@ -9,6 +9,7 @@ import pytest
 from verse_brain.prep import build
 from verse_brain.prep.model import ModelOutput, Usage
 from verse_brain.prep.pack import TOKEN_CAP, fit_pack
+from verse_brain.prep.pipeline import GEN_EFFORT
 from verse_brain.prep.vault import VaultRecord
 from test_prep_git import make_repo
 
@@ -78,6 +79,11 @@ def test_session_folder_contract(tmp_path):
     assert "L14: - Lantern cut manual data entry" in user and "Add invoice schema" in user
     # vault retrieval ran only here, via the injected vault
     assert vault.queries
+
+
+def test_review_names_the_effort_that_was_used(tmp_path):
+    session, _, _ = _build(tmp_path)
+    assert f"(effort {GEN_EFFORT})" in (session / "review.md").read_text(encoding="utf-8")
 
 
 def test_pack_deterministic(tmp_path):

@@ -1,4 +1,10 @@
-"""CLI: python -m verse_brain.prep --prep-note PATH --repo PATH [--repo PATH...] --lang en[,it,tr] --out DIR
+"""Import a prepared note, no model, about a second (the normal way; the format is in docs/note-format.md):
+  python -m verse_brain.prep import NOTE.md [--call interview|work|private] [--session-id NAME] [--check] [--whole-pack]
+  python -m verse_brain.prep import --from-session NAME      a prepared session again, from its own note.md
+prints what the 12k pack had to leave out and which lines are hard to say. --check only prints that and writes nothing.
+--prep-note does the same when at least 80 % of the note's "### Q:" blocks can be read; --rewrite forces the model route below.
+
+CLI: python -m verse_brain.prep --prep-note PATH --repo PATH [--repo PATH...] --lang en[,it,tr] --out DIR
 
 A note over ~20000 chars (or a bank over 40 questions on a note over 8000 chars) is split at its `---` rules and `#`/`##`
 headings into sections of 12-18k chars; the note header goes into every section call, each section gets a share of
@@ -67,7 +73,8 @@ from pathlib import Path
 from .event import EventError, FakeEventModel, event_to_prep_note, load_event
 from .keychain import KeychainError, read_api_key, redact
 from .model import PRICES, PrepError, Usage, spend_usd
-from .pipeline import build
+from .note import CALL_TYPES, IMPORT_SHARE, check_note, read_note, report_lines
+from .pipeline import build, import_note, session_note
 from .sim import DIFFICULTIES, INTERVIEW_TYPES, FakeSimModel, build_sim, build_sim_from_session
 from .sim_persona import build_persona
 from .vault import DEFAULT_VAULT, make_vault
@@ -75,6 +82,7 @@ from .voice import (DEFAULT_VOICE_PATH, FakeVoiceModel, distill_async, load_voic
 
 SAMPLE = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "prep" / "prep_note.md"
 DEFAULT_OUT = Path("~/Library/Application Support/Verse/sessions")
+CHECK_LINES = 20                 # lines of the speakable check shown after an import; review.md and --check have all of them
 
 
 def _voice_profile_arg(ap: argparse.ArgumentParser) -> None:
@@ -97,6 +105,8 @@ def _resolve_voice(a: argparse.Namespace) -> Path | None:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args and args[0] == "import":
+        return _import_main(args[1:])
     if args and args[0] == "voice":
         return _voice_main(args[1:])
     if args and args[0] == "me":
@@ -111,6 +121,77 @@ def main(argv: list[str] | None = None) -> int:
     return _main(args)
 
 
+def _import_main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="python -m verse_brain.prep import",
+                                 description="Build a session folder from a prepared note without a model (docs/note-format.md).")
+    ap.add_argument("note", type=Path, nargs="?", metavar="NOTE.md")
+    ap.add_argument("--call", choices=CALL_TYPES, help="the kind of call; needed when neither the note nor an earlier session of the series says it")
+    ap.add_argument("--session-id", metavar="NAME", help="the folder name (default: from the note's title and date)")
+    ap.add_argument("--from-session", metavar="NAME", help="import this prepared session again, from its own note unless NOTE.md is given")
+    ap.add_argument("--check", action="store_true", help="only print what is hard to say or could not be read; write nothing")
+    ap.add_argument("--lang", choices=("en", "it", "tr"), help="overrides the note's `Language:`")
+    ap.add_argument("--whole-pack", action="store_true", help="no token limit for pack.md (for measurements, not for a call)")
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help="sessions root; a <session-id> folder is created in it")
+    _voice_profile_arg(ap)
+    ap.add_argument("--no-voice", action="store_true", help="build the pack without the voice profile")
+    a = ap.parse_args(argv)
+    if a.note is None and a.from_session is None:
+        ap.error("give NOTE.md or --from-session NAME")
+    if a.session_id is not None and a.from_session is not None:
+        ap.error("--session-id and --from-session are mutually exclusive")
+    if not a.check:
+        return _run_import(a)
+    try:
+        note = read_note(a.note or session_note(a.out.expanduser() / a.from_session))
+    except PrepError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print("\n".join([*report_lines(note, check_note(note)), *(f"warning: {w}" for w in note.nudges.warnings)]))
+    return 0
+
+
+def _ask_call_type() -> str:
+    return input(f"What kind of call is this ({', '.join(CALL_TYPES)})? ")
+
+
+def _run_import(a: argparse.Namespace) -> int:
+    try:
+        r = import_note(a.note, a.out, call=a.call, session_id=a.session_id, from_session=a.from_session, lang=a.lang,
+                        voice_path=_resolve_voice(a), whole_pack=a.whole_pack, ask=_ask_call_type if sys.stdin.isatty() else None)
+    except (PrepError, OSError, EOFError) as e:
+        print(f"error: {e or 'no answer'}", file=sys.stderr)
+        return 1
+    n, p = r.note, r.pack
+    print(f"session: {r.folder}")
+    print(f"call type: {r.call_type} ({r.call_from}) | language: {n.language}")
+    print(f"answers {len(n.entries)} of {n.q_blocks} question blocks | facts {len(n.facts)} | rules {len(n.never_say)} | terms {len(n.terms)} | "
+          f"nudges {len(n.nudges.records)}")
+    print(f"pack: about {p.tokens} tokens, no model, $0")
+    if p.left_out:
+        print(f"the live pack is limited to 12k tokens: {len(p.entries_out)} answers are not in it, {len(p.left_out) - len(p.entries_out)} "
+              "other parts are shortened or left out (all listed in review.md)")
+        gone = set(p.entries_out)
+        for e in n.entries:
+            if e.id in gone:
+                print(f"  not in the pack: L{e.line} {e.question}")
+    for w in n.nudges.warnings:
+        print(f"warning: {w}")
+    lines = report_lines(n, r.problems)
+    shown = lines if len(lines) <= CHECK_LINES + 1 else [*lines[: CHECK_LINES], f"... {len(lines) - CHECK_LINES - 1} more in review.md", lines[-1]]
+    print("can he say it?")
+    for ln in shown:
+        print(f"  {ln}")
+    return 0
+
+
+def _is_note_format(path: Path) -> bool:
+    try:
+        note = read_note(path)
+    except PrepError:
+        return False                    # the model route reports the unreadable file
+    return bool(note.title) and note.share_read >= IMPORT_SHARE
+
+
 def _main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="python -m verse_brain.prep", description=__doc__)
     ap.add_argument("--prep-note", type=Path)
@@ -119,6 +200,8 @@ def _main(argv: list[str]) -> int:
                     help="comma-separated: en,it,tr (first = language of canonical questions; default en; with --from-session "
                          "the session's meta.json language)")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help="sessions root; a <session-id> folder is created in it")
+    ap.add_argument("--rewrite", action="store_true", help="--prep-note: let the model rewrite the note even when it can be imported as it is")
+    ap.add_argument("--call", choices=CALL_TYPES, help="--prep-note, when the note is imported: the kind of call")
     ap.add_argument("--max-questions", type=int, default=80)
     ap.add_argument("--vault", type=Path, default=DEFAULT_VAULT)
     ap.add_argument("--no-vault", action="store_true", help="skip vault retrieval")
@@ -183,6 +266,12 @@ def _main(argv: list[str]) -> int:
     if a.prep_note is None and a.from_event is None:
         ap.error("--prep-note is required (or use --from-event or --live)")
     langs = [c for c in (a.lang or "en").split(",") if c]
+    if a.prep_note is not None and not a.live and not a.rewrite and _is_note_format(a.prep_note):
+        if a.repo:
+            print("note: --repo is not used, the note is imported as it is (--rewrite lets the model work on it)", file=sys.stderr)
+        return _run_import(argparse.Namespace(note=a.prep_note, out=a.out, call=a.call, session_id=None, from_session=None,
+                                              lang=langs[0] if a.lang and langs else None, whole_pack=False,
+                                              voice_profile=a.voice_profile, no_voice=a.no_voice))
     vault = None if (a.no_vault or a.fake) else make_vault(a.vault, audience=a.vault_audience)
     key = None
     try:

@@ -38,28 +38,41 @@ def _conflict_section(conflicts: list[Conflict]) -> list[str]:
 
 def render_review(meta: dict, bank: list[dict], facts: list[dict], glossary: list[dict], snippets: list[dict],
                   dropped: list[Dropped], warnings: list[str], conflicts: list[Conflict] | None = None,
-                  nudges: list[dict] | None = None) -> str:
-    """`nudges`: the compiled live nudges (prep/nudges.py); None or empty leaves the text exactly as before."""
+                  nudges: list[dict] | None = None, check: list[str] | None = None, left_out: list[str] | None = None) -> str:
+    """`nudges`: the compiled live nudges (prep/nudges.py); None or empty leaves the text exactly as before. `check` (given for a note
+    imported without a model, prep/note.py) and `left_out`: the lines of the speakable check and what the pack limit cut."""
     st = meta["stats"]
     L: list[str] = []
     L.append(f"# Verse prep review: {meta['session_id']}")
     L.append("")
     L.append(f"Prep note: `{meta['prep_note']}`  ")
     L.append(f"Languages: {', '.join(meta['languages'])} | Repos: {', '.join(meta['repos']) or 'none'}  ")
-    L.append(f"Model: {meta['prep_model']} (effort high) | Spend: ${meta['prep_spend_usd']:.4f}  ")
+    if check is None:
+        efforts = dict.fromkeys(a["effort"] for r in meta.get("sections", []) for a in r.get("attempts", []))
+        L.append(f"Model: {meta['prep_model']} (effort {', '.join(efforts) or 'none'}) | Spend: ${meta['prep_spend_usd']:.4f}  ")
+    else:
+        L.append("Imported from the note without a model | Spend: $0  ")
     L.append(f"Bank {len(bank)} entries | facts {len(facts)} | glossary {len(glossary)} | snippets {len(snippets)} | "
              f"pack {st.get('pack_tokens', '?')} tokens (cap {st.get('pack_cap', '?')})  ")
-    L.append(f"Dropped for missing or unverifiable sources: {meta['dropped_unsourced_points']} points without a source, "
-             f"{st.get('points_dropped_unsupported_quote', 0)} with a quote not found in the source, "
-             f"{st.get('points_dropped_unsupported_number', 0)} with a number not in the quote.")
-    L += _conflict_section(conflicts or [])
+    if check is None:
+        L.append(f"Dropped for missing or unverifiable sources: {meta['dropped_unsourced_points']} points without a source, "
+                 f"{st.get('points_dropped_unsupported_quote', 0)} with a quote not found in the source, "
+                 f"{st.get('points_dropped_unsupported_number', 0)} with a number not in the quote.")
+        L += _conflict_section(conflicts or [])
     if warnings:
         L.append("")
         L.append("## Warnings")
         L += [f"- {w}" for w in warnings]
+    if left_out:
+        L += ["", "## Not in the live pack, or shortened there", "", *(f"- {x}" for x in left_out)]
+    if check:
+        L += ["", "## Can he say it?", "", *(f"- {x}" for x in check)]
     L.append("")
-    L.append("Edit `bank.jsonl` (or tell Verse what is wrong) before the call. Each point below shows the line it was "
-             "grounded in.")
+    if check is None:
+        L.append("Edit `bank.jsonl` (or tell Verse what is wrong) before the call. Each point below shows the line it was "
+                 "grounded in.")
+    else:
+        L.append("To change an answer, edit `note.md` in this folder and import the session again.")
     L.append("")
     L.append("## Answer bank")
     for b in bank:
@@ -88,6 +101,8 @@ def render_review(meta: dict, bank: list[dict], facts: list[dict], glossary: lis
     L.append("## Glossary")
     for g in glossary:
         L.append(f"- **{g['id']}** {g['term']}: {g['line']}  <- " + "; ".join(f"`{s['ref']}`" for s in g["sources"]))
+    if check is not None:
+        return "\n".join(L) + "\n"
     L.append("")
     L.append("## Vault snippets")
     for s in snippets:

@@ -3,6 +3,9 @@
 Session folder: <out>/<session-id>/{meta.json, bank.jsonl, facts.jsonl, glossary.jsonl, snippets.jsonl, pack.md,
 review.md}. `out` is the sessions root (default on the Mac: ~/Library/Application Support/Verse/sessions).
 The folder is written under a temporary name and renamed at the end, so a failed run leaves no half session.
+
+import_note(): the same folder straight from a note in the format of docs/note-format.md, without a model (prep/note.py). It also
+holds `note.md`, the source of truth of the session, and `call.json` with the `call_type`.
 """
 
 from __future__ import annotations
@@ -11,18 +14,21 @@ import asyncio
 import hashlib
 import inspect
 import json
+import os
 import re
 import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING, Callable
 
 from .conflicts import apply_conflicts
 from .git_digest import Commit, GitError, read_commits
 from .ground import Grounded, do_not_say, fixed_positions, ground
 from .model import MAX_OUTPUT_TOKENS, PREP_MODEL, PRICES, ModelOutput, PrepError, PrepModel, Usage, spend_usd
-from .nudges import model_lines, model_note, parse_nudges, write_nudges
+from .nudges import FILE_NAME as NUDGES_FILE, model_lines, model_note, parse_nudges, render_jsonl, write_nudges
 from .pack import TOKEN_CAP, fit_pack, heading_entry_ids
 from .parse import parse_output
 from .prompt import SYSTEM, render_user
@@ -31,6 +37,9 @@ from .sections import MIN_QUOTA, Section, merge_grounded, split_note
 from .sources import SourceBook
 from .vault import Vault, VaultError, VaultRecord
 from .voice import load_voice, sha256_text
+
+if TYPE_CHECKING:
+    from .note import Note, NotePack, Problem
 
 MAX_PREP_NOTE_CHARS = 250_000  # long notes run in sections (sections.py); beyond this the note must be split by hand
 GEN_EFFORT = "medium"  # bank writing does not need "high"; high effort spent ~56k of 64k output tokens on thinking
@@ -44,6 +53,17 @@ SNIPPET_CHARS = 600
 
 def _jsonl(records: list[dict]) -> str:
     return "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in sorted(records, key=lambda r: r["id"]))
+
+
+def _json(obj: dict) -> str:
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+
+
+def _session_files(meta: dict, bank: list[dict], facts: list[dict], glossary: list[dict], snippets: list[dict], pack: str,
+                   review: str) -> dict[str, str]:
+    """The files every session folder has, by name."""
+    return {"meta.json": _json(meta), "bank.jsonl": _jsonl(bank), "facts.jsonl": _jsonl(facts), "glossary.jsonl": _jsonl(glossary),
+            "snippets.jsonl": _jsonl(snippets), "pack.md": pack, "review.md": review}
 
 
 def seed_queries(note: str, repos: list[Path]) -> list[str]:
@@ -354,15 +374,9 @@ async def build_async(
         shutil.rmtree(tmp)
     tmp.mkdir()
     try:
-        (tmp / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-        (tmp / "bank.jsonl").write_text(_jsonl(g.bank), encoding="utf-8")
-        (tmp / "facts.jsonl").write_text(_jsonl(g.facts), encoding="utf-8")
-        (tmp / "glossary.jsonl").write_text(_jsonl(g.glossary), encoding="utf-8")
-        (tmp / "snippets.jsonl").write_text(_jsonl(snippets), encoding="utf-8")
-        (tmp / "pack.md").write_text(pack, encoding="utf-8")
-        (tmp / "review.md").write_text(
-            render_review(meta, g.bank, g.facts, g.glossary, snippets, g.dropped, warnings, conflicts, nudges=nudges.records),
-            encoding="utf-8")
+        review = render_review(meta, g.bank, g.facts, g.glossary, snippets, g.dropped, warnings, conflicts, nudges=nudges.records)
+        for name, content in _session_files(meta, g.bank, g.facts, g.glossary, snippets, pack, review).items():
+            (tmp / name).write_text(content, encoding="utf-8")
         write_nudges(tmp, nudges.records)   # nothing without nudges: the folder is exactly as before
         tmp.rename(final)
     except BaseException:
@@ -395,3 +409,191 @@ def build(
                 await own.aclose()
 
     return asyncio.run(_run())
+
+
+# ------------------------------------------------------------------------------------------------------------ import without a model
+# prep/note.py takes the card limits from the runtime, whose prompt module imports this package: it is loaded inside the functions.
+
+NOTE_FILE = "note.md"
+CALL_FILE = "call.json"
+TRANSCRIPT_FILE = "transcript.jsonl"
+PACK_FORMAT = 2                  # meta.json `pack_format` of an imported session; a session built by the model has none
+
+
+@dataclass
+class Imported:
+    folder: Path
+    note: Note
+    pack: NotePack
+    problems: list[Problem]
+    call_type: str
+    call_from: str               # where the call type came from, for the report
+
+
+def _read_json(path: Path) -> dict:
+    """The object in `path`; {} when it is missing, unreadable or not an object."""
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return {}
+    return obj if isinstance(obj, dict) else {}
+
+
+def _saved_call_type(folder: Path) -> str | None:
+    from .note import CALL_TYPES
+
+    value = _read_json(folder / CALL_FILE).get("call_type")
+    return value if value in CALL_TYPES else None
+
+
+def series_call_type(out: Path, session: str) -> tuple[str, str] | None:
+    """(call type, session) of the newest other session of the same series that has one."""
+    from .note import series_name
+
+    series = series_name(session)
+    if not series or not out.is_dir():
+        return None
+    found = []
+    for d in out.iterdir():
+        if d.name != session and d.is_dir() and not d.name.startswith(".") and series_name(d.name) == series and (t := _saved_call_type(d)):
+            created = _read_json(d / "meta.json").get("created_at")
+            found.append((created if isinstance(created, str) else "", d.name, t))
+    if not found:
+        return None
+    _, name, call_type = max(found)
+    return call_type, name
+
+
+def _free_name(out: Path, sid: str) -> str:
+    n = 2
+    while (out / f"{sid}-{n}").exists():
+        n += 1
+    return f"{sid}-{n}"
+
+
+def session_note(folder: Path) -> Path:
+    """The note a prepared session was built from: its own `note.md`, else the file `meta.json` names."""
+    own = folder / NOTE_FILE
+    if own.is_file():
+        return own
+    named = _read_json(folder / "meta.json").get("prep_note")
+    if isinstance(named, str) and named and Path(named).is_file():
+        return Path(named)
+    raise PrepError(f"{folder.name} has no note to import again ({named or 'none is named in its meta.json'}); the session was left alone")
+
+
+def import_note(
+    path: Path | None, out: Path, *, call: str | None = None, session_id: str | None = None, from_session: str | None = None,
+    lang: str | None = None, voice_path: Path | None = None, whole_pack: bool = False, now: datetime | None = None,
+    ask: Callable[[], str] | None = None,
+) -> Imported:
+    """Build a session folder from a note, or build a prepared session again (`from_session`: its name under `out`, with its own
+    note unless `path` gives another). Everything is decided before the first write, so an error leaves nothing behind.
+
+    The call type comes from `call`, else the note, else the session's own `call.json`, else the last session of the same series, else
+    `ask()`. Without any of them the import stops. `whole_pack` leaves the token limit out (for measurements)."""
+    from .note import (CALL_TYPES, bank_records, check_note, fact_records, read_note, render_note_pack, report_lines, session_name,
+                       term_records)
+
+    out = Path(out).expanduser()
+    now = now or datetime.now(timezone.utc)
+    for name in (session_id, from_session):
+        if name is not None and not re.fullmatch(r"[^\W_][\w.-]*", name):
+            raise PrepError(f"not a session name: {name!r} (letters, digits, '-', '_' and '.')")
+    if from_session is not None:
+        if not (out / from_session).is_dir():
+            raise PrepError(f"no session {from_session} in {out}")
+        path = path or session_note(out / from_session)
+    if path is None:
+        raise PrepError("give a note, or a prepared session to import again")
+    path = Path(path).expanduser().resolve()
+    note = read_note(path)
+    if not note.title:
+        raise PrepError("the note has no title: its first line must be `# <title>`")
+    if lang:
+        note.language = lang
+
+    sid = from_session or session_id or session_name(note, f"{now.astimezone():%Y-%m-%d}")
+    final = out / sid
+    old_meta = _read_json(final / "meta.json")
+    if (final / TRANSCRIPT_FILE).exists():
+        raise PrepError(f"{sid} already has a transcript, so it stays as it is. For a new session add: --session-id {_free_name(out, sid)}")
+    if final.exists() and from_session is None and old_meta.get("prep_note") != str(path):
+        raise PrepError(f"{sid} exists and was not made from this note. For a new session add: --session-id {_free_name(out, sid)}; "
+                        f"to replace what is prepared there: --from-session {sid}")
+
+    call_file = final / CALL_FILE
+    directives = _read_json(call_file)
+    if call_file.exists() and not directives and call_file.read_text(encoding="utf-8", errors="replace").strip() not in ("", "{}"):
+        raise PrepError(f"{call_file} is not a JSON object; correct or remove it first")
+    if call:
+        call_type, call_from = call, "given"
+    elif note.call_type:
+        call_type, call_from = note.call_type, "from the note"
+    elif saved := _saved_call_type(final):
+        call_type, call_from = saved, "as before"
+    elif last := series_call_type(out, sid):
+        call_type, call_from = last[0], f"as in {last[1]}"
+    else:
+        call_type, call_from = (ask().strip().lower() if ask else ""), "your answer"
+    if call_type not in CALL_TYPES:
+        raise PrepError(f"the call type is missing, nothing was written. Add a line `Call: {' | '.join(CALL_TYPES)}` under the title, or "
+                        f"--call {'|'.join(CALL_TYPES)}")
+
+    voice = load_voice(voice_path)
+    pack = render_note_pack(note, None if whole_pack else TOKEN_CAP, voice)
+    problems = check_note(note)
+    bank, facts, terms = bank_records(note), fact_records(note), term_records(note)
+    text = "\n".join(note.lines) + "\n"
+    warnings = [f"L{p.line}: {p.text}" for p in note.problems] + list(note.nudges.warnings)
+    if pack.left_out:
+        warnings.append(f"the pack limit of {TOKEN_CAP} tokens: {len(pack.entries_out)} answers are not in the pack and "
+                        f"{len(pack.left_out) - len(pack.entries_out)} other parts are shortened or left out (listed in review.md)")
+    if not whole_pack and pack.tokens > TOKEN_CAP:
+        warnings.append(f"the pack has about {pack.tokens} tokens, more than {TOKEN_CAP}: facts, rules and positions are never cut")
+    own_note = path == (final / NOTE_FILE).resolve()
+    meta = {
+        "session_id": sid, "created_at": now.isoformat(timespec="seconds"), "prep_note": old_meta.get("prep_note", str(path)) if own_note else str(path),
+        "repos": [], "languages": [note.language], "prep_model": None, "prep_usage": Usage().as_dict(), "prep_spend_usd": 0, "budget_usd": 0,
+        "sections": [], "dropped_unsourced_points": 0, "warnings": warnings, "pack_format": PACK_FORMAT,
+        "stats": {
+            "bank_entries": len(bank), "facts": len(note.facts), "conflicts": 0, "glossary_terms": len(terms), "snippets": 0,
+            "pack_tokens": pack.tokens, "pack_tokens_estimated": True, "pack_cap": None if whole_pack else TOKEN_CAP,
+            "pack_trimmed": {"bank": len(pack.entries_out), "bank_ids": pack.entries_out}, "do_not_say": len(note.never_say),
+            "question_blocks": note.q_blocks, "prep_note_sha256": sha256_text(text),
+            **({"voice_sha256": sha256_text(voice)} if voice is not None else {}),
+            **({"nudges": len(note.nudges.records)} if note.nudges.lines else {}),
+        },
+    }
+    review = render_review(meta, bank, facts, terms, [], [], warnings, nudges=note.nudges.records, check=report_lines(note, problems),
+                           left_out=pack.left_out)
+    files = _session_files(meta, bank, facts, terms, [], pack.text, review)
+    files[NOTE_FILE] = text
+    files[CALL_FILE] = _json({**directives, "call_type": call_type})
+    if note.nudges.records:
+        files[NUDGES_FILE] = render_jsonl(note.nudges.records)
+    _write_import(final, files)
+    return Imported(final, note, pack, problems, call_type, call_from)
+
+
+def _write_import(final: Path, files: dict[str, str]) -> None:
+    """Writes a new folder in one step. In a folder that exists each file is replaced whole and the rest of the folder stays."""
+    final.parent.mkdir(parents=True, exist_ok=True)
+    tmp = final.with_name(f".{final.name}.tmp")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir()
+    try:
+        for name, content in files.items():
+            (tmp / name).write_text(content, encoding="utf-8")
+        if final.exists():
+            for name in files:
+                os.replace(tmp / name, final / name)
+            if NUDGES_FILE not in files:
+                (final / NUDGES_FILE).unlink(missing_ok=True)      # compiled from the earlier version of the note
+            tmp.rmdir()
+        else:
+            tmp.rename(final)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
