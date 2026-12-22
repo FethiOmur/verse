@@ -520,6 +520,70 @@ def test_a_short_follow_up_sent_as_a_fragment_reaches_the_probe(tmp_path, monkey
     assert {e["turn_id"] for e in em.of("delta")} == {"r1", "r2"} and b.latest_remote_turn == "r2"
 
 
+@pytest.mark.parametrize("press", ["while_open", "after_close"])
+def test_a_statement_after_a_card_now_answer_gives_no_new_answer(press, tmp_path, monkeypatch):
+    """The card he asked for with the key answers the turn: the question must not be asked again with the next piece."""
+    async def go():
+        b, t, em, sdir = env(tmp_path, monkeypatch)
+        await begin(b, sdir)
+        if press == "while_open":
+            await b.handle({"type": "partial", "turn_id": "r1", "speaker": "remote", "text": FIRST})
+        else:
+            await rturn(b, "r1", FIRST, kind="statement")
+            await settle(b)                            # the probe took it for a statement: no card until he presses
+        await b.handle({"type": "control", "action": "card_now"})
+        await settle(b)
+        if press == "while_open":
+            await rturn(b, "r1", FIRST)
+            await settle(b)
+        n = len(t.calls)
+        await rturn(b, "r2", ASIDE, kind="statement", continues="r1")
+        await settle(b)
+        await rturn(b, "r3", "right?", kind="fragment", continues="r1")
+        await settle(b)
+        return b, t.calls[n:], em, sdir
+
+    b, later, em, sdir = run(go())
+    assert [(is_probe(c), question_of(c)) for c in later] == [(True, ASIDE)]
+    assert {e["turn_id"] for e in em.of("delta")} == {"now-1"}
+    assert [(d["turn"], d["by"]) for d in events_of(sdir, "call_dropped") if d["reason"] == "tail"] == [("r3", "now-1")]
+
+
+def test_a_statement_before_a_card_now_line_gives_one_joined_answer(tmp_path, monkeypatch):
+    """The key's card has no line out yet: the joined text is answered, and the key's call gives way like any earlier piece."""
+    async def go():
+        b, t, em, sdir = env(tmp_path, monkeypatch, responder(fast_delay=0.3, deep_delay=0.3))
+        await begin(b, sdir)
+        await b.handle({"type": "partial", "turn_id": "r1", "speaker": "remote", "text": FIRST})
+        await b.handle({"type": "control", "action": "card_now"})
+        await rturn(b, "r1", FIRST)
+        await asyncio.sleep(0.05)
+        await rturn(b, "r2", ASIDE, kind="statement", continues="r1")
+        await settle(b)
+        return t, em
+
+    t, em = run(go())
+    assert question_of(t.by_route("F")[-1]) == FIRST + " " + ASIDE
+    assert {e["turn_id"] for e in em.of("delta")} == {"r2"}
+
+
+def test_a_card_now_on_half_a_question_does_not_answer_the_whole(tmp_path, monkeypatch):
+    more = FIRST + " was and which client teams you worked with"
+
+    async def go():
+        b, t, em, sdir = env(tmp_path, monkeypatch)
+        await begin(b, sdir)
+        await b.handle({"type": "partial", "turn_id": "r1", "speaker": "remote", "text": FIRST})
+        await b.handle({"type": "control", "action": "card_now"})
+        await settle(b)
+        await rturn(b, "r1", more)
+        await settle(b)
+        return b, em
+
+    b, em = run(go())
+    assert {e["turn_id"] for e in em.of("delta")} == {"now-1", "r1"} and b.ts["r1"].answered_by is None
+
+
 # ---------------------------------------------------------------- 9. sources never reach the screen
 def test_sources_are_logged_and_not_shown(tmp_path, monkeypatch):
     def r(info):
@@ -552,3 +616,30 @@ def test_ack_cards_are_not_counted_as_answer_cards():
         {"ev": "card", "turn": "q1", "tier": "F", "id": "f0002", "kind": "say", "text": "I led the pilot for a year."},
     ]
     assert [(c.id, c.turn) for c in session_card_records(events)] == [("f0002", "q1")]
+
+
+# ---------------------------------------------------------------- 11. DO NOT SAY in the system prompt
+def test_do_not_say_rule_only_with_a_pack_that_has_the_section():
+    import json as _json
+
+    from verse_brain.prep.pack import render_pack
+    from verse_brain.runtime.prompt import SYSTEMS, SYSTEMS_ME, Turn, build_request, render_about_block
+    from verse_brain.runtime.settings import route_params
+
+    facts = [{"id": "f001", "kind": "number", "text": "Team size", "value": "12", "sources": [{"ref": "prep:L3"}]}]
+    plain = render_pack(facts, [], [], [])
+    ruled = render_pack(facts, [], [], [], do_not_say=[{"kind": "rule", "text": "the salary range", "ref": "prep:L9"}])
+    for route in ("S", "F", "C", "D"):
+        params = route_params("D" if route == "D" else "F")
+        assert [b["text"] for b in build_request(route, params, plain, [], "tail")["system"]] == [SYSTEMS[route]]
+        text = build_request(route, params, ruled, [], "tail")["system"][0]["text"]
+        assert text.startswith(SYSTEMS[route]) and "DO NOT SAY" in text[len(SYSTEMS[route]):]
+        rule = text[len(SYSTEMS[route]):]
+        assert "give no value for it" in rule and "Never open the SAY line with a deferral" in rule
+        assert "confirm it in writing" not in rule   # the old rule handed the fast tier a deferral to copy
+        about = render_about_block("## WHO I AM\n- [m101] engineer | owner")
+        me = build_request(route, params, ruled, [], "tail", about=about)["system"][0]["text"]
+        assert me.startswith(SYSTEMS_ME[route]) and "DO NOT SAY" in me[len(SYSTEMS_ME[route]):]
+    sys_of = lambda r, turns, tail: _json.dumps(build_request(r, route_params("F"), ruled, turns, tail)["system"])  # noqa: E731
+    # S, F and C keep one system prompt (one cache entry), and it does not change between the requests of a call
+    assert sys_of("S", [], "a") == sys_of("F", [], "a") == sys_of("C", [Turn("t1", "remote", "hi")], "b")

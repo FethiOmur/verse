@@ -723,7 +723,7 @@ class TurnState:
     card_now: bool = False              # answered on request (control card_now): the cue / kind / addressee gates were skipped
     card_now_t0: float = 0.0            # time.time() of the key press
     card_now_partial: bool = False      # card-now answered a partial that was still being spoken
-    answered_by: str | None = None      # id of the card-now turn that already answered this (still open) turn
+    answered_by: str | None = None      # id of the card-now turn that answers this turn's words (cleared when the turn grew after it)
     answered_text: str = ""
     answer_lang: str | None = None      # AUTO: the language its cards were last written in (the `answer_lang` metric)
     regen_of: str | None = None         # regenerate: the turn whose question this card-now turn answers again
@@ -1311,6 +1311,7 @@ class Brain:
                 src.d_call.discard()
             if src.d_timer is not None and not src.d_timer.done():
                 src.d_timer.cancel()
+        if src is not None:
             src.answered_by, src.answered_text = nid, text
         self.latest_remote_turn = nid
         self.emitter.metric(nid, "card_now_request", partial=not final, words=len(tokens(text)), hits=len(st.me_hits),
@@ -2233,6 +2234,8 @@ class Brain:
         st.finished = True
         st.finished_at = time.monotonic()
         st.final_text = text
+        if st.answered_by is not None and edit_distance(tokens(st.answered_text), tokens(text)) > self.config.card_now_match_edit:
+            st.answered_by = None          # they went on after the key press: that card does not answer this turn
         st.room = st.room or speaker == "room"
         st.lang = msg_lang(msg) or st.lang
         self._note_dominant(self._lang(st), text, tid)     # the other side only: his own turns returned above
@@ -2268,7 +2271,7 @@ class Brain:
             self.emitter.metric(tid, "for_others")
             self._ev("card_suppressed", turn=tid, reason="for_others")
             return
-        if st.answered_by is not None and edit_distance(tokens(st.answered_text), tokens(text)) <= self.config.card_now_match_edit:
+        if st.answered_by is not None:
             # card-now answered this turn while it was still open and nothing new was said since: no second card
             self.latest_remote_turn = st.answered_by
             self.emitter.metric(tid, "card_now_covers_turn", by=st.answered_by)
@@ -2327,8 +2330,8 @@ class Brain:
             pieces = prev.pieces + [cont]
             prev = self.ts.get(prev.tail_of, prev) if prev.tail_of is not None else prev
             esc = prev.fast is not None and prev.fast.probe and prev.fast.kind == "question"
-            asked = prev.kind in (None, "question") or esc or prev.rescued
-            answered = asked and self._answer_on_screen(prev)
+            asked = prev.kind in (None, "question") or esc or prev.rescued or prev.answered_by in self.ts
+            answered = asked and self._shown_answer(prev) is not None
         else:
             # a piece the brain only knows from the transcript (a `history` replay after a restart): its words, no calls
             row = next((t for t in reversed(self.turns) if t.turn_id == cont and t.speaker in REMOTE_SPEAKERS), None)
@@ -2358,10 +2361,7 @@ class Brain:
         lines on screen are discarded (`call_dropped{continues}`), their D timers cancelled, a held one dropped, and nothing more
         is launched for them (`superseded_by`). Lines already on screen stay until the new answer replaces them."""
         st.supersede_pending = False
-        for pid in st.pieces:
-            prev = self.ts.get(pid)
-            if prev is None:
-                continue
+        for prev in [a for pid in st.pieces if pid in self.ts for a in self._answer_turns(self.ts[pid])]:
             if prev.superseded_by is None:
                 prev.superseded_by = st.turn_id
             for c in (*prev.s_calls, prev.d_call, prev.fast, prev.check_call):
@@ -2379,6 +2379,15 @@ class Brain:
         return (f is not None and not f.discarded and f.error is None and not f.buffered and not (f.probe and f.kind != "question")
                 and (f.say_line is not None or (f.done.is_set() and bool(f.points))))
 
+    def _answer_turns(self, st: TurnState) -> list[TurnState]:
+        """The turns whose calls answer `st`: the card-now turn that covers it (the newer card) when there is one, then itself."""
+        now = self.ts.get(st.answered_by) if st.answered_by is not None else None
+        return [st] if now is None else [now, st]
+
+    def _shown_answer(self, st: TurnState) -> TurnState | None:
+        """The turn whose card on screen answers `st`, or None while no line of an answer is out."""
+        return next((a for a in self._answer_turns(st) if self._answer_on_screen(a)), None)
+
     def _tail_drop(self, st: TurnState) -> bool:
         """A continuation of an utterance whose answer is already on screen that asks nothing new (`tail_reason`: no new content,
         an anaphoric request for elaboration, or a statement/fragment piece with no question cue of its own): nothing is
@@ -2386,8 +2395,10 @@ class Brain:
         the newest earlier piece that launched one (a piece dropped as a tail itself launched none). True when dropped."""
         if not st.supersede_pending:
             return False
-        ans = next((self.ts[p] for p in reversed(st.pieces) if p in self.ts and self.ts[p].fast is not None), None)
-        if ans is None or not self._answer_on_screen(ans):
+        last = next((self.ts[p] for p in reversed(st.pieces) if p in self.ts
+                     and any(a.fast is not None for a in self._answer_turns(self.ts[p]))), None)
+        ans = self._shown_answer(last) if last is not None else None
+        if ans is None:
             return False
         why = tail_reason(st.piece_text, st.chain_text, st.piece_kind, self._lang(st))
         if why is None:
