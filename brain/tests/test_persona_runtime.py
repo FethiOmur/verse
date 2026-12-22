@@ -189,20 +189,18 @@ def test_import_and_compile_one_mechanism(env):
                                                              "glossary.jsonl", "snippets.jsonl", "meta.json"])
     bank = [json.loads(l) for l in (out / "bank.jsonl").read_text().splitlines()]
     facts = [json.loads(l) for l in (out / "facts.jsonl").read_text().splitlines()]
-    snippets = [json.loads(l) for l in (out / "snippets.jsonl").read_text().splitlines()]
+    assert (out / "snippets.jsonl").read_text() == ""          # the file stays for the app, nothing is compiled into it
     assert [b["id"] for b in bank] == ["b001", "b002", "b003"]
     assert [b["origin"].split()[0] for b in bank[:2]] == ["general-core", "general-core"] and bank[2]["origin"].startswith("persona:")
     assert all({"id", "lang", "question", "opener", "points"} <= set(b) for b in bank)
     assert bank[2]["question"] == "Why are you thinking about leaving?"
-    assert snippets[0]["bank_ids"] == ["b002"]                # the seed snippet's bank id remapped
     pack = (out / "pack.md").read_text()
     for sec in ("## FACTS", "## GLOSSARY", "## ANSWER BANK", "## SNIPPETS", "## STYLE GUIDE"):
         assert sec in pack
-    # the open contradiction: neither value reaches the call, one unsettled line instead
-    assert "95,000" not in pack and "110,000" not in pack and "unsettled | salary expectation" in pack
-    assert "95,000" not in json.dumps(facts) and "110,000" not in json.dumps(snippets)
-    # live claims do: the team size (a number fact) and the start date (SAID BEFORE)
-    assert any("12" in f["value"] for f in facts) and any("start in March" in x["text"] for x in snippets)
+    # the open contradiction: neither value reaches the call, and no line tells the live model about it
+    assert "95,000" not in pack and "110,000" not in pack and "unsettled" not in pack
+    assert "95,000" not in json.dumps(facts) and "110,000" not in json.dumps(facts)
+    assert any("12" in f["value"] for f in facts)             # a live claim with a number does
     assert "Learned from my calls:\n- I start with the result" in pack
     assert pack.index("## STYLE GUIDE") > pack.index("## SNIPPETS")
     meta = json.loads((out / "meta.json").read_text())
@@ -216,8 +214,7 @@ def test_import_and_compile_one_mechanism(env):
     s.load()
     run(compile_async(s, out))
     pack2 = (out / "pack.md").read_text()
-    assert "110,000" in (out / "snippets.jsonl").read_text() + (out / "facts.jsonl").read_text()
-    assert "95,000" not in pack2 and "unsettled" not in pack2
+    assert "110,000" in (out / "facts.jsonl").read_text() and "95,000" not in pack2
 
 
 def test_compile_refuses_foreign_folders_and_an_empty_persona(env):
@@ -414,7 +411,7 @@ def test_the_seed_import_alone_compiles_even_when_the_call_adds_nothing(env):
 
 
 # ---------------------------------------------------------------- review fixes: disputed seed values, edited claims, the prompt rule
-def test_an_open_contradiction_with_a_seed_fact_keeps_the_seed_answers_on_that_topic_out(env):
+def test_an_open_contradiction_holds_back_its_two_sides_and_no_other_record(env):
     from verse_brain.persona.extract import Item
 
     s = env["store"]
@@ -428,45 +425,35 @@ def test_an_open_contradiction_with_a_seed_fact_keeps_the_seed_answers_on_that_t
     out = env["sessions"] / "persona-core"
     run(compile_async(s, out))
     pack = (out / "pack.md").read_text()
-    written = pack + "".join((out / f).read_text() for f in ("bank.jsonl", "facts.jsonl", "snippets.jsonl"))
-    assert "unsettled | notice period" in pack
-    assert "30 days" not in written and "90 days" not in written    # neither value reaches the call
+    facts = [json.loads(l) for l in (out / "facts.jsonl").read_text().splitlines()]
+    assert "unsettled" not in pack
+    assert [f["text"] for f in facts] == ["Current employer"] and "90 days" not in pack
     bank = [json.loads(l) for l in (out / "bank.jsonl").read_text().splitlines()]
-    assert [b["question"] for b in bank] == ["Tell me about yourself"]   # the answer on another topic stays
-    assert json.loads((out / "meta.json").read_text())["held_back"] == 2  # the notice-period answer and snippet
+    assert [b["question"] for b in bank] == ["Tell me about yourself", "What is your notice period?"]
+    meta = json.loads((out / "meta.json").read_text())
+    assert meta["held_back"] == 0 and meta["counts"]["unsettled"] == 1
     with s.locked():
         s.load()
-        s.resolve(r.contradictions[0], "1")                          # he keeps the seed: its answers come back
+        s.resolve(r.contradictions[0], "1")                          # he keeps the seed: its fact comes back
         s.save()
     run(compile_async(s, out))
-    assert "30 days" in (out / "bank.jsonl").read_text() and "90 days" not in (out / "pack.md").read_text()
+    assert "Notice period in days" in (out / "facts.jsonl").read_text() and "90 days" not in (out / "pack.md").read_text()
 
 
 def test_an_edited_claim_goes_out_as_his_correction_never_with_the_call_cite(env):
-    from verse_brain.runtime.prompt import SAID_BEFORE_REF, build_request
-    from verse_brain.runtime.settings import route_params
-
-    run(update(env, "globex-call", FakeAskClient(responder)))
+    run(update(env, "acme-intro", FakeAskClient(responder)))
     s = env["store"]
+    out = env["sessions"] / "persona-core"
+    s.load()
+    run(compile_async(s, out))
+    [size] = [f for f in map(json.loads, (out / "facts.jsonl").read_text().splitlines()) if "team size" in f["text"]]
+    assert size["sources"][0]["ref"].startswith(f"call:{KA} ")            # unedited: his words, with their cite
     md = s.dir / PERSONA_MD
     t = md.read_text()
-    old = next(l for l in t.splitlines() if "start date" in l and l.startswith("- [p"))
+    old = next(l for l in t.splitlines() if "team size |" in l and l.startswith("- [p"))
     eid = old.split("]")[0][3:]
-    md.write_text(t.replace(old, f"- [{eid}] start date | I could start in May | my wording"))
-    s.load()
-    out = env["sessions"] / "persona-core"
-    run(compile_async(s, out))
-    snippets = [json.loads(l) for l in (out / "snippets.jsonl").read_text().splitlines()]
-    mine = [x for x in snippets if "start in May" in x["text"]]
-    assert mine and all(x["ref"] == "owner correction" for x in mine)
-    assert not any(x["ref"].startswith(SAID_BEFORE_REF) and "May" in x["text"] for x in snippets)
-    # an unedited claim still goes out quoted, with its cite, and its pack turns the live SAID BEFORE rule on
-    run(update(env, "acme-intro", FakeAskClient(responder)))
+    md.write_text(t.replace(old, f"- [{eid}] team size | I grew the platform team to 14 engineers | my wording"))
     s.load()
     run(compile_async(s, out))
-    pack = (out / "pack.md").read_text()
-    said = [x for x in (json.loads(l) for l in (out / "snippets.jsonl").read_text().splitlines())
-            if x["ref"].startswith(SAID_BEFORE_REF)]
-    assert said and all(x["text"].startswith('"') for x in said)
-    req = build_request("F", route_params("F"), pack, [], "tail")
-    assert "only through such a snippet" in req["system"][0]["text"]
+    [size] = [f for f in map(json.loads, (out / "facts.jsonl").read_text().splitlines()) if "team size" in f["text"]]
+    assert size["value"] == "14" and [x["ref"] for x in size["sources"]] == ["owner correction"]

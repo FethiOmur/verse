@@ -17,12 +17,12 @@ from verse_brain.memory.index import session_key
 from verse_brain.persona import __main__ as cli
 from verse_brain.persona.compile import build, compile_async, import_general_core
 from verse_brain.persona.extract import Confirmed, system_text
-from verse_brain.persona.review import (REVIEW_SYSTEM, RawReview, SourceBook, build_pairs, choose_action, ground_lines,
-                                        note_rel, note_text, parse_reviews, recurring_weak, render_note, spoken_verdict, verbatim,
-                                        verify_reviews, wording_ok)
+from verse_brain.persona.review import (REVIEW_SYSTEM, RawReview, SourceBook, about_pay, build_pairs, choose_action, disfluent,
+                                        ground_lines, note_rel, note_text, parse_reviews, recurring_weak, render_note,
+                                        spoken_verdict, verify_reviews, wording_ok)
 from verse_brain.persona.rows import Mark, final_marks, load_session_rows, read_marks
 from verse_brain.persona.runtime import plan_session, update_session
-from verse_brain.persona.store import PERSONA_MD, PersonaStore, same_question
+from verse_brain.persona.store import PERSONA_MD, PersonaError, PersonaStore, same_question
 from verse_brain.runtime.ask import FakeAskClient, words_script
 
 FIX = Path(__file__).parent / "fixtures" / "persona"
@@ -260,7 +260,6 @@ def test_his_wording_must_be_his_words_and_numbers():
     assert not wording_ok("I led the Stripe migration to the new billing system.", ans, "en")               # a new name
     assert not wording_ok("Our company pioneered revolutionary approaches to finance tooling worldwide.", ans, "en")
     assert not wording_ok("One. Two. Three. Four.", "One. Two. Three. Four.", "en")                           # over 3 sentences
-    assert verbatim("First one here. Second one is longer. Third.", max_chars=30) == "First one here."
 
 
 def test_verify_contradiction_needs_a_known_source_and_a_differing_figure():
@@ -306,6 +305,162 @@ def test_a_read_card_is_never_better_than_the_card_and_a_good_card_with_an_uncon
     assert rv.pairs[0].action == "none" and rv.dropped["adopted_read"] == 1 and not rv.pairs[0].wording
     rv = verify_reviews([], pairs, BOOK, s, Confirmed(["the rewrite saved 85 percent"]))
     assert rv.pairs[0].action == "kept"
+
+
+# ---------------------------------------------------------------- what may stand in the bank
+RAW = "I would uh start with the the queue you know and then um the workers read read from it"
+CLEAN = "I would start with the queue, and then the workers read from it."
+
+
+@pytest.mark.parametrize("parts,raw", [
+    ([RAW], True),
+    ([CLEAN], False),
+    (["I uh started with the queue."], False),                               # one slip is speech
+    (["I uh started with the queue."] * 2, False),                           # a point that repeats the opener counts once
+    (["I uh started with the queue.", "Then um the workers read it."], True),
+    (["can I can I show you how we did we did it"], True),                   # repeated pairs
+    (["We go step by step by step."], False),                                # one repeat
+    (["It has one queue. Queue workers read it. It scales."], False),        # not across a sentence end
+    (["Ehm, abbiamo iniziato dalla dalla coda."], True),
+    (["ııı önce kuyruğu kurduk ıı sonra işçileri"], True),
+    (["I read about umbrella terms and the UHF band."], False),
+])
+def test_disfluent(parts, raw):
+    assert disfluent(*parts) is raw
+
+
+@pytest.mark.parametrize("text,pay", [
+    ("What is your daily rate?", True), ("What salary do you expect?", True), ("How much would you charge?", True),
+    ("Quanto guadagni adesso?", True), ("Qual è la tua retribuzione attuale?", True), ("Maaş beklentin nedir?", True),
+    ("What was the error rate?", False), ("It reads your heart rate.", False), ("In compenso il sistema è veloce.", False),
+    ("Uygulama ücretsiz.", False), ("How did you cut the frame rate drops?", False),
+])
+def test_about_pay(text, pay):
+    assert about_pay(text) is pay
+
+
+def _strong(tmp_path, answer, **review):
+    d = tmp_path / "strong"
+    d.mkdir()
+    rows = [{"turn_id": "r1", "speaker": "remote", "text": "How would you build it?", "kind": "question", "t_audio_end": 3.0},
+            {"turn_id": "m1", "speaker": "me", "text": answer, "kind": "statement", "t_audio_end": 9.0}]
+    (d / "transcript.jsonl").write_text("".join(json.dumps(x) + "\n" for x in rows))
+    s = load_session_rows(d)
+    rv = verify_reviews([RawReview("q1", verdict="strong", **review)], build_pairs(s), BOOK, s, Confirmed([]))
+    return rv.pairs[0], rv.dropped
+
+
+@pytest.mark.parametrize("wording,action,reason", [
+    (CLEAN, "adopted", None),
+    ("", "not_banked", "wording"),                                           # the model gave none
+    ("I would start with Kafka and 12 workers.", "not_banked", "wording"),   # it is not his
+    (RAW, "not_banked", "disfluent"),                                        # it is his, untouched
+])
+def test_only_a_clean_wording_of_his_answer_is_banked_never_the_raw_rows(tmp_path, wording, action, reason):
+    pr, dropped = _strong(tmp_path, RAW, wording=wording)
+    assert pr.action == action and (pr.wording == CLEAN) is (action == "adopted")
+    assert {k: v for k, v in dropped.items() if v} == ({reason: 1} if reason else {})
+    assert pr.answer_text and bool(pr.why) is (reason is not None)           # the record keeps his words and says why
+
+
+def test_an_answer_about_pay_is_never_banked(tmp_path):
+    say = "It depends on the project, but a day of consulting starts at three hundred."
+    pr, dropped = _strong(tmp_path, say, wording=say, question="What is your daily rate?")
+    assert pr.action == "not_banked" and dropped["pay"] == 1
+
+
+def _add(s, kind, question, opener, stamp, points=()):
+    return s.add_better(kind, question=question, opener=opener, points=list(points), sources=[], stamp=stamp, paraphrases=[],
+                        topic="t", lang="en", session="x", skey="sxxxxxx", day="2026-11-01")
+
+
+def test_compile_leaves_out_raw_and_pay_answers_already_stored_and_keeps_his_edits(env):
+    s = env["store"]
+    with s.locked():
+        s.load()
+        raw = _add(s, "adopted", "How would you build the importer?", RAW, "0:01")
+        edited = _add(s, "adopted", "Which database did you choose?", RAW, "0:02")
+        own = _add(s, "adopted", "What is your daily rate?", "It starts at three hundred.", "0:03")
+        _add(s, "improved", "What salary do you expect?", "I expect 70 thousand a year.", "0:04")
+        _add(s, "improved", "How do you test the workers?", CLEAN, "0:05")
+        s.save()
+    md = s.dir / PERSONA_MD
+    md.write_text("\n".join(f"- [{edited}] Q: Which database did you choose? | SAY: {RAW}" if ln.startswith(f"- [{edited}]") else ln
+                            for ln in md.read_text().splitlines()) + "\n")
+    s = fresh(env)
+    rec = build(s)
+    assert [b["question"] for b in rec["bank"]] == ["Which database did you choose?", "What is your daily rate?",
+                                                    "How do you test the workers?"]
+    assert rec["held_back"] == 2 and own in rec["bank"][1]["origin"]
+    assert s.state["entries"][raw]["status"] == "live"                       # out of the bank, not out of the persona
+
+
+# ---------------------------------------------------------------- me.md wins, forbidden folders stay out
+def _general(env, **files):
+    g = env["sessions"] / "general-core"
+    for name, rows in files.items():
+        (g / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return g
+
+
+def test_me_md_wins_when_the_imported_prep_states_another_figure(env):
+    src = [{"kind": "prep", "ref": "prep:L4", "quote": "The shop app has about 40K lines of code."}]
+    g = _general(env, facts=[
+        {"id": "f001", "kind": "number", "text": "The shop app has about 40K lines of code.", "value": "40000", "sources": src},
+        {"id": "f002", "kind": "number", "text": "The parser library has 25K lines of code.", "value": "25000", "sources": src},
+        {"id": "f003", "kind": "number", "text": "The shop app has 60 screens.", "value": "60", "sources": src}],
+        bank=[{"id": "b001", "lang": "en", "question": "Tell me about the shop app", "opener": "It is live.",
+               "points": ["It has about 40K lines of code.", "It took 40K coffees."], "deep": "About 40K lines of code, all mine.",
+               "sources": src}])
+    s = env["store"]
+    with s.locked():
+        s.load()
+        import_general_core(s, g)
+    me = s.state_path.parent / "me.md"
+    out = env["tmp"] / "persona-core"
+    run(compile_async(s, out))
+    assert "40K lines" in (out / "pack.md").read_text()                      # no profile: the prep stands
+    me.write_text("## NUMBERS\n[m401] number | The shop app has about 120,000 lines of code. | 120000 | file:cv.md#L4\n"
+                  "[m402] number | The shop app has about 75 accounts. | 75 | owner\n")
+    run(compile_async(s, out))
+    facts = [json.loads(ln) for ln in (out / "facts.jsonl").read_text().splitlines()]
+    assert facts[0]["text"] == "The shop app has about 120,000 lines of code." and facts[0]["value"] == "120,000"
+    assert [x["ref"] for x in facts[0]["sources"]] == ["me:m401"]
+    assert [f["value"] for f in facts[1:]] == ["25000", "60"]                # another subject, another unit: untouched
+    [b] = [json.loads(ln) for ln in (out / "bank.jsonl").read_text().splitlines()]
+    assert b["points"] == ["It has about 120,000 lines of code.", "It took 40K coffees."]
+    assert b["deep"] == "About 120,000 lines of code, all mine."
+
+
+def test_what_came_from_a_forbidden_vault_folder_is_not_imported_sent_or_compiled(env, monkeypatch):
+    ok, bad = "vault:Notes/Work.md", "vault:📁 300-Projects/AgentLogs/plan.md"
+    q = lambda ref: {"kind": "vault", "ref": ref, "quote": f"quote of {ref}"}  # noqa: E731
+    bank = [{"id": f"b00{i}", "lang": "en", "question": question, "opener": "Clean.", "points": [], "sources": [q(r) for r in refs]}
+            for i, (question, refs) in enumerate([("How do you plan?", [ok, bad]), ("Where do you rest?", [bad])], start=1)]
+    snippets = [{"id": f"s00{i}", "ref": r, "text": f"text {i}", "bank_ids": []}
+                for i, r in enumerate([ok, bad, "vault:daily/2026-11-01.md", "prep:L9"], start=1)]
+    g = _general(env, bank=bank, snippets=snippets)
+    s = env["store"]
+    with s.locked():
+        s.load()
+        assert import_general_core(s, g) == {"bank": 1, "facts": 2, "glossary": 1, "snippets": 2, "style": 1}
+    assert "AgentLogs" not in s.state_path.read_text() and "daily/" not in s.state_path.read_text()
+    # an entry imported before the check: its text is never offered to the model, its source never compiled
+    ents = s.state["entries"]
+    snip = next(e for e in ents.values() if e["kind"] == "seed_snippet" and e["data"]["ref"] == ok)
+    old = next(e for e in ents.values() if e["kind"] == "seed_bank")
+    assert snip["id"] in SourceBook.build([], s).lines
+    snip["data"]["ref"] = bad
+    old["data"]["sources"].append(q(bad))
+    assert snip["id"] not in SourceBook.build([], s).lines
+    assert [x["ref"] for x in build(s)["bank"][0]["sources"]] == [ok]
+    # a profile that cannot be read says nothing about what is forbidden: nothing is imported
+    before = s.state_path.read_text()
+    s.state["seed"] = None
+    monkeypatch.setenv("VERSE_OWNER_FILE", str(env["tmp"] / "absent.json"))
+    with pytest.raises(PersonaError, match="owner profile"):
+        import_general_core(s, g)
+    assert s.state_path.read_text() == before
 
 
 def test_parse_reviews_tolerates_garbage_and_bad_enums():
@@ -678,7 +833,11 @@ def test_text_from_the_call_or_the_model_in_the_review_note_never_reads_back_as_
             s.state["entries"][iid][field] = [text] if field == "points" else text
         return put
 
-    targets = {"question": in_records("question"), "why (model note)": in_records("note"), "why not banked": in_records("why"),
+    def in_his_words(s, text):
+        for rec in s.state["reviews"]["initech-screen"]["records"]:
+            rec.update(answer_text=text, action="not_banked", better="", spoken="strong", needs_rewrite=False)
+
+    targets = {"his words": in_his_words, "question": in_records("question"), "why (model note)": in_records("note"), "why not banked": in_records("why"),
                "topic": in_records("topic"), "reason": in_records("reasons"), "card": in_records("card"),
                "improved answer": in_better("opener", real), "improved points": in_better("points", real),
                "better question": in_better("question", adopted)}

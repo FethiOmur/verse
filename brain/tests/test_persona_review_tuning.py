@@ -265,7 +265,8 @@ def test_a_session_run_again_replaces_its_unedited_entries_and_keeps_the_owners_
                     "quote": "I like small teams that ship every week", "cite": f"[{key} 0:20]"},
                    {"kind": "style", "topic": "runbooks", "text": "I write the runbooks myself.",
                     "quote": "I write the runbooks myself", "cite": f"[{key} 0:20]"}],
-         "reviews": [{"pair": "q1", "verdict": "strong", "question": "What did you build at your last job?", "why": "a figure"}]},
+         "reviews": [{"pair": "q1", "verdict": "strong", "question": "What did you build at your last job?", "why": "a figure",
+                      "wording": "I built the billing service and we cut the monthly close from five days to two days."}]},
         {"items": [{"kind": "claim", "topic": "monthly close", "text": "We cut the monthly close to two days.",
                     "quote": "we cut the monthly close from five days to two days", "cite": f"[{key} 0:09]"}],
          "reviews": [{"pair": "q1", "verdict": "fine", "question": "What did you build at your last job?", "why": "clear"}]}]

@@ -27,13 +27,15 @@ specifics), contradicts_source (with the line's id), trailed_off. Its "why" stat
                 (store.py `_differs`); without it the verdict is fine
   spoken        weak (its one reason), strong, ok (fine), unreviewed, or none (no answer rows)
   action        GOOD mark -> kept: the card's wording enters the bank, first for that question, when every number and name of it
-                is in a confirmed source or in his answer; strong -> adopted: his own wording (the model's tightening when it
-                uses only his words and numbers, else the answer rows cut at a sentence) unless he read it off the card or it
-                carries a card's number or name that no confirmed source has; weak or BAD mark -> improved, from the model's
+                is in a confirmed source or in his answer; strong -> adopted: the model's tightening of his answer, when it uses
+                only his words and numbers, unless he read it off the card or it carries a card's number or name that no
+                confirmed source has. Without a valid tightening nothing is banked (`dropped.wording`): the answer rows are raw
+                speech recognition, and stay in the Review note only; weak or BAD mark -> improved, from the model's
                 `improved` lines when every line passes `ground_lines`, else no better answer (the item is dropped, never
                 softened); a question the owner rejected before -> nothing is generated again. A mark names the card whose SAY
                 line was on screen: a call id, or `P-<turn>` for the bank's opener, which keeps that bank entry's opener and
-                points (no other call's text)
+                points (no other call's text). Whatever the action, raw speech (`disfluent`) and an answer about his rate or
+                salary (`about_pay`) are never banked
   learning      items (extract.py) cited in the rows of a weak answer are dropped (`dropped.weak`): a weak answer is never
                 learned as his style or as a fact
   BAD mark      the card's bank entry (the turn's agreeing `bank_verdict` or bank `own_card`, looked up in the session's own
@@ -56,6 +58,7 @@ Logs carry counts only.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -67,9 +70,11 @@ from ..runtime.ask import est_tokens
 from ..runtime.me import content_words, jaccard
 from ..runtime.own import content_stems
 from ..runtime.settings import SONNET
+from ..prep.vault import VaultError, blocked_names, blocked_source
 from .extract import CardFacts, Confirmed, json_object, months_in, name_tokens, names_not_in_row
 from .rows import CardRec, Mark, PRow, SessionRows, _wkey, final_marks, is_backchannel, merge_rows
-from .store import BETTER_KINDS, LEARNED_KINDS, NOTE_ANSWER_INDENT, SEED_KINDS, TOPIC_OVERLAP, _differs, one_line
+from .store import (BETTER_KINDS, LEARNED_KINDS, NOTE_ANSWER_INDENT, SEED_KINDS, TOPIC_OVERLAP, PersonaError, _differs,
+                    one_line)
 
 log = logging.getLogger("verse.persona.review")
 
@@ -126,6 +131,64 @@ REVIEW_SYSTEM = (
     "number, name and date in a line must be in a line it cites. When the verdict is strong, add \"wording\": his answer "
     "tightened to at most 3 sentences, using only his own words and numbers from his answer rows."
 )
+
+
+# ---------------------------------------------------------------- what may stand in the bank, and what may be read
+_HESITATION = re.compile(r"(?:u+h+m*|u+m+|e+r+m+|e+h+m+|ı{2,})\Z")       # uh, uhm, um, erm, ehm, ııı
+MAX_DISFLUENCIES = 1           # one slip is speech; two or more hesitations or immediate repeats are raw recognition
+_PAY = re.compile(
+    r"\b(?:salar(?:y|ies)|remuneration|compensation|wages?|"
+    r"(?:day|daily|hourly|weekly|monthly|yearly|annual|freelance|consulting) rates?|"
+    r"(?:your|my) rates?|rates? (?:per|an?) (?:hour|day|week|month)|pay (?:range|expectations?|rate)|"
+    r"how much (?:do|would|did|will) you (?:charge|earn|make)|"
+    r"stipendi\w*|retribuzion\w*|(?<!\bin )compenso|tariff[ae]|quanto (?:chiedi|guadagni|prendi)|"
+    r"maaş\w*|ücret(?!siz)\w*|yevmiye\w*)\b", re.I)
+
+
+def disfluent(*parts: str) -> bool:
+    """The text is raw speech recognition: more than MAX_DISFLUENCIES hesitations and immediate repeats of a word or of a pair
+    of words ("I I will", "can I can I"), counted over the distinct `parts` (a record without points repeats its opener there).
+    A repeat never runs across the end of a sentence."""
+    n = 0
+    for part in dict.fromkeys(one_line(p) for p in parts):
+        for sentence in re.split(r"[.!?;:]+(?:\s|$)", part):
+            words = [k for k in (_wkey(w) for w in sentence.split()) if k]
+            i = 0
+            while i < len(words):
+                pair = words[i:i + 2]
+                if _HESITATION.match(words[i]) or words[i] in words[i + 1:i + 2]:
+                    n += 1
+                elif len(pair) == 2 and pair == words[i + 2:i + 4]:
+                    n += 1
+                    i += 1
+                i += 1
+    return n > MAX_DISFLUENCIES
+
+
+def about_pay(*texts: str) -> bool:
+    """A question or answer about his rate or salary: only he decides what is said there, so it is never banked automatically."""
+    return any(_PAY.search(t or "") for t in texts)
+
+
+def vault_blocked():
+    """`ref -> bool`: a record's `vault:` ref lies in a folder the owner profile forbids. Fails closed: a profile that cannot be
+    read, or that is not the one this process started with, says nothing about what is forbidden, so it raises."""
+    from ..owner import OWNER, load_owner, owner_file
+
+    try:
+        ok = isinstance(json.loads(owner_file().read_text(encoding="utf-8")), dict)
+    except (OSError, ValueError):
+        ok = False
+    now = load_owner()
+    if not ok or (now.forbidden_vault_folders, now.private_project_folders, now.projects_folder) != (
+            OWNER.forbidden_vault_folders, OWNER.private_project_folders, OWNER.projects_folder):
+        raise PersonaError("the owner profile cannot be read: which vault folders are forbidden is not known")
+    try:
+        forbidden, private = blocked_names()
+    except VaultError as e:
+        raise PersonaError(str(e)) from None
+    return lambda ref: (str(ref or "").startswith("vault:")
+                        and blocked_source(str(ref).removeprefix("vault:"), forbidden, private))
 
 
 # ---------------------------------------------------------------- confirmed sources
@@ -238,11 +301,15 @@ class SourceBook:
             elif any(ev.get("evidence") == "own" for ev in evs):
                 q = next((ev.get("quote", "") for ev in evs if ev.get("evidence") == "own"), "")
                 book.add(e["id"], f"{store.fields(e)['text']} (\"{one_line(q)}\")")
-        for e in store.entries(*SEED_KINDS, statuses=("live", "superseded")):
+        seeds = store.entries(*SEED_KINDS, statuses=("live", "superseded"))
+        blocked = vault_blocked() if any(e["kind"] == "seed_snippet" for e in seeds) else None
+        for e in seeds:
             if e.get("superseded") and not e["superseded"].get("mark"):
                 continue                    # a BAD mark takes the seed's card out of the bank, not its facts out of the sources
             f = store.fields(e)
             d = e.get("data") or {}
+            if e["kind"] == "seed_snippet" and blocked(d.get("ref")):
+                continue                    # imported before the folder check: a forbidden folder's text is never sent
             if e["kind"] == "seed_bank":
                 pts = " ".join(str(p) for p in d.get("points", []) if isinstance(p, str))
                 book.add(e["id"], f"{f.get('question', '')}: {f.get('opener', '')} {pts}")
@@ -672,18 +739,6 @@ def sentences(text: str) -> list[str]:
     return [s.strip() for s in _SENT.split(one_line(text)) if s.strip()]
 
 
-def verbatim(answer: str, max_chars: int = MAX_WORDING_CHARS) -> str:
-    """His answer rows, cut at a whole sentence to `max_chars` (at least the first sentence, itself cut at a word)."""
-    out = ""
-    for s in sentences(answer):
-        if out and len(out) + 1 + len(s) > max_chars:
-            break
-        out = f"{out} {s}".strip()
-    if len(out) > max_chars:
-        out = out[:max_chars].rsplit(" ", 1)[0]
-    return out
-
-
 def wording_ok(wording: str, answer: str, lang: str) -> bool:
     """The model's tightening of his answer is his: at most 3 sentences, numbers and names all his, and at least
     WORDING_MIN_SHARE of its content words from his answer rows."""
@@ -772,7 +827,8 @@ def verify_reviews(raw: list[RawReview], pairs: list[Pair], book: SourceBook, sr
                    is_rejected=lambda q, t, paras: False, offered: set[str] | None = None) -> Review:
     dropped = {"review_pair": 0, "review_empty": 0, "contradiction": 0, "weak_reason": 0, "improved_empty": 0,
                "improved_source": 0, "improved_number": 0, "improved_name": 0, "improved_ungrounded": 0, "wording": 0,
-               "kept_unconfirmed": 0, "adopted_unconfirmed": 0, "adopted_read": 0}
+               "kept_unconfirmed": 0, "adopted_unconfirmed": 0, "adopted_read": 0,
+               "disfluent": 0, "pay": 0}
     by_id = {p.id: p for p in pairs}
     raws: dict[str, RawReview] = {}
     for r in raw:
@@ -831,11 +887,10 @@ def verify_reviews(raw: list[RawReview], pairs: list[Pair], book: SourceBook, sr
             dropped["adopted_read"] += 1
         elif action == "adopted":
             w = r.wording if r else ""
-            if w and not wording_ok(w, p.answer_text, lang):
+            if not wording_ok(w, p.answer_text, lang):
+                pr.action, pr.why = "not_banked", "no clean wording of his answer"
                 dropped["wording"] += 1
-                w = ""
-            w = w or verbatim(p.answer_text)
-            if cards.unconfirmed(w, lang, confirmed):
+            elif cards.unconfirmed(w, lang, confirmed):
                 pr.action, pr.why = "not_banked", "his answer carries a card's figure or name that no confirmed source has"
                 dropped["adopted_unconfirmed"] += 1
             else:
@@ -853,6 +908,13 @@ def verify_reviews(raw: list[RawReview], pairs: list[Pair], book: SourceBook, sr
                     pr.action, pr.lines = "improved", lines
         elif action == "rejected":
             pr.action, pr.why = "rejected", "a better answer to this question was rejected before"
+        bank = {"kept": [pr.card_say, *pr.card_points], "adopted": [pr.wording], "improved": [t for t, _ in pr.lines]}.get(pr.action)
+        if bank and about_pay(question, topic, *paras, *bank):
+            pr.action, pr.why = "not_banked", "an answer about pay is never banked automatically"
+            dropped["pay"] += 1
+        elif bank and disfluent(*bank):
+            pr.action, pr.why = "not_banked", "the wording is raw speech"
+            dropped["disfluent"] += 1
         out.append(pr)
     rv = Review(out, dropped)
     log.info("persona review: %s dropped=%s", rv.counts(), {k: v for k, v in dropped.items() if v})
@@ -1011,6 +1073,8 @@ def render_note(store, session: str, skey: str, day: str, open_list: list[dict])
             out.append(f"  - why: {note_text(r['note'])}")
         if r.get("better"):
             out.append(better_line(r["better"]))
+        elif r.get("action") == "not_banked" and r.get("answer_text"):
+            out.append(f"  - your words: \"{_q(note_text(r['answer_text']))}\"")
     if not good:
         out.append("- none")
     out += ["", "## Fine"]

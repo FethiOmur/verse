@@ -6,8 +6,8 @@ ONE mechanism (owner decision 4, 24 Nov 2026). The persona is the single source 
 in the persona folder. From then on `compile_persona` writes a session-shaped folder with exactly the files Swift's
 `GeneralPrep.seed` copies into an adhoc session and the runtime already reads:
 
-  pack.md          prep/pack.py `render_pack` (FACTS, GLOSSARY, ANSWER BANK, SNIPPETS), trimmed by `fit_pack` to its cap, plus
-                   one "unsettled" line per open contradiction at the end of FACTS, then the style guide (never trimmed)
+  pack.md          prep/pack.py `render_pack` (FACTS, GLOSSARY, ANSWER BANK), trimmed by `fit_pack` to its cap, then the style
+                   guide (never trimmed)
   bank.jsonl       the better answers of the after-call review first (review.py; one per question: the owner's edit, then a
                    card he marked GOOD, then his own strong wording, then an improved answer, newer first inside a rank; each
                    names its origin and date in `origin` and `improved_at`), then the seed's answers (owner edits applied) and the
@@ -16,19 +16,22 @@ in the persona folder. From then on `compile_persona` writes a session-shaped fo
                    better answer's paraphrases, so the matcher still finds it however the question is asked
   facts.jsonl      the seed's facts and every learned claim with a number, renumbered f001..
   glossary.jsonl   the seed's glossary
-  snippets.jsonl   the seed's snippets (bank ids remapped), the SAID BEFORE claims as verbatim quotes with their cite (ref
-                   "SAID BEFORE call:<skey> <m:ss> (<date>)", the only ref the live prompt lets a card cite an earlier call by:
-                   runtime/prompt.py SAID_BEFORE_REF), and the owner's MY CORRECTIONS lines. A claim the owner edited goes out as
-                   "owner correction", never with the cite of words he did not say; an edited answer's or fact's sources say
-                   the same
+  snippets.jsonl   empty: the pack never had room for snippets, so none are compiled (the file stays, the app copies it)
   meta.json        {kind: "persona-core", compiled_at, counts, persona state fingerprint}
   .verse-compiled  marker: only a folder that carries it (or a new or empty one) is ever written
 
-Left out: contested entries (an open contradiction: neither value reaches a call), superseded and deleted ones, and, while a
-contradiction is open, every other record (an imported answer, fact, glossary line or snippet, or a learned one) that states one
-of its disputed values on its topic (`Disputes`; counted as meta.json `held_back`). The default output
-folder is `<sessions root>/persona-core`, next to general-core; the app seeds unprepared calls from it when it exists and from
-general-core while it does not.
+Left out: contested entries (an open contradiction: neither value reaches a call; it holds back no other record and stays listed
+in Persona.md and on the Me page), superseded and deleted ones, and answers the owner did not edit that are raw speech recognition
+(review.py `disfluent`), and improved or learned answers that name his rate or salary (`about_pay`; his own banked wording, a card
+he marked GOOD and the imported prep stay). They stay in the persona; meta.json `held_back` counts them.
+A source in a vault folder the owner profile forbids is dropped from its record, and an imported record that rests on nothing else
+is not imported (review.py `vault_blocked`, which refuses when the profile cannot be read).
+
+me.md wins: a number the owner's profile states differently for the same thing ("about 40 clients" against "about 55 clients") is
+replaced by the profile's in every record he did not edit (`Profile`). me.md is read from the folder of the persona's state file.
+
+The default output folder is `<sessions root>/persona-core`, next to general-core; the app seeds unprepared calls from it when it
+exists and from general-core while it does not.
 """
 
 from __future__ import annotations
@@ -40,11 +43,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..prep.pack import TOKEN_CAP, fit_pack
-from ..prep.sources import numbers_in, significant_numbers
+from ..prep.sources import significant_numbers
 from ..prep.voice import MEETING_HEADER, VOICE_HEADING, strip_voice
-from ..runtime.me import content_words
-from ..runtime.prompt import SAID_BEFORE_REF
-from .extract import _words, names_in
+from ..runtime.me import content_words, jaccard
+from .review import _ME_LINE, about_pay, disfluent, me_line_text, number_words, vault_blocked
 from .store import (BETTER_KINDS, RANK, PersonaError, PersonaGuardError, PersonaStore, atomic_write, one_line, same_question,
                     sha)
 
@@ -99,10 +101,27 @@ def read_general_core(folder: Path) -> tuple[dict[str, list[dict]], str]:
     return recs, style
 
 
+def _refs(rec: dict) -> list[str]:
+    return [str(s.get("ref", "")) for s in rec.get("sources") or [] if isinstance(s, dict)] + [str(rec.get("ref", ""))]
+
+
+def without_blocked(rec: dict, blocked) -> dict | None:
+    """The record without its sources in forbidden vault folders; None when it rests on nothing else."""
+    if blocked(rec.get("ref")):
+        return None
+    srcs = rec.get("sources")
+    if not srcs:
+        return rec
+    keep = [s for s in srcs if not (isinstance(s, dict) and blocked(s.get("ref")))]
+    return {**rec, "sources": keep} if keep else None
+
+
 def import_general_core(store: PersonaStore, folder: Path) -> dict[str, int]:
     """The one-time import: general-core's records become owner-confirmed seed entries. Call inside `store.locked()` after
-    `store.load()`; saves the persona."""
+    `store.load()`; saves the persona. What came from a vault folder the owner profile forbids is left out."""
     recs, style = read_general_core(folder)
+    blocked = vault_blocked()
+    recs = {k: [r for r in (without_blocked(x, blocked) for x in rows) if r is not None] for k, rows in recs.items()}
     counts = store.import_seed(recs, style, Path(folder).name)
     store.save()
     return counts
@@ -124,48 +143,69 @@ def _sources(e: dict, text: str = "") -> list[dict]:
     return [{"kind": "persona", "ref": _ref(ev), "quote": one_line(ev.get("quote", ""))} for ev in e.get("evidence", [])[:3]]
 
 
-class Disputes:
-    """The values in dispute while contradictions are open. A side's numbers and names that the other side does not share are
-    disputed; a compiled record that states one of them and shares a topic word with the contradiction is held back, so the
-    imported answers, facts and snippets on that topic do not carry the old value next to the "unsettled" line."""
+_FIGURE = re.compile(r"\d[\d.,]*\d(?:\s?[kKmM]\b)?|\d[kKmM]\b")
+UNIT_WORDS = 3                 # the words after a figure that say what it counts ("lines of code")
+SAME_FIGURE_OVERLAP = 0.6      # content words two lines share (figures left out) to state the same figure
 
-    def __init__(self, store: PersonaStore) -> None:
-        self.items: list[tuple[set[float], set[str], set[str]]] = []
-        ents = store.state["entries"]
-        for c in store.entries("contradiction"):
-            if c.get("state") != "open":
+
+def figures(text: str) -> list[tuple[int, int, float, tuple[str, ...]]]:
+    """(start, end, value, unit) of every figure of `text` with a unit: up to UNIT_WORDS words after it, in the same clause."""
+    out = []
+    for m in _FIGURE.finditer(text):
+        vals = significant_numbers(m.group())
+        clause = re.match(r"(?:\s+[^\W\d_][\w'’-]*)*", text[m.end():]).group()
+        if len(vals) == 1 and clause:
+            out.append((m.start(), m.end(), vals.pop(), tuple(clause.casefold().split()[:UNIT_WORDS])))
+    return out
+
+
+def _subject(text: str) -> set[str]:
+    return {w for w in content_words(text) if not any(c.isdigit() for c in w)}
+
+
+class Profile:
+    """The numbers of me.md that the persona states differently. `number` lines with one figure count; a persona fact with one
+    figure of the same unit, on the same subject and with another value is stale, and `use` puts the profile's figure wherever a
+    record states that stale figure with that unit."""
+
+    def __init__(self, me_text: str, store: PersonaStore) -> None:
+        self.stale: dict[tuple[float, tuple[str, ...]], tuple[str, dict]] = {}
+        mine = []
+        for m in filter(None, map(_ME_LINE.match, me_text.splitlines())):
+            f = me_line_text(m.group(2)).split(" | ")
+            if len(f) >= 2 and f[0] == "number" and len(significant_numbers(f[1])) == 1 and figures(f[1]):
+                mine.append((m.group(1), f[1]))
+        for e in store.live("seed_fact", "claim"):
+            f = store.fields(e)
+            text = f.get("text", "")
+            theirs = figures(text)
+            if e.get("edited") or len(theirs) != 1 or len(significant_numbers(text)) != 1:
                 continue
-            texts, topics = [], content_words(str(c.get("topic", "")))
-            for i in (c.get("a"), c.get("b")):
-                o = ents.get(i)
-                if not o:
-                    continue
-                f = store.fields(o)
-                texts.append(" ".join(x for x in (f.get("text", ""), f.get("value", "")) if x))
-                topics |= content_words(f.get("topic") or f.get("text", ""))
-            if len(texts) != 2:
-                continue
-            nums = [significant_numbers(t) for t in texts]
-            names = [names_in(t) for t in texts]
-            self.items.append((nums[0] ^ nums[1], names[0] ^ names[1], topics))
+            _, _, value, unit = theirs[0]
+            for mid, line in mine:
+                a, b, v, u = figures(line)[0]
+                if u == unit and abs(v - value) > 1e-9 and jaccard(_subject(text), _subject(line)) >= SAME_FIGURE_OVERLAP:
+                    self.stale[(value, unit)] = (line[a:b], {"kind": "me", "ref": f"me:{mid}", "quote": line})
 
-    def holds(self, text: str) -> bool:
-        if not self.items:
-            return False
-        nums, words, cw = numbers_in(text), _words(text), content_words(text)
-        return any((any(abs(n - d) < 1e-9 for n in nums for d in dn) or (words & dw)) and (cw & topics)
-                   for dn, dw, topics in self.items)
+    def _hits(self, text: str) -> list[tuple[int, int, str, dict]]:
+        return [(a, b, *self.stale[(v, u)]) for a, b, v, u in figures(text) if (v, u) in self.stale] if self.stale else []
 
+    def fix(self, text: str) -> str:
+        for a, b, figure, _ in reversed(self._hits(text)):
+            text = text[:a] + figure + text[b:]
+        return text
 
-def _record_text(rec: dict) -> str:
-    parts: list[str] = []
-    for k in ("question", "opener", "deep", "text", "value", "term", "line"):
-        if isinstance(rec.get(k), str):
-            parts.append(rec[k])
-    parts += [str(p) for p in rec.get("points") or [] if isinstance(p, str)]
-    for v in (rec.get("paraphrases") or {}).values():
-        parts += [str(p) for p in v or [] if isinstance(p, str)]
-    return " ".join(parts)
+    def use(self, rec: dict) -> dict:
+        """The record with the profile's figures; the profile line takes the place of the sources that state the old one."""
+        texts = [rec.get(k) or "" for k in ("opener", "deep", "text", "line")] + list(rec.get("points") or [])
+        found = {src["ref"]: src for t in texts if isinstance(t, str) for _, _, _, src in self._hits(t)}
+        if not found:
+            return rec
+        out = {**rec, **{k: self.fix(rec[k]) for k in ("opener", "deep", "text", "line") if isinstance(rec.get(k), str)}}
+        if "points" in rec:
+            out["points"] = [self.fix(p) if isinstance(p, str) else p for p in rec["points"]]
+        out["sources"] = [*found.values(), *(s for s in rec.get("sources") or [] if not self._hits(str(s.get("quote", ""))))]
+        return out
 
 
 def _phrases(rec: dict) -> list[str]:
@@ -179,7 +219,7 @@ BETTER_ORIGIN = {"improved": "improved after", "adopted": "his words", "kept": "
                  "edited": "owner correction"}
 
 
-def better_records(store: PersonaStore, disputes: "Disputes") -> tuple[list[dict], int]:
+def better_records(store: PersonaStore, profile: Profile) -> tuple[list[dict], int]:
     """One bank record per question from the better answers, best first (see the module doc); (records, held back)."""
     cands = []
     for e in store.live(*BETTER_KINDS):
@@ -190,7 +230,13 @@ def better_records(store: PersonaStore, disputes: "Disputes") -> tuple[list[dict
     held = 0
     for _, day, iid, rank, e in cands:
         f = store.fields(e)
+        if rank != "edited" and disfluent(f["opener"], *f["points"]):
+            held += 1                                 # left out before it can take the question from a clean answer
+            continue
         lang = e.get("lang") or "en"
+        if rank == "improved" and _states_pay(lang, f["text"], f["question"], *f["paraphrases"]):
+            held += 1
+            continue
         rec = {"id": "", "lang": lang, "question": f["question"], "paraphrases": {lang: [p for p in f["paraphrases"] if p]},
                "opener": f["opener"], "points": f["points"] or [f["opener"]], "deep": f["text"],
                "origin": f"{BETTER_ORIGIN[rank]} {day} (persona:{iid})", "improved_at": day, "rank": rank}
@@ -206,11 +252,13 @@ def better_records(store: PersonaStore, disputes: "Disputes") -> tuple[list[dict
             rec["sources"] = [{"kind": "card", "ref": f"card {e.get('card', '')} marked GOOD ({day})", "quote": one_line(f["text"])}]
         if any(same_question(_phrases(rec), _phrases(w)) for w in out):
             continue                                  # a better-ranked answer already holds this question
-        if disputes.holds(_record_text(rec)):
-            held += 1
-            continue
-        out.append(rec)
+        out.append(rec if rank == "edited" else profile.use(rec))
     return out, held
+
+
+def _states_pay(lang: str, answer: str, *asked: str) -> bool:
+    """An answer about his rate or salary that names a figure."""
+    return about_pay(answer, *asked) and bool(_NUM_TOKEN.search(answer) or number_words(answer, lang))
 
 
 def _absorb(winner: dict, loser: dict) -> None:
@@ -231,24 +279,34 @@ def _absorb(winner: dict, loser: dict) -> None:
                 have.add(p.casefold())
 
 
-def build(store: PersonaStore) -> dict:
-    """The compiled records (pure: reads the loaded store, writes nothing). A record that states a value in dispute
-    (`Disputes`) is left out while the contradiction is open; `held_back` counts them."""
-    disputes = Disputes(store)
-    winners, held = better_records(store, disputes)
-    cands: list[tuple[str, dict]] = []               # (the seed's own bank id or "", record)
-    for e in store.live("seed_bank"):
+def _values(text: str) -> str:
+    return ", ".join(dict.fromkeys(m.group() for m in _NUM_TOKEN.finditer(text)))
+
+
+def build(store: PersonaStore, me_text: str = "") -> dict:
+    """The compiled records (pure: reads the loaded store, writes nothing). `me_text` is me.md, whose figures win."""
+    profile = Profile(me_text, store)
+    winners, held = better_records(store, profile)
+    seeds = {k: store.live(k) for k in ("seed_bank", "seed_fact", "seed_glossary")}
+    data = [e.get("data") or {} for es in seeds.values() for e in es]
+    blocked = vault_blocked() if any(r.startswith("vault:") for d in data for r in _refs(d)) else lambda ref: False
+
+    def seed(e: dict) -> dict:
+        """The seed's record without forbidden sources (an entry already in the persona stays when none is left)."""
         d = dict(e.get("data") or {})
+        return without_blocked(d, blocked) or {**d, "sources": []}
+
+    cands: list[tuple[dict, bool]] = []              # (record, may stand in the bank)
+    for e in seeds["seed_bank"]:
+        d = seed(e)
         f = store.fields(e)
         d["question"], d["opener"] = f.get("question", d.get("question", "")), f.get("opener", d.get("opener", ""))
-        if disputes.holds(_record_text(d)):
-            held += 1
-            continue
-        old = str(d.get("id", ""))
         d["origin"] = e.get("origin", "")
         d.setdefault("lang", "en")
         d.setdefault("points", [])
-        cands.append((old, d))
+        mine = bool(e.get("edited"))
+        cands.append((d if mine else profile.use(d),
+                      mine or not disfluent(d["opener"], *(p for p in d["points"] if isinstance(p, str)))))
     for e in store.live("answer"):
         f = store.fields(e)
         evs = e.get("evidence") or [{}]
@@ -258,35 +316,29 @@ def build(store: PersonaStore) -> dict:
         rec = {"id": "", "lang": lang, "question": question, "paraphrases": {lang: paras},
                "opener": f["text"], "points": [f["text"]], "deep": f["text"], "sources": _sources(e, f["text"]),
                "origin": f"persona:{e['id']}"}
-        if disputes.holds(_record_text(rec)):
-            held += 1
-            continue
-        cands.append(("", rec))
+        mine = bool(e.get("edited"))
+        cands.append((rec if mine else profile.use(rec),
+                      mine or not (disfluent(f["text"]) or _states_pay(lang, f["text"], question, *paras))))
     bank: list[dict] = list(winners)
-    owner_of: dict[int, int] = {}                     # candidate index -> the winner that took its question
     outranked = 0
-    for ci, (_, rec) in enumerate(cands):
-        wi = next((i for i, w in enumerate(winners) if same_question(_phrases(rec), _phrases(w))), None)
-        if wi is not None:
-            _absorb(winners[wi], rec)
-            owner_of[ci] = wi
+    for rec, ok in cands:
+        winner = next((w for w in winners if same_question(_phrases(rec), _phrases(w))), None)
+        if winner is not None:
+            _absorb(winner, rec)
             outranked += 1
-        else:
+        elif ok:
             bank.append(rec)
+        else:
+            held += 1
     for i, rec in enumerate(bank, start=1):
         rec["id"] = f"b{i:03d}"
-    remap: dict[str, str] = {}
-    for ci, (old, rec) in enumerate(cands):
-        if old:
-            remap[old] = winners[owner_of[ci]]["id"] if ci in owner_of else rec["id"]
     facts: list[dict] = []
-    for e in store.live("seed_fact"):
-        d = dict(e.get("data") or {})
+    for e in seeds["seed_fact"]:
+        d = seed(e)
         f = store.fields(e)
         d["text"], d["value"] = f.get("text", d.get("text", "")), f.get("value", d.get("value", ""))
-        if disputes.holds(_record_text(d)):
-            held += 1
-            continue
+        if not e.get("edited") and (new := profile.use(d)) is not d:
+            d = {**new, "value": _values(new["text"])}
         d["id"] = f"f{len(facts) + 1:03d}"
         d["origin"] = e.get("origin", "")
         facts.append(d)
@@ -294,52 +346,25 @@ def build(store: PersonaStore) -> dict:
         f = store.fields(e)
         if not significant_numbers(f["text"]):
             continue
-        value = ", ".join(dict.fromkeys(m.group() for m in _NUM_TOKEN.finditer(f["text"])))
         text = f"{f['topic']}: {f['text']}"
-        if disputes.holds(text):
-            held += 1
-            continue
-        facts.append({"id": f"f{len(facts) + 1:03d}", "kind": "number", "text": text, "value": value,
-                      "sources": _sources(e, text), "origin": f"persona:{e['id']}"})
+        rec = {"id": f"f{len(facts) + 1:03d}", "kind": "number", "text": text, "sources": _sources(e, text),
+               "origin": f"persona:{e['id']}"}
+        if e.get("edited"):
+            facts.append({**rec, "value": _values(f["text"])})
+        else:
+            facts.append({**profile.use(rec), "value": _values(profile.fix(f["text"]))})
     glossary: list[dict] = []
-    for e in store.live("seed_glossary"):
-        d = dict(e.get("data") or {})
+    for e in seeds["seed_glossary"]:
+        d = seed(e)
         f = store.fields(e)
         d["term"], d["line"] = f.get("term", d.get("term", "")), f.get("line", d.get("line", ""))
-        if disputes.holds(_record_text(d)):
-            held += 1
-            continue
+        if not e.get("edited"):
+            d = profile.use(d)
         d["id"] = f"g{len(glossary) + 1:03d}"
         glossary.append(d)
-    snippets: list[dict] = []
-    for e in store.live("seed_snippet"):
-        d = dict(e.get("data") or {})
-        f = store.fields(e)
-        d["ref"], d["text"] = f.get("ref", d.get("ref", "")), f.get("text", d.get("text", ""))
-        if disputes.holds(_record_text(d)):
-            held += 1
-            continue
-        d["bank_ids"] = [remap[b] for b in d.get("bank_ids", []) if b in remap]
-        d["id"] = f"s{len(snippets) + 1:03d}"
-        snippets.append(d)
-    for e in store.live("claim"):
-        f = store.fields(e)
-        evs = e.get("evidence") or []
-        if evs and not e.get("edited"):          # his words, verbatim, with the call and stamp they were said at
-            ref, text = SAID_BEFORE_REF + _ref(evs[0]).removeprefix("call:"), f"\"{one_line(evs[0]['quote'])}\" ({f['topic']})"
-        else:                                    # an edited claim is his correction: never cited as said in a call
-            ref, text = OWNER_CORRECTION, f"{f['topic']}: {f['text']}"
-        if disputes.holds(text):
-            held += 1
-            continue
-        snippets.append({"id": f"s{len(snippets) + 1:03d}", "ref": ref, "text": text, "bank_ids": []})
-    for c in store.corrections:
-        snippets.append({"id": f"s{len(snippets) + 1:03d}", "ref": "owner correction", "text": one_line(c), "bank_ids": []})
-    unsettled = [one_line(c["topic"]) for c in store.entries("contradiction") if c.get("state") == "open"]
     style_lines = [store.fields(e)["text"] for e in store.live("style", "preference")]
-    return {"bank": bank, "facts": facts, "glossary": glossary, "snippets": snippets, "unsettled": unsettled,
-            "style": store.style_text(), "style_lines": style_lines, "held_back": held, "better": len(winners),
-            "outranked": outranked}
+    return {"bank": bank, "facts": facts, "glossary": glossary, "style": store.style_text(), "style_lines": style_lines,
+            "held_back": held, "better": len(winners), "outranked": outranked}
 
 
 def voice_block(style: str, learned: list[str]) -> str:
@@ -353,35 +378,24 @@ def voice_block(style: str, learned: list[str]) -> str:
     return style
 
 
-def insert_unsettled(pack: str, topics: list[str]) -> str:
-    """One line per open contradiction at the end of the FACTS section: the topic and no value."""
-    if not topics:
-        return pack
-    lines = [f"[u{i:03d}] unsettled | {t} | do not state a figure or a name for this" for i, t in enumerate(topics, start=1)]
-    marker = "\n\n## GLOSSARY"
-    k = pack.find(marker)
-    if k < 0:
-        return pack.rstrip("\n") + "\n" + "\n".join(lines) + "\n"
-    return pack[:k] + "\n" + "\n".join(lines) + pack[k:]
-
-
 async def compile_async(store: PersonaStore, out: Path, now: datetime | None = None) -> dict:
     """Compile the loaded persona into `out`. Refused when the persona is empty or `out` is a folder Verse did not compile."""
     out = Path(out).expanduser()
     check_out(out)
-    rec = build(store)
-    if not (rec["bank"] or rec["facts"] or rec["snippets"]):
+    me = store.state_path.parent / "me.md"
+    rec = build(store, me.read_text(encoding="utf-8", errors="replace") if me.is_file() else "")
+    if not (rec["bank"] or rec["facts"]):
         raise PersonaError("the persona is empty: nothing to compile (unprepared calls keep using the general prep)")
     voice = voice_block(rec["style"], rec["style_lines"])
-    reserve = (_count_chars(voice) + 2 if voice else 0) + sum(_count_chars(t) + 12 for t in rec["unsettled"])
-    pack, tokens, trimmed = await fit_pack(rec["facts"], rec["glossary"], rec["bank"], rec["snippets"], _count,
+    reserve = _count_chars(voice) + 2 if voice else 0
+    pack, tokens, trimmed = await fit_pack(rec["facts"], rec["glossary"], rec["bank"], [], _count,
                                            max(1000, TOKEN_CAP - reserve))
-    pack = insert_unsettled(pack, rec["unsettled"])
     if voice:
         pack = pack.rstrip("\n") + "\n\n" + voice + "\n"
     now = now or datetime.now(timezone.utc)
     jl = lambda rows: "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in rows)  # noqa: E731
-    counts = {k: len(rec[k]) for k in ("bank", "facts", "glossary", "snippets", "unsettled")}
+    counts = {**{k: len(rec[k]) for k in ("bank", "facts", "glossary")}, "snippets": 0,
+              "unsettled": sum(1 for c in store.entries("contradiction") if c.get("state") == "open")}
     meta = {"kind": "persona-core", "mode": "unprepared", "source": "persona", "compiled_at": now.isoformat(timespec="seconds"),
             "persona_fp": sha(json.dumps(store.state.get("entries", {}), sort_keys=True, ensure_ascii=False)),
             "counts": counts, "held_back": rec["held_back"], "pack_tokens_est": _count_chars(pack), "pack_trimmed": trimmed,
@@ -391,7 +405,7 @@ async def compile_async(store: PersonaStore, out: Path, now: datetime | None = N
     if not marker.exists():
         atomic_write(marker, json.dumps({"verse": "persona-core", "version": 1}) + "\n")
     for name, text in (("pack.md", pack), ("bank.jsonl", jl(rec["bank"])), ("facts.jsonl", jl(rec["facts"])),
-                       ("glossary.jsonl", jl(rec["glossary"])), ("snippets.jsonl", jl(rec["snippets"])),
+                       ("glossary.jsonl", jl(rec["glossary"])), ("snippets.jsonl", ""),
                        ("meta.json", json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n")):
         atomic_write(out / name, text)
     return {"out": str(out), **counts, "pack_tokens_est": meta["pack_tokens_est"]}
