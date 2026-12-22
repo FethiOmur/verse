@@ -18,21 +18,32 @@ final class HomeRenderPrivacyTests: XCTestCase {
         }
         inTemp(fixtures.controller.sessionsRoot, "the controller's sessions root")
         inTemp(fixtures.sim.sessionsRoot, "Practice's sessions root")
+        inTemp(fixtures.sessions.root, "the Sessions page's root")
         inTemp(fixtures.controller.eventSessions.url, "the event map")
+        inTemp(fixtures.sessions.eventMap.url, "the Sessions page's event map")
         inTemp(fixtures.sim.lastReport, "the last practice report")
         inTemp(fixtures.profileDir, "the Me profile")
         XCTAssertEqual(fixtures.controller.monthSpend, 12.30, "Settings → Spend shows a fixture figure, not the ledger")
         XCTAssertEqual(fixtures.controller.sessionSpend, 0.84)
     }
 
-    func testNoRealSessionNameReachesAnyPage() throws {
+    /// In a test run the default sessions folder is always empty, so comparing with its names would prove nothing. What the pages
+    /// show must be folders of the fixture instead, and every list must read the fixture's folder.
+    func testEveryPageShowsOnlyTheFixtureSessions() throws {
         let fixtures = try HomeRender.Fixtures()
         defer { fixtures.cleanUp() }
-        let real = Set(SessionCatalog.list(root: SessionCatalog.root))
-        let shown = Set(fixtures.sessions.sessions.map(\.name))
-            .union(fixtures.controller.sessions)
-            .union(fixtures.sim.meetings.map(\.name))
-        XCTAssertEqual(real.intersection(shown), [], "a session of the user's own is on a rendered page")
-        XCTAssertTrue(shown.contains(fixtures.selectedSession) || shown.contains("mara-northwindlabs"), "the fixture sessions are there")
+        let root = fixtures.root.appendingPathComponent("sessions", isDirectory: true)
+        let written = Set(try FileManager.default.contentsOfDirectory(atPath: root.path))
+        for (page, folder, names) in [
+            ("the Sessions page", fixtures.sessions.root, fixtures.sessions.sessions.map(\.name)),
+            ("the controller", fixtures.controller.sessionsRoot, fixtures.controller.sessions),
+            ("Practice", fixtures.sim.sessionsRoot, fixtures.sim.meetings.map(\.name)),
+        ] {
+            XCTAssertEqual(folder.standardizedFileURL.path, root.standardizedFileURL.path, "\(page) reads another folder")
+            XCTAssertEqual(Set(names).subtracting(written), [], "\(page) shows a session that is not a fixture")
+        }
+        // Practice's list is empty here: the fixture packs are.
+        XCTAssertTrue(fixtures.sessions.sessions.contains { $0.name == fixtures.selectedSession }, "the Sessions page has the fixtures")
+        XCTAssertTrue(fixtures.controller.sessions.contains(fixtures.selectedSession), "the controller has the fixtures")
     }
 }
