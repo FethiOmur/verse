@@ -27,8 +27,8 @@ he marked GOOD and the imported prep stay). They stay in the persona; meta.json 
 A source in a vault folder the owner profile forbids is dropped from its record, and an imported record that rests on nothing else
 is not imported (review.py `vault_blocked`, which refuses when the profile cannot be read).
 
-me.md wins: a number the owner's profile states differently for the same thing ("about 40 clients" against "about 55 clients") is
-replaced by the profile's in every record he did not edit (`Profile`). me.md is read from the folder of the persona's state file.
+me.md wins: where a record he did not edit says what a number line of the owner's profile says, word for word but with another
+figure, it gets the profile's figure (`Profile`). me.md is read from the folder of the persona's state file.
 
 The default output folder is `<sessions root>/persona-core`, next to general-core; the app seeds unprepared calls from it when it
 exists and from general-core while it does not.
@@ -45,7 +45,6 @@ from pathlib import Path
 from ..prep.pack import TOKEN_CAP, fit_pack
 from ..prep.sources import significant_numbers
 from ..prep.voice import MEETING_HEADER, VOICE_HEADING, strip_voice
-from ..runtime.me import content_words, jaccard
 from .review import _ME_LINE, about_pay, disfluent, me_line_text, number_words, vault_blocked
 from .store import (BETTER_KINDS, RANK, PersonaError, PersonaGuardError, PersonaStore, atomic_write, one_line, same_question,
                     sha)
@@ -145,7 +144,12 @@ def _sources(e: dict, text: str = "") -> list[dict]:
 
 _FIGURE = re.compile(r"\d[\d.,]*\d(?:\s?[kKmM]\b)?|\d[kKmM]\b")
 UNIT_WORDS = 3                 # the words after a figure that say what it counts ("lines of code")
-SAME_FIGURE_OVERLAP = 0.6      # content words two lines share (figures left out) to state the same figure
+_SENTENCE = re.compile(r"(?:[^.!?;\n]|[.!?](?=\S))+")
+_TERM = re.compile(r"[^\W_][\w'’+#-]*|[$€£₺%]")
+_FILLER = frozenset("a an the it its is are has have of about around roughly nearly almost approximately".split())
+# "The shop app is a live web app of about 40K lines" says of the shop app what "The shop app has 40K lines" says
+_IS_A = re.compile(r"\b(is) an? (?:(?!(?:of|with|on|in|for|to|from|by|at|and|or|that|which|whose|using)\b)[\w'’-]+ )+of\b", re.I)
+Said = tuple[tuple[str, ...], tuple[str, ...]]       # the words before a figure and the words after it
 
 
 def figures(text: str) -> list[tuple[int, int, float, tuple[str, ...]]]:
@@ -159,52 +163,89 @@ def figures(text: str) -> list[tuple[int, int, float, tuple[str, ...]]]:
     return out
 
 
-def _subject(text: str) -> set[str]:
-    return {w for w in content_words(text) if not any(c.isdigit() for c in w)}
+def _terms(text: str) -> tuple[str, ...]:
+    return tuple(w for w in _TERM.findall(text.casefold()) if w not in _FILLER)
+
+
+def statements(text: str) -> list[tuple[int, int, float, tuple[str, ...], Said]]:
+    """`figures` of `text`, each with what is said of it: the words around it from the start of its sentence to the next comma."""
+    out = []
+    for s in _SENTENCE.finditer(text):
+        for a, b, value, unit in figures(s.group()):
+            said = (_terms(_IS_A.sub(r"\1", s.group()[:a])), _terms(re.split(r",\s", s.group()[b:])[0]))
+            out.append((s.start() + a, s.start() + b, value, unit, said))
+    return out
 
 
 class Profile:
-    """The numbers of me.md that the persona states differently. `number` lines with one figure count; a persona fact with one
-    figure of the same unit, on the same subject and with another value is stale, and `use` puts the profile's figure wherever a
-    record states that stale figure with that unit."""
+    """The figures of me.md's `number` lines, for the records that state another one. A record's figure gives way in two cases only:
+    its sentence says the same as the profile line, word for word (`_FILLER` and the figure aside); or its sentence names nothing
+    ("It has 40K lines of code"), the record is about the line's subject, a persona fact states that old figure of the subject, and
+    neither a fact nor the record states the same figure of anything else. When in doubt the figure stays: a stale number is a
+    smaller fault than the figure of one thing told of another."""
 
     def __init__(self, me_text: str, store: PersonaStore) -> None:
-        self.stale: dict[tuple[float, tuple[str, ...]], tuple[str, dict]] = {}
-        mine = []
+        self.lines: dict[Said, tuple[float, str, dict]] = {}       # what is said -> (value, the figure as written, the source)
+        unclear: set[Said] = set()
         for m in filter(None, map(_ME_LINE.match, me_text.splitlines())):
             f = me_line_text(m.group(2)).split(" | ")
-            if len(f) >= 2 and f[0] == "number" and len(significant_numbers(f[1])) == 1 and figures(f[1]):
-                mine.append((m.group(1), f[1]))
-        for e in store.live("seed_fact", "claim"):
-            f = store.fields(e)
-            text = f.get("text", "")
-            theirs = figures(text)
-            if e.get("edited") or len(theirs) != 1 or len(significant_numbers(text)) != 1:
+            if len(f) < 2 or f[0] != "number" or len(significant_numbers(f[1])) != 1:
                 continue
-            _, _, value, unit = theirs[0]
-            for mid, line in mine:
-                a, b, v, u = figures(line)[0]
-                if u == unit and abs(v - value) > 1e-9 and jaccard(_subject(text), _subject(line)) >= SAME_FIGURE_OVERLAP:
-                    self.stale[(value, unit)] = (line[a:b], {"kind": "me", "ref": f"me:{mid}", "quote": line})
+            for a, b, value, _, said in statements(f[1]):
+                if said in self.lines and abs(self.lines[said][0] - value) > 1e-9:
+                    unclear.add(said)                              # the profile disagrees with itself
+                elif said[0]:                                      # a line that names no subject says nothing about a record
+                    self.lines[said] = (value, f[1][a:b], {"kind": "me", "ref": f"me:{m.group(1)}", "quote": f[1]})
+        self.stated: dict[tuple[float, tuple[str, ...]], set[Said]] = {}      # a figure -> what the persona's facts say it of
+        for e in store.live("seed_fact", "claim"):
+            for _, _, value, unit, said in statements(store.fields(e).get("text", "")):
+                self.stated.setdefault((value, unit), set()).add(said)
+                if e.get("edited") and said in self.lines and abs(self.lines[said][0] - value) > 1e-9:
+                    unclear.add(said)                              # his own edit of the persona says otherwise
+        for said in unclear:
+            self.lines.pop(said, None)
 
-    def _hits(self, text: str) -> list[tuple[int, int, str, dict]]:
-        return [(a, b, *self.stale[(v, u)]) for a, b, v, u in figures(text) if (v, u) in self.stale] if self.stale else []
+    def _hits(self, text: str, about: list[tuple[str, ...]], others: dict) -> list[tuple[int, int, str, dict]]:
+        out = []
+        for a, b, value, unit, said in statements(text):
+            line = said
+            if not said[0]:
+                named = {x for x in self.stated.get((value, unit), set()) | others.get((value, unit), set()) if x[0]}
+                line = next(iter(named)) if len(named) == 1 else said
+                n = len(line[0])
+                if line[1] != said[1] or not any(q[i:i + n] == line[0] for q in about for i in range(len(q) - n + 1)):
+                    continue
+            new = self.lines.get(line)
+            if new and abs(new[0] - value) > 1e-9:
+                out.append((a, b, new[1], new[2]))
+        return out
 
-    def fix(self, text: str) -> str:
-        for a, b, figure, _ in reversed(self._hits(text)):
-            text = text[:a] + figure + text[b:]
-        return text
-
-    def use(self, rec: dict) -> dict:
-        """The record with the profile's figures; the profile line takes the place of the sources that state the old one."""
-        texts = [rec.get(k) or "" for k in ("opener", "deep", "text", "line")] + list(rec.get("points") or [])
-        found = {src["ref"]: src for t in texts if isinstance(t, str) for _, _, _, src in self._hits(t)}
+    def use(self, rec: dict, *about: str) -> dict:
+        """The record with the profile's figures; the profile line takes the place of the sources that state the old one. `about`:
+        what the record is about, in words (a bank record's questions, a claim's topic)."""
+        if not self.lines:
+            return rec
+        keys = [k for k in ("opener", "deep", "text", "line") if isinstance(rec.get(k), str)]
+        texts = [rec[k] for k in keys] + [p for p in rec.get("points") or [] if isinstance(p, str)]
+        topics = [_terms(x) for x in about]
+        others: dict = {}
+        for t in texts:
+            for _, _, value, unit, said in statements(t):
+                others.setdefault((value, unit), set()).add(said)
+        hits = lambda t: self._hits(t, topics, others)  # noqa: E731
+        found = {src["ref"]: src for t in texts for _, _, _, src in hits(t)}
         if not found:
             return rec
-        out = {**rec, **{k: self.fix(rec[k]) for k in ("opener", "deep", "text", "line") if isinstance(rec.get(k), str)}}
+
+        def fix(text: str) -> str:
+            for a, b, figure, _ in reversed(hits(text)):
+                text = text[:a] + figure + text[b:]
+            return text
+
+        out = {**rec, **{k: fix(rec[k]) for k in keys}}
         if "points" in rec:
-            out["points"] = [self.fix(p) if isinstance(p, str) else p for p in rec["points"]]
-        out["sources"] = [*found.values(), *(s for s in rec.get("sources") or [] if not self._hits(str(s.get("quote", ""))))]
+            out["points"] = [fix(p) if isinstance(p, str) else p for p in rec["points"]]
+        out["sources"] = [*found.values(), *(s for s in rec.get("sources") or [] if not hits(str(s.get("quote", ""))))]
         return out
 
 
@@ -252,7 +293,7 @@ def better_records(store: PersonaStore, profile: Profile) -> tuple[list[dict], i
             rec["sources"] = [{"kind": "card", "ref": f"card {e.get('card', '')} marked GOOD ({day})", "quote": one_line(f["text"])}]
         if any(same_question(_phrases(rec), _phrases(w)) for w in out):
             continue                                  # a better-ranked answer already holds this question
-        out.append(rec if rank == "edited" else profile.use(rec))
+        out.append(rec if rank == "edited" else profile.use(rec, *_phrases(rec)))
     return out, held
 
 
@@ -305,7 +346,7 @@ def build(store: PersonaStore, me_text: str = "") -> dict:
         d.setdefault("lang", "en")
         d.setdefault("points", [])
         mine = bool(e.get("edited"))
-        cands.append((d if mine else profile.use(d),
+        cands.append((d if mine else profile.use(d, *_phrases(d)),
                       mine or not disfluent(d["opener"], *(p for p in d["points"] if isinstance(p, str)))))
     for e in store.live("answer"):
         f = store.fields(e)
@@ -317,7 +358,7 @@ def build(store: PersonaStore, me_text: str = "") -> dict:
                "opener": f["text"], "points": [f["text"]], "deep": f["text"], "sources": _sources(e, f["text"]),
                "origin": f"persona:{e['id']}"}
         mine = bool(e.get("edited"))
-        cands.append((rec if mine else profile.use(rec),
+        cands.append((rec if mine else profile.use(rec, *_phrases(rec)),
                       mine or not (disfluent(f["text"]) or _states_pay(lang, f["text"], question, *paras))))
     bank: list[dict] = list(winners)
     outranked = 0
@@ -346,20 +387,18 @@ def build(store: PersonaStore, me_text: str = "") -> dict:
         f = store.fields(e)
         if not significant_numbers(f["text"]):
             continue
-        text = f"{f['topic']}: {f['text']}"
-        rec = {"id": f"f{len(facts) + 1:03d}", "kind": "number", "text": text, "sources": _sources(e, text),
-               "origin": f"persona:{e['id']}"}
-        if e.get("edited"):
-            facts.append({**rec, "value": _values(f["text"])})
-        else:
-            facts.append({**profile.use(rec), "value": _values(profile.fix(f["text"]))})
+        rec = {"id": f"f{len(facts) + 1:03d}", "kind": "number", "text": f["text"],
+               "sources": _sources(e, f"{f['topic']}: {f['text']}"), "origin": f"persona:{e['id']}"}
+        if not e.get("edited"):
+            rec = profile.use(rec, f["topic"])
+        facts.append({**rec, "text": f"{f['topic']}: {rec['text']}", "value": _values(rec["text"])})
     glossary: list[dict] = []
     for e in seeds["seed_glossary"]:
         d = seed(e)
         f = store.fields(e)
         d["term"], d["line"] = f.get("term", d.get("term", "")), f.get("line", d.get("line", ""))
         if not e.get("edited"):
-            d = profile.use(d)
+            d = profile.use(d, d["term"])
         d["id"] = f"g{len(glossary) + 1:03d}"
         glossary.append(d)
     style_lines = [store.fields(e)["text"] for e in store.live("style", "preference")]

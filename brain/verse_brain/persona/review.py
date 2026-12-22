@@ -137,12 +137,22 @@ REVIEW_SYSTEM = (
 _HESITATION = re.compile(r"(?:u+h+m*|u+m+|e+r+m+|e+h+m+|ı{2,})\Z")       # uh, uhm, um, erm, ehm, ııı
 MAX_DISFLUENCIES = 1           # one slip is speech; two or more hesitations or immediate repeats are raw recognition
 _PAY = re.compile(
-    r"\b(?:salar(?:y|ies)|remuneration|compensation|wages?|"
-    r"(?:day|daily|hourly|weekly|monthly|yearly|annual|freelance|consulting) rates?|"
-    r"(?:your|my) rates?|rates? (?:per|an?) (?:hour|day|week|month)|pay (?:range|expectations?|rate)|"
+    r"\b(?:salar(?:y|ies)|remuneration|wages?|"
+    r"(?:total|base|annual|expected|desired|current) compensation|compensation (?:packages?|expectations?|range|model|benefits)|"
+    r"compensation (?:do|would|are|did) you (?:expect|want|look|need|hav)\w*|"
+    r"(?:your|my|day|daily|hourly|weekly|monthly|yearly|annual|freelance|consulting) "
+    r"rates?(?![\s-]+(?:limit|throttl|control|shap|adapt|monitor|metric|alert|counter|calculat|estimat|of (?!pay\b)|at which))|"
+    r"(?:your|my|the|an?|what|which|usual|normal|standard|flat|fixed) rates? (?:per|an?) (?:hour|day|week|month)|"
+    r"pay (?:range|expectations?|rate)|"
     r"how much (?:do|would|did|will) you (?:charge|earn|make)|"
     r"stipendi\w*|retribuzion\w*|(?<!\bin )compenso|tariff[ae]|quanto (?:chiedi|guadagni|prendi)|"
     r"maaş\w*|ücret(?!siz)\w*|yevmiye\w*)\b", re.I)
+# "compensation" alone is pay, unless the question or the answer shows it is the engineering word
+_COMPENSATION = re.compile(r"\bcompensation\b", re.I)
+_ENGINEERED = re.compile(
+    r"\b(?:sagas?|compensating|roll(?:s|ed|ing)?[\s-]?backs?|undo(?:es|ne|ing)?|distributed transactions?|two-phase|"
+    r"(?:motion|jitter|drift|latency|lag|clock|echo|delay|exposure|gain|temperature) compensation|"
+    r"compensation (?:transactions?|steps?|logic|handlers?|actions?|events?|commands?|functions?|jobs?|queues?|flows?))\b", re.I)
 
 
 def disfluent(*parts: str) -> bool:
@@ -167,7 +177,8 @@ def disfluent(*parts: str) -> bool:
 
 def about_pay(*texts: str) -> bool:
     """A question or answer about his rate or salary: only he decides what is said there, so it is never banked automatically."""
-    return any(_PAY.search(t or "") for t in texts)
+    text = "\n".join(t or "" for t in texts)
+    return bool(_PAY.search(text) or (_COMPENSATION.search(text) and not _ENGINEERED.search(text)))
 
 
 def vault_blocked():

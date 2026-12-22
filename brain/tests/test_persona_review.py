@@ -334,9 +334,22 @@ def test_disfluent(parts, raw):
     ("Quanto guadagni adesso?", True), ("Qual è la tua retribuzione attuale?", True), ("Maaş beklentin nedir?", True),
     ("What was the error rate?", False), ("It reads your heart rate.", False), ("In compenso il sistema è veloce.", False),
     ("Uygulama ücretsiz.", False), ("How did you cut the frame rate drops?", False),
+    ("What are your rates for consulting?", True), ("My rate is negotiable.", True), ("What is your rate of pay?", True),
+    ("What is your usual rate per day?", True), ("What compensation do you expect?", True), ("Compensation", True),
+    ("Is the compensation negotiable?", True),
+    ("How does your rate limiter work?", False), ("Where do you put your rate limiting?", False),
+    ("Is your rate-limited queue fair?", False), ("What is your rate of failed deployments?", False),
+    ("What is the monthly rate of failed deployments?", False), ("What is the crash rate per week?", False),
+    ("How do you handle compensation in a saga?", False), ("Who runs the compensation step?", False),
 ])
 def test_about_pay(text, pay):
     assert about_pay(text) is pay
+
+
+def test_about_pay_reads_the_answer_with_its_question():
+    say = "Every step has a compensation that puts the stock back."
+    assert not about_pay("How do your sagas fail?", say) and about_pay("What do you ask for?", "The compensation is open.")
+    assert about_pay("What compensation do you expect?", "I built sagas for years, so 70 thousand.")
 
 
 def _strong(tmp_path, answer, **review):
@@ -367,6 +380,12 @@ def test_an_answer_about_pay_is_never_banked(tmp_path):
     say = "It depends on the project, but a day of consulting starts at three hundred."
     pr, dropped = _strong(tmp_path, say, wording=say, question="What is your daily rate?")
     assert pr.action == "not_banked" and dropped["pay"] == 1
+
+
+def test_a_strong_answer_about_a_rate_limiter_is_banked(tmp_path):
+    say = "It is a token bucket in front of the queue, and it refuses what does not fit."
+    pr, dropped = _strong(tmp_path, say, wording=say, question="How does your rate limiter work?")
+    assert pr.action == "adopted" and dropped["pay"] == 0
 
 
 def _add(s, kind, question, opener, stamp, points=()):
@@ -430,6 +449,64 @@ def test_me_md_wins_when_the_imported_prep_states_another_figure(env):
     [b] = [json.loads(ln) for ln in (out / "bank.jsonl").read_text().splitlines()]
     assert b["points"] == ["It has about 120,000 lines of code.", "It took 40K coffees."]
     assert b["deep"] == "About 120,000 lines of code, all mine."
+
+
+SHOP = "[m401] number | The shop app has about 120,000 lines of code. | 120000 | owner"
+
+
+def _compiled(env, me, facts, *answers):
+    """The compiled facts, and the points of the compiled bank, of a prep with these facts and (question, points) answers."""
+    src = [{"kind": "prep", "ref": "prep:L4", "quote": "from the prep"}]
+    g = _general(env, glossary=[],
+                 facts=[{"id": f"f{i:03d}", "kind": "number", "text": x, "value": "", "sources": src} for i, x in enumerate(facts, 1)],
+                 bank=[{"id": f"b{i:03d}", "lang": "en", "question": q, "opener": "Sure.", "points": pts, "sources": src}
+                       for i, (q, pts) in enumerate(answers, 1)])
+    s = env["store"]
+    with s.locked():
+        s.load()
+        import_general_core(s, g)
+    rec = build(s, me)
+    return rec["facts"], [b["points"] for b in rec["bank"]]
+
+
+def test_a_profile_figure_is_never_told_of_another_subject(env):
+    parser = "The parser library has 40K lines of code."
+    facts, bank = _compiled(
+        env, SHOP, ["The shop app has about 40K lines of code.", parser],
+        ("What did you build for parsing?", [parser, "It has 40K lines of code."]),
+        ("Tell me about the shop app", ["The shop app has 40K lines of code.", "The shop app uses a parser of 40K lines of code.",
+                                        "It has 40K lines of code."]))
+    assert [f["text"] for f in facts] == ["The shop app has about 120,000 lines of code.", parser]
+    assert [x["ref"] for x in facts[1]["sources"]] == ["prep:L4"]
+    assert bank[0] == [parser, "It has 40K lines of code."]
+    # "It" may be either of the two that have 40K lines: it stays
+    assert bank[1] == ["The shop app has 120,000 lines of code.", "The shop app uses a parser of 40K lines of code.",
+                       "It has 40K lines of code."]
+
+
+def test_a_sentence_without_a_subject_takes_the_figure_only_in_an_answer_about_it(env):
+    it = "It has 40K lines of code."
+    _, bank = _compiled(env, SHOP, ["The shop app has about 40K lines of code."],
+                        ("Tell me about the shop app", [it, "The shop app is a small web app of about 40K lines of code, all mine."]),
+                        ("What was your hardest migration?", [it]))
+    assert bank == [["It has 120,000 lines of code.", "The shop app is a small web app of about 120,000 lines of code, all mine."],
+                    [it]]
+
+
+@pytest.mark.parametrize("me", [("Milan", 12, "Rome", 15), ("Rome", 15, "Milan", 12)])
+def test_a_fact_the_profile_confirms_keeps_its_figure(env, me):
+    line = "Led a team of {} engineers at the bank in {}."
+    a, n, b, m = me
+    text = f"[m401] number | {line.format(n, a)} | {n} | owner\n[m402] number | {line.format(m, b)} | {m} | owner\n"
+    said = [line.format(12, "Milan"), line.format(15, "Rome")]
+    facts, _ = _compiled(env, text, said)
+    assert [f["text"] for f in facts] == said and all(f["sources"][0]["ref"] == "prep:L4" for f in facts)
+
+
+def test_a_profile_that_disagrees_with_itself_changes_nothing(env):
+    said = "The shop app has about 40K lines of code."
+    facts, _ = _compiled(env, SHOP + "\n[m402] number | The shop app has 90K lines of code. | 90000 | owner", [said])
+    assert facts[0]["text"] == said
 
 
 def test_what_came_from_a_forbidden_vault_folder_is_not_imported_sent_or_compiled(env, monkeypatch):
