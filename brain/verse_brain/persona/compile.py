@@ -45,7 +45,7 @@ from pathlib import Path
 from ..prep.pack import TOKEN_CAP, fit_pack
 from ..prep.sources import significant_numbers
 from ..prep.voice import MEETING_HEADER, VOICE_HEADING, strip_voice
-from .review import _ME_LINE, about_pay, disfluent, me_line_text, number_words, vault_blocked
+from .review import _ME_LINE, about_pay, disfluent, me_line_text, number_words, seeds_blocked, vault_blocked, without_blocked
 from .store import (BETTER_KINDS, RANK, PersonaError, PersonaGuardError, PersonaStore, atomic_write, one_line, same_question,
                     sha)
 
@@ -98,21 +98,6 @@ def read_general_core(folder: Path) -> tuple[dict[str, list[dict]], str]:
     recs = {k: _jsonl(folder / f"{k}.jsonl") for k in ("bank", "facts", "glossary", "snippets")}
     style = style_section((folder / "pack.md").read_text(encoding="utf-8", errors="replace"))
     return recs, style
-
-
-def _refs(rec: dict) -> list[str]:
-    return [str(s.get("ref", "")) for s in rec.get("sources") or [] if isinstance(s, dict)] + [str(rec.get("ref", ""))]
-
-
-def without_blocked(rec: dict, blocked) -> dict | None:
-    """The record without its sources in forbidden vault folders; None when it rests on nothing else."""
-    if blocked(rec.get("ref")):
-        return None
-    srcs = rec.get("sources")
-    if not srcs:
-        return rec
-    keep = [s for s in srcs if not (isinstance(s, dict) and blocked(s.get("ref")))]
-    return {**rec, "sources": keep} if keep else None
 
 
 def import_general_core(store: PersonaStore, folder: Path) -> dict[str, int]:
@@ -329,17 +314,29 @@ def build(store: PersonaStore, me_text: str = "") -> dict:
     profile = Profile(me_text, store)
     winners, held = better_records(store, profile)
     seeds = {k: store.live(k) for k in ("seed_bank", "seed_fact", "seed_glossary")}
-    data = [e.get("data") or {} for es in seeds.values() for e in es]
-    blocked = vault_blocked() if any(r.startswith("vault:") for d in data for r in _refs(d)) else lambda ref: False
+    blocked = seeds_blocked([e for es in seeds.values() for e in es])
 
-    def seed(e: dict) -> dict:
-        """The seed's record without forbidden sources (an entry already in the persona stays when none is left)."""
+    def seed(e: dict) -> dict | None:
+        """The seed's record without forbidden sources. One that rests on nothing else is left out (None), unless the owner
+        edited it: then only the fields of his own line stay."""
         d = dict(e.get("data") or {})
-        return without_blocked(d, blocked) or {**d, "sources": []}
+        kept = without_blocked(d, blocked)
+        if kept is not None or not e.get("edited"):
+            return kept
+        d = {"lang": d.get("lang") or "en", "sources": [{"kind": "owner", "ref": OWNER_CORRECTION, "quote": ""}]}
+        if e["kind"] == "seed_bank":
+            say = store.fields(e).get("opener", "")
+            d.update(points=[say], deep=say)
+        elif e["kind"] == "seed_fact":
+            d["kind"] = "owner"
+        return d
 
     cands: list[tuple[dict, bool]] = []              # (record, may stand in the bank)
     for e in seeds["seed_bank"]:
         d = seed(e)
+        if d is None:
+            held += 1
+            continue
         f = store.fields(e)
         d["question"], d["opener"] = f.get("question", d.get("question", "")), f.get("opener", d.get("opener", ""))
         d["origin"] = e.get("origin", "")
@@ -376,6 +373,9 @@ def build(store: PersonaStore, me_text: str = "") -> dict:
     facts: list[dict] = []
     for e in seeds["seed_fact"]:
         d = seed(e)
+        if d is None:
+            held += 1
+            continue
         f = store.fields(e)
         d["text"], d["value"] = f.get("text", d.get("text", "")), f.get("value", d.get("value", ""))
         if not e.get("edited") and (new := profile.use(d)) is not d:
@@ -395,6 +395,9 @@ def build(store: PersonaStore, me_text: str = "") -> dict:
     glossary: list[dict] = []
     for e in seeds["seed_glossary"]:
         d = seed(e)
+        if d is None:
+            held += 1
+            continue
         f = store.fields(e)
         d["term"], d["line"] = f.get("term", d.get("term", "")), f.get("line", d.get("line", ""))
         if not e.get("edited"):

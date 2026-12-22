@@ -336,7 +336,8 @@ def test_disfluent(parts, raw):
     ("Uygulama ücretsiz.", False), ("How did you cut the frame rate drops?", False),
     ("What are your rates for consulting?", True), ("My rate is negotiable.", True), ("What is your rate of pay?", True),
     ("What is your usual rate per day?", True), ("What compensation do you expect?", True), ("Compensation", True),
-    ("Is the compensation negotiable?", True),
+    ("Is the compensation negotiable?", True), ("My daily rate of 600 euros is fixed.", True),
+    ("I ask an hourly rate of ninety.", True), ("A daily rate of about $600.", True), ("Your compensation step by step?", True),
     ("How does your rate limiter work?", False), ("Where do you put your rate limiting?", False),
     ("Is your rate-limited queue fair?", False), ("What is your rate of failed deployments?", False),
     ("What is the monthly rate of failed deployments?", False), ("What is the crash rate per week?", False),
@@ -347,8 +348,11 @@ def test_about_pay(text, pay):
 
 
 def test_about_pay_reads_the_answer_with_its_question():
-    say = "Every step has a compensation that puts the stock back."
+    say = "Every saga step has a compensation that puts the stock back."
     assert not about_pay("How do your sagas fail?", say) and about_pay("What do you ask for?", "The compensation is open.")
+    # an engineering word elsewhere never clears a sentence about pay
+    assert about_pay("What about compensation?", "I built sagas. About ninety would be good.")
+    assert about_pay("How do your sagas fail?", "They roll back. My compensation is ninety.")
     assert about_pay("What compensation do you expect?", "I built sagas for years, so 70 thousand.")
 
 
@@ -531,6 +535,20 @@ def test_what_came_from_a_forbidden_vault_folder_is_not_imported_sent_or_compile
     old["data"]["sources"].append(q(bad))
     assert snip["id"] not in SourceBook.build([], s).lines
     assert [x["ref"] for x in build(s)["bank"][0]["sources"]] == [ok]
+    # an entry that rests on a forbidden folder alone is neither sent nor compiled, whatever its kind
+    held = build(s)["held_back"]
+    seeds = {k: next(e for e in ents.values() if e["kind"] == k) for k in ("seed_bank", "seed_fact", "seed_glossary")}
+    for e in seeds.values():
+        e["data"]["sources"] = [q(bad)]
+    old["data"].update(points=["Imported point."], deep="Imported deep.")
+    sent, rec = SourceBook.build([], s).lines, build(s)
+    assert not {e["id"] for e in seeds.values()} & set(sent)
+    assert rec["held_back"] == held + 3 and "Imported" not in json.dumps(rec) and "AgentLogs" not in json.dumps(rec)
+    # the line he rewrote stays, without the imported rest
+    old["edited"] = f"- [{old['id']}] Q: How do you plan? | SAY: On paper."
+    [b] = build(s)["bank"]
+    assert (b["opener"], b["points"], b["deep"]) == ("On paper.", ["On paper."], "On paper.") and "AgentLogs" not in json.dumps(b)
+    assert "On paper." in SourceBook.build([], s).lines[old["id"]] and "Imported" not in SourceBook.build([], s).lines[old["id"]]
     # a profile that cannot be read says nothing about what is forbidden: nothing is imported
     before = s.state_path.read_text()
     s.state["seed"] = None

@@ -139,15 +139,16 @@ MAX_DISFLUENCIES = 1           # one slip is speech; two or more hesitations or 
 _PAY = re.compile(
     r"\b(?:salar(?:y|ies)|remuneration|wages?|"
     r"(?:total|base|annual|expected|desired|current) compensation|compensation (?:packages?|expectations?|range|model|benefits)|"
+    r"(?:your|my) compensation|"
     r"compensation (?:do|would|are|did) you (?:expect|want|look|need|hav)\w*|"
     r"(?:your|my|day|daily|hourly|weekly|monthly|yearly|annual|freelance|consulting) "
-    r"rates?(?![\s-]+(?:limit|throttl|control|shap|adapt|monitor|metric|alert|counter|calculat|estimat|of (?!pay\b)|at which))|"
+    r"rates?(?![\s-]+(?:limit|throttl|control|shap|adapt|monitor|metric|alert|counter|calculat|estimat|at which|of (?:(?:the |all |our )?(?:failed|failures?|errors?|requests?|deployments?|crash\w*|incidents?|events?|change)\b)))|"
     r"(?:your|my|the|an?|what|which|usual|normal|standard|flat|fixed) rates? (?:per|an?) (?:hour|day|week|month)|"
     r"pay (?:range|expectations?|rate)|"
     r"how much (?:do|would|did|will) you (?:charge|earn|make)|"
     r"stipendi\w*|retribuzion\w*|(?<!\bin )compenso|tariff[ae]|quanto (?:chiedi|guadagni|prendi)|"
     r"maaş\w*|ücret(?!siz)\w*|yevmiye\w*)\b", re.I)
-# "compensation" alone is pay, unless the question or the answer shows it is the engineering word
+# "compensation" alone is pay, unless its own sentence shows it is the engineering word
 _COMPENSATION = re.compile(r"\bcompensation\b", re.I)
 _ENGINEERED = re.compile(
     r"\b(?:sagas?|compensating|roll(?:s|ed|ing)?[\s-]?backs?|undo(?:es|ne|ing)?|distributed transactions?|two-phase|"
@@ -177,8 +178,8 @@ def disfluent(*parts: str) -> bool:
 
 def about_pay(*texts: str) -> bool:
     """A question or answer about his rate or salary: only he decides what is said there, so it is never banked automatically."""
-    text = "\n".join(t or "" for t in texts)
-    return bool(_PAY.search(text) or (_COMPENSATION.search(text) and not _ENGINEERED.search(text)))
+    return any(_PAY.search(s) or (_COMPENSATION.search(s) and not _ENGINEERED.search(s))
+               for t in texts for s in re.split(r"(?<=[.!?])\s+|\n+", t or ""))
 
 
 def vault_blocked():
@@ -200,6 +201,27 @@ def vault_blocked():
         raise PersonaError(str(e)) from None
     return lambda ref: (str(ref or "").startswith("vault:")
                         and blocked_source(str(ref).removeprefix("vault:"), forbidden, private))
+
+
+def _refs(rec: dict) -> list[str]:
+    return [str(s.get("ref", "")) for s in rec.get("sources") or [] if isinstance(s, dict)] + [str(rec.get("ref", ""))]
+
+
+def without_blocked(rec: dict, blocked) -> dict | None:
+    """The record without its sources in forbidden vault folders; None when it rests on nothing else."""
+    if blocked(rec.get("ref")):
+        return None
+    srcs = rec.get("sources")
+    if not srcs:
+        return rec
+    keep = [s for s in srcs if not (isinstance(s, dict) and blocked(s.get("ref")))]
+    return {**rec, "sources": keep} if keep else None
+
+
+def seeds_blocked(seeds: list[dict]):
+    """`vault_blocked()` when an imported entry names a vault file; without one the owner profile is not needed."""
+    named = any(r.startswith("vault:") for e in seeds for r in _refs(e.get("data") or {}))
+    return vault_blocked() if named else lambda ref: False
 
 
 # ---------------------------------------------------------------- confirmed sources
@@ -313,14 +335,16 @@ class SourceBook:
                 q = next((ev.get("quote", "") for ev in evs if ev.get("evidence") == "own"), "")
                 book.add(e["id"], f"{store.fields(e)['text']} (\"{one_line(q)}\")")
         seeds = store.entries(*SEED_KINDS, statuses=("live", "superseded"))
-        blocked = vault_blocked() if any(e["kind"] == "seed_snippet" for e in seeds) else None
+        blocked = seeds_blocked(seeds)
         for e in seeds:
             if e.get("superseded") and not e["superseded"].get("mark"):
                 continue                    # a BAD mark takes the seed's card out of the bank, not its facts out of the sources
             f = store.fields(e)
             d = e.get("data") or {}
-            if e["kind"] == "seed_snippet" and blocked(d.get("ref")):
-                continue                    # imported before the folder check: a forbidden folder's text is never sent
+            if without_blocked(d, blocked) is None:         # imported before the folder check: that text is never sent
+                if e["kind"] == "seed_snippet" or not e.get("edited"):
+                    continue
+                d = {}                      # what he wrote on the line himself (`f`) stays, the imported rest does not
             if e["kind"] == "seed_bank":
                 pts = " ".join(str(p) for p in d.get("points", []) if isinstance(p, str))
                 book.add(e["id"], f"{f.get('question', '')}: {f.get('opener', '')} {pts}")
