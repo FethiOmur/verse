@@ -68,7 +68,10 @@ public struct Readiness: Equatable, Sendable {
         }
     }
 
-    private var answersPart: Part {
+    private var answersPart: Part { Self.part(of: answers) }
+
+    /// The words for the state of the answers: the start panel's line and the window's checks say the same.
+    static func part(of answers: Answers) -> Part {
         switch answers {
         case .warming: return Part(text: L10n.tr("Answers warming up"), tone: .waiting)
         case .on: return Part(text: L10n.tr("Answers on"), tone: .good)

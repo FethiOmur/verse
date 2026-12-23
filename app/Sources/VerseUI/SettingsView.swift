@@ -131,13 +131,16 @@ struct HomeKeyRows: View {
 
 /// The Anthropic key: save / replace / remove.
 struct APIKeySection: View {
+    /// A key was saved or removed.
+    var onChange: @MainActor () -> Void = {}
+
     var body: some View {
         HomeGroup {
             HomeKeyRows(name: L10n.tr("Anthropic API key"), placeholder: "sk-ant-…",
                         removeNote: L10n.tr("Verse can't call Claude until a key is saved again."),
                         status: { (KeychainStore.hasKey, KeychainStore.last4) },
-                        save: { try KeychainStore.save($0) },
-                        remove: { try KeychainStore.remove() })
+                        save: { try KeychainStore.save($0); onChange() },
+                        remove: { try KeychainStore.remove(); onChange() })
         }
         HomeFootnote(verbatim: ([OwnerProfile.current.apiKeyNote, L10n.tr("Kept only in the login Keychain; the brain reads it there.")]
             .compactMap { $0 }).joined(separator: " "))
@@ -236,7 +239,7 @@ public struct SettingsView: View {
 
     @ViewBuilder private var remainingSections: some View {
             HomeSectionHeader("Claude")
-            APIKeySection()
+            APIKeySection(onChange: controller.health.keyChanged)
 
             HomeSectionHeader("You")
             HomeGroup {

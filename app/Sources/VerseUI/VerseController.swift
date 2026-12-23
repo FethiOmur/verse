@@ -112,6 +112,9 @@ public final class VerseController: ObservableObject {
     public lazy var meeting = MeetingCoordinator(host: self)
     /// Dictation (⌃⌥⌘D). Created on first use; registers nothing until `installDictation` at launch (VerseController+Dictation).
     public lazy var dictation = DictationController()
+    /// What is in the way of the next call. Only the app itself looks at this Mac's key and permissions.
+    public private(set) lazy var health = ReadinessModel(probe: HomeRenderProcess.isLiveApp() ? ReadinessModel.Probe.live : nil,
+                                                         dictationOn: { [weak self] in self?.dictation.settings.enabled ?? false })
 
     // Anytime calls
     private var hotKeys: GlobalHotKeys?
@@ -230,6 +233,7 @@ public final class VerseController: ObservableObject {
         }.store(in: &selectionSubs)
         calendarWatcher.start()
         calendarWatcher.fire(.launch)
+        health.refresh()
     }
 
     /// The folders' `event.json` files, for the meeting prompt's match.
@@ -723,8 +727,21 @@ public final class VerseController: ObservableObject {
         if !startHotKeyAvailable { log("⌥⌘V is taken by another app; Start stays in the menu") }
         startUnpreparedHotKeyAvailable = keys.registerStartUnprepared()
         if !startUnpreparedHotKeyAvailable { log("⌥⇧⌘V is taken by another app; Start unprepared stays in the menu") }
+        reportStartKeys()
         keys.setSessionRunning(running)
         reportAnswerKeys()
+    }
+
+    private func reportStartKeys() {
+        health.update { $0.takenKeys = (startHotKeyAvailable ? [] : ["⌥⌘V"]) + (startUnpreparedHotKeyAvailable ? [] : ["⌥⇧⌘V"]) }
+    }
+
+    /// Asks for the start keys again: the app that held them may be gone.
+    func retryHotKeys() {
+        guard let keys = hotKeys else { return }
+        startHotKeyAvailable = keys.registerStartStop()
+        startUnpreparedHotKeyAvailable = keys.registerStartUnprepared()
+        reportStartKeys()
     }
 
     /// ⌥⌘← / ⌥⌘→ / ⇧< / ⌥⌘R / ⌥⌘↓ / ⌥⌘↑ another app holds in this session: logged, and published for Settings. The island's
@@ -1128,8 +1145,9 @@ public final class VerseController: ObservableObject {
     }
 
     /// Renders only: shows the running state without a runner.
-    func setRunningForPreview(_ on: Bool, session: URL? = nil) {
+    func setRunningForPreview(_ on: Bool, session: URL? = nil, type: CallType? = nil) {
         running = on
+        callType = type
         runSessionDir = on ? session : nil
     }
 
@@ -1153,6 +1171,7 @@ public final class VerseController: ObservableObject {
         overlay.stopClock()
         prompter.meetingEnded()
         persistSpend()
+        health.callEnded()
         monthSpend = SpendLedger.thisMonth()
         log("run ended code=\(code)")
         // A rehearsal is not a call: no vault offer, no after-call work, no answers-off note. Its temporary copy goes now (the
@@ -1243,6 +1262,7 @@ public final class VerseController: ObservableObject {
             if let info = MeLayerInfo(readyStatus: o) { meLayer = info }
         }
         overlay.apply(e)
+        if case .brain(let o) = e, !runWasFake { health.brainSaid(o, answers: overlay.state.start?.readiness.answers) }
         if case .brain(let o) = e, let route = o[string: "answer_route"].flatMap(AnswerRoute.init(rawValue:)) {
             if route != callAnswerRoute { log("answers: \(route.rawValue)") }
             callAnswerRoute = route
