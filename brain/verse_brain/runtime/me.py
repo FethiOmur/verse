@@ -8,6 +8,8 @@
   style guide of its own, so every request of a session, and every session started with the same files, shares its bytes.
 - the identity card: the basics about him (languages, home city, job, ...) that only he writes, as `Label: value` lines in WHO I AM.
   They lead the ABOUT block; `missing_identity(core)` names the required ones he has not given.
+- `MeLayer.for_call(call_type)`: the part of the layer that this kind of call may read (runtime/call.py `LOADS`). What he wants next
+  and what he earns is in no request but an interview's.
 - `conflicts(me_facts, pack)`: me NUMBERS that disagree with the pack's FACTS (the pack wins; this only reports).
 - `LibraryPath`: retrieval of the top chunks for a remote turn on the brain's embedding thread. It never blocks the loop
   and never delays F; D may wait a few ms for the result on the final text.
@@ -24,7 +26,7 @@ import os
 import re
 import struct
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from operator import mul
 from pathlib import Path
 from typing import Callable
@@ -32,6 +34,7 @@ from typing import Callable
 from ..owner import OWNER
 from ..prep.sources import numbers_in
 from ..prep.voice import load_voice
+from .call import LOADS
 from .embed import PREFIX, EmbedPath, EmbedUnavailable, Embedder, unit
 from .prompt import PRIORITIES_HEADING, pack_has_style_guide, render_about_block
 
@@ -65,11 +68,26 @@ class MeLayer:
     facts: list[dict] = field(default_factory=list)
     chunks: list[Chunk] = field(default_factory=list)
     emb_path: Path | None = None
+    work: str = ""               # work.md
 
     def about_block(self, pack: str) -> str:
         """ABOUT <OWNER>: the identity card, then his notes (<OWNER>'S NOTES) under PRIORITIES, then the rest of the core. The
         STYLE GUIDE (voice.md) goes in only when the pack has none."""
         return render_about_block(priorities_first(self.core), None if pack_has_style_guide(pack) else self.voice)
+
+    def for_call(self, call_type: str | None) -> "MeLayer":
+        """The layer as a call of this type reads it; an interview reads all of it but the work notes."""
+        loads = LOADS[call_type]
+        if loads.wishes:
+            return replace(self, work="")
+        if loads.career:
+            core = without_wishes(self.core)
+            return replace(self, core=core, tokens=max(1, len(core) // 4), chunks=[], work="",
+                           facts=[f for f in self.facts if not is_wish(str(f.get("text", "")))])
+        core = identity_only(self.core)
+        if loads.work and self.work:
+            core += "\n" + WORK_HEADING + "\n" + self.work + "\n"
+        return replace(self, core=core, tokens=max(1, len(core) // 4), chunks=[], facts=[], work=self.work if loads.work else "")
 
     def info(self) -> dict:
         return {"tokens": self.tokens, "built_at": self.built_at}
@@ -157,6 +175,60 @@ def priorities_first(core: str) -> str:
     return "\n\n".join([*parts, "\n".join(rest).strip()]) + "\n"
 
 
+WORK_FILE = "work.md"
+WORK_CHARS = 8000        # about two pages
+WORK_HEADING = OWNER.fill("WORK NOTES (written by {owner}: people, what he owns, current work; the meeting pack wins when they differ)")
+
+# What he earns or asks for, and where else he applies, in the three languages he writes in: for the lines that stand outside LOOKING FOR
+# all the same. Used only to leave text out, so a line too many is the cheap mistake.
+_WISH = re.compile(
+    r"\b(?:salar(?:y|ies)|pay(?:s|check|cheque|slip)?|(?:under|over)?paid|compensation|remuneration|wages?|earnings|stipend\w*|gross|"
+    r"(?:day|daily|hour|hourly|month|monthly|annual|yearly|freelance)(?:ly)? rates?|rate card|"
+    r"RAL|retribuzion[ei]|compens[oi]|lord[oai]|nett[oi]|maaş\w*|ücret\w*|brüt\w*|"
+    r"interview\w*|recruit\w*|job (?:search|hunt|offers?|applications?)|offer letter|appl(?:y|ied|ying) (?:for|to|at)|hiring|"
+    r"notice period|relocat\w*|colloqui\w*|candidatur\w*|preavviso|mülakat\w*|başvur\w*|iş aray\w*|ihbar süre\w*)\b"
+    r"|\b(?:ask|want|expect|offer|target|range|floor|minimum|said|named)\w*\b[^.\n]{0,40}\b\d{2,3}(?:[.,]\d{3}\b|\s?k\b)"
+    r"|\bearn(?:s|ed|ing)?\b[^.\n]{0,40}\d"
+    r"|(?:[€$£]|\b(?:eur|euros?|usd|chf|gbp)\b)\s?\d[\d.,]*\s?k?\s*(?:/|an? |per )\s*(?:year|month|day|hour|annum)"
+    r"|\d\s?k?\s?(?:[€$£]|euros?\b|eur\b|usd\b|chf\b|gbp\b)?\s*(?:/|\ban? |\bper )\s*(?:year|month|day|hour|annum)\b",
+    re.IGNORECASE)
+
+
+def is_wish(text: str) -> bool:
+    """The text is about his pay or about a job he looks for."""
+    return _WISH.search(text) is not None
+
+
+def without_wishes(core: str) -> str:
+    """The career profile without the LOOKING FOR section and without any other line about pay or applications."""
+    out, skip = [], False
+    for ln in core.splitlines():
+        if ln.strip().startswith("## "):
+            skip = ln.strip()[3:].strip().casefold() == "looking for"
+        if not skip and not is_wish(ln):
+            out.append(ln)
+    return "\n".join(out).strip() + "\n"
+
+
+def identity_only(core: str) -> str:
+    """The identity card alone, in the form a call reads it. Without a card: his name, never a line of the career profile."""
+    lines = [(e[0], s) for s in _who_lines(core) if (e := identity_entry(s)) and e[1] and not is_wish(s)]
+    lines.sort(key=lambda x: IDENTITY_LABELS.index(x[0]))
+    return IDENTITY_HEADING + "\n" + ("\n".join(s for _, s in lines) or f"Name: {OWNER.display_name}") + "\n"
+
+
+def read_work_notes(path: Path) -> str:
+    """`work.md` without its comments, cut at a whole line; "" while he has none."""
+    try:
+        text = re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.S).strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    if len(text) > WORK_CHARS:
+        log.warning("%s is longer than %d characters; the rest is left out", WORK_FILE, WORK_CHARS)
+        text = text[:WORK_CHARS].rsplit("\n", 1)[0].rstrip()
+    return text
+
+
 def _read_jsonl(p: Path | None) -> list[dict]:
     if p is None or not p.is_file():
         return []
@@ -205,7 +277,7 @@ def load_me(spec: object) -> MeLayer | None:
     tokens = meta.get("tokens")
     return MeLayer(core=core, voice=voice, tokens=int(tokens) if isinstance(tokens, int) else max(1, len(core) // 4),
                    built_at=str(meta.get("built_at") or ""), facts=_read_jsonl(facts_p), chunks=chunks,
-                   emb_path=lib_p.with_suffix(".emb") if lib_p is not None else None)
+                   emb_path=lib_p.with_suffix(".emb") if lib_p is not None else None, work=read_work_notes(core_p.with_name(WORK_FILE)))
 
 
 # ---------------------------------------------------------------- conflicts with the pack

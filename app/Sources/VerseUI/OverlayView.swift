@@ -65,36 +65,12 @@ struct IslandBand: View {
     /// Inset of the wing content from the straight side: 12 on capsules, 22 on the wide surfaces.
     static func wingInset(width: CGFloat) -> CGFloat { width > 420 ? 22 : 12 }
 
-    /// The dot while a key's answer is on its way, or while something is limited or stopped; nil: the state's own dot.
-    private var noteDot: IslandDot.Kind? {
-        if state.keyNote?.isWaiting == true { return .waiting }
-        switch state.status?.wingTone {
-        case .limited?: return .amber
-        case .failed?: return .coral
-        default: return nil
-        }
-    }
-
-    private var busyDot: IslandDot.Kind {
-        switch state.activity {
-        case .warming, .thinking: return .waiting
-        default: return .live
-        }
-    }
-
     @ViewBuilder private var leftWing: some View {
         switch kind {
         case .capsule:
-            if let noteDot {
-                IslandDot(noteDot)
-            } else if state.remoteSpeaking {
-                IslandDot(.live)
-                LiveLevelBars(side: .remote, fallback: state.remoteBars)
-            } else if state.activity == .listening, state.addresseeTag == nil {
-                IslandDot(.idle)
-            } else {
-                IslandDot(activity: state.activity)
-            }
+            let dot = IslandSignal.dot(state)
+            IslandDot(dot)
+            if state.remoteSpeaking, dot == .live { LiveLevelBars(side: .remote, fallback: state.remoteBars) }
         case .statusPanel(let s):
             IslandDot(Self.statusDot(s))
         case .prompt(let p):
@@ -107,20 +83,16 @@ struct IslandBand: View {
             }
             SimTimer(start: sim.startedAt)
         case .prompter:
-            IslandDot(noteDot ?? (prompter?.speaking == true ? .live : .idle))
+            let dot = IslandSignal.dot(state)
+            IslandDot(dot == .quiet && prompter?.speaking == true ? .live : dot)
             Text(prompter?.mode ?? "")
-        case .startup(let p):
-            switch p.phase {
-            case .starting: IslandDot(noteDot ?? .waiting)
-            case .ready: IslandDot(noteDot ?? .idle)
-            case .listening: IslandDot(noteDot ?? .live)
-            }
-        case .topics:
-            if let noteDot { IslandDot(noteDot) } else { IslandDot(activity: state.activity) }
+        case .startup, .topics:
+            IslandDot(IslandSignal.dot(state))
         case .nudge:
-            IslandDot(noteDot ?? .amber)
+            let dot = IslandSignal.dot(state)
+            IslandDot(dot == .live || dot == .quiet ? .cue : dot)
         case .card(let c):
-            IslandDot(noteDot ?? busyDot)
+            IslandDot(IslandSignal.dot(state))
             if c.say == nil {
                 LiveLevelBars(side: .remote, fallback: state.remoteBars)
             } else if c.following {
@@ -166,6 +138,8 @@ struct IslandBand: View {
         case .capsule:
             if let cue = state.timeCue {
                 TimeCueText(cue: cue)
+            } else if let w = state.startWing {
+                Text(verbatim: w.text).foregroundStyle(Self.color(w.tone))
             } else if let tag = state.addresseeTag {
                 Text(tag).foregroundStyle(state.tagDimmed ? VT.Island.tertiary : VT.Island.secondary)
             } else if state.unprepared, state.running, width >= metrics.listeningWidth {
@@ -175,7 +149,9 @@ struct IslandBand: View {
             Text(s.shortTitle)
         case .startup:
             if state.unprepared { Text("Unprepared", bundle: .module).foregroundStyle(VT.Island.tertiary) }
-        case .prompt, .topics, .nudge:
+        case .nudge:
+            Text("From your notes", bundle: .module).foregroundStyle(VT.Island.secondary)
+        case .prompt, .topics:
             EmptyView()
         case .sim(let sim):
             if sim.closing {
@@ -348,7 +324,10 @@ public struct OverlayView: View {
         }
         .frame(width: width, alignment: .top)
         .contentShape(HangingNotchShape())
-        .onHover { hovering = $0 }
+        .onHover {
+            hovering = $0
+            model.pointer(over: $0)
+        }
         .environment(\.islandHover, Self.islandHover(override: hoverOverride, pointer: hovering, voiceOver: voiceOver))
         .environment(\.islandLevels, model.levels)
     }
@@ -389,8 +368,16 @@ public struct OverlayView: View {
             NudgeBodyView(nudge: n, scale: scale, onDismiss: { model.dismissNudge() })
         case .startup(let p):
             StartupPanelView(panel: p, onAction: { model.startChipAction($0) })
+                .overlay(alignment: .bottomTrailing) {
+                    // Stop alone: the chips need the rest of the row.
+                    if state.running {
+                        HoverControls(horizontalInset: VT.islandCardInset - 12) {
+                            IslandStopButton(stopping: model.stopping) { model.stopSession() }
+                        }
+                    }
+                }
         case .topics:
-            ChipRow(chips: state.topics, scale: scale, leading: 15)
+            ChipRow(chips: state.topics, scale: scale)
                 .padding(.horizontal, VT.islandCardInset)
                 .padding(.top, 8)
                 .padding(.bottom, 20)

@@ -20,11 +20,11 @@ struct SettingsMeetingSection: View {
     var body: some View {
         HomeGroup {
             HomeToggleRow("Use my profile in every session",
-                          detail: "Your experience, projects and numbers go into every call, prepared or not. Edit them on the Me page. Takes effect at the next Start.",
+                          detail: "Your identity card goes into every call. Your experience, projects and numbers go into interviews, never into a work call. Edit them on the Me page. Takes effect at the next Start.",
                           isOn: $app.useMeProfile)
             HomeRowDivider()
-            HomeToggleRow("Use my general prep in unprepared calls",
-                          detail: "Unprepared calls start with your standing answers",
+            HomeToggleRow("Use my general prep in unprepared interviews",
+                          detail: "An unprepared call is a work call until you pick Interview. Your standing answers are loaded then.",
                           isOn: $app.useGeneralPrep)
             HomeRowDivider()
             HomeToggleRow("Learn from my calls", verbatimDetail: learnDetail, isOn: $app.learnFromCalls)
@@ -73,7 +73,7 @@ struct SettingsMeetingSection: View {
     private var personaConfigured: Bool { OwnerProfile.current.personaURL != nil }
 
     private var learnDetail: String {
-        let base = L10n.tr("After each call, Verse adds what you said in your own words to your persona, and unprepared calls answer from it. One request per call with your Anthropic key, usually $0.05–0.20. Never during a call.")
+        let base = L10n.tr("After each call, Verse adds what you said in your own words to your persona, and unprepared interviews answer from it. One request per call with your Anthropic key, usually $0.05–0.20. Never during a call.")
         return personaConfigured ? base : base + " " + L10n.tr("Off until a persona folder is set in the owner profile.")
     }
 

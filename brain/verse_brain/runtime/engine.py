@@ -87,14 +87,15 @@ from .follow import (Covered, Diverged, Ended, FollowMachine, NeedEmbed, Refresh
 from .lines import LineAssembler
 from .own import OwnSpeech
 from .me import LibraryPath, MeLayer, conflicts as me_conflicts, content_words, load_me, pack_snippet_refs, select_hits
-from .call import bank_hint
+from .answer_prompt import CALL_TYPES
+from .call import LOADS, bank_hint, for_call, resolve_call_type
 from .repeat import embed_all, filter_card, his_chunks
 from .size import FOLLOW_POINTS, card_size, points_cap
 from .prompt import (WARMUP_TAIL, Turn, bank_check, build_request, card_now_tail, deep_tail, fast_tail,
                      files_block, final_tail, follow_tail, nudge_tail, rolling_tail, statement_tail)
 from .nudges import Evaluation, NudgeTracker, load as load_nudges
 from .lang import DominantLanguage
-from .protocol import (LANGS, MARKS, REMOTE_SPEAKERS, Emitter, Session, history_turns, load_session, msg_lang, turn_closed_by,
+from .protocol import (LANGS, MARKS, REMOTE_SPEAKERS, Emitter, Session, history_turns, load_session, msg_lang, notes_title, turn_closed_by,
                        turn_continues, turn_kind)
 from .ratelimit import ModelLimiter
 from .settings import Config, route_params, warm_route
@@ -753,6 +754,7 @@ class TurnState:
     # words, so the paraphrase matcher does not score them (`_embed_partial`); the final pass judges the joined text.
     continues: str | None = None
     embed_skip_logged: bool = False
+    no_auto_card: bool = False          # closed without a card on purpose (private call, old words): a late bank hit brings none either
 
 
 def _follow_safe(fn):
@@ -792,7 +794,10 @@ class Brain:
         self.lang_auto = False
         self.dominant = DominantLanguage()
         # anytime calls
-        self.mode = "prepared"                   # "unprepared": an empty pack, no bank
+        self.mode = "prepared"                   # "unprepared": no prep of its own (an interview gets the standing one)
+        self.call_type: str | None = None        # "interview" | "work" | "private"; None: not chosen yet (runtime/call.py)
+        self._me_spec: object = None             # `start.me`, for a change of the call type
+        self._rewarm_task: asyncio.Task | None = None
         self.route_kind = "meeting"              # "meeting" | "phone" | "room"
         self.room_auto = "questions"             # room route: automatic cards for questions only, or "off"
         self.me: MeLayer | None = None
@@ -933,7 +938,12 @@ class Brain:
             self.emitter.metric(turn_id, "lang_majority", lang=self.dominant.majority, prev=major)
 
     def _ready_extra(self) -> dict:
-        return {"me": self.me.info() if self.me is not None else None}
+        s = self.session
+        notes = None
+        if s is not None and s.pack.strip():
+            notes = {"title": "" if self.mode == "unprepared" else notes_title(s.path), "answers": len(s.bank)}
+        return {"me": self.me.info() if self.me is not None else None, "call_type": self.call_type, "notes": notes,
+                "work_notes": bool(self.me is not None and self.me.work)}
 
     # ------------------------------------------------------------------ dispatch
     async def handle(self, msg: dict) -> None:
@@ -981,6 +991,8 @@ class Brain:
                 self._set_lang_auto(msg.get("on") is True)
             elif a == "route":
                 self._set_route(msg)
+            elif a == "call_type":
+                self._set_call_type(msg.get("call_type"))
 
     # ------------------------------------------------------------------ start / warm transport
     def _prefix_request(self, route: str, max_tokens: int | None, tail: str, turns: list[Turn] | None = None) -> dict:
@@ -1048,6 +1060,8 @@ class Brain:
         if self.lang_auto:
             self.emitter.metric("", "lang_dominant", lang=self.dominant.lang, prev=None, reason="start", majority=self.dominant.majority)
         self.mode = "unprepared" if msg.get("mode") == "unprepared" else "prepared"
+        self.call_type = resolve_call_type(self.session.path, self.mode == "unprepared")
+        self.session = for_call(self.session, self.call_type, self.mode == "unprepared")
         self.route_kind = msg["route"] if msg.get("route") in ("meeting", "phone", "room") else "meeting"
         self.room_auto = "off" if msg.get("room_auto") == "off" else "questions"
         self.events.close()
@@ -1055,9 +1069,10 @@ class Brain:
         attach = getattr(self.transport, "set_event_sink", None)
         if callable(attach):
             attach(self._ev)     # API route changes (apiroute.py): api_route_fallback / api_route_primary
-        self._ev("start", mode=self.mode, route=self.route_kind, lang=self.lang, room_auto=self.room_auto)
+        self._ev("start", mode=self.mode, route=self.route_kind, lang=self.lang, room_auto=self.room_auto, call_type=self.call_type)
         self._snippet_refs = pack_snippet_refs(self.session.pack)
-        self._load_me(msg.get("me"))
+        self._me_spec = msg.get("me")
+        self._load_me(self._me_spec)
         self._bank_embed = self.lang in self.config.embed_langs
         if self.embed is not None and (self._bank_embed or self.lib is not None):
             # on the embedding thread, while the pre-warm runs; the library alone starts it with an empty bank
@@ -1083,7 +1098,8 @@ class Brain:
             raise
         except Exception as e:  # noqa: BLE001 - a bug here must not leave the call without `ready` and its queue unread
             log.exception("pre-warm failed unexpectedly; starting without a warm connection")
-            self._status("ready", f"pre-warm failed ({type(e).__name__}); starting anyway", degraded=True, **self._ready_extra())
+            self._status("ready", f"pre-warm failed ({type(e).__name__}); starting anyway", degraded=True, reason=INTERNAL,
+                         **self._ready_extra())
             ok = True
         queued, self._warm_queue = self._warm_queue or [], None
         if not ok:
@@ -1157,7 +1173,7 @@ class Brain:
             log.warning("pre-warm failed (%s); starting without a warm connection", degraded)
             self.emitter.metric("", "prewarm_degraded", kind=degraded.kind, status=degraded.status)
             self._status("ready", f"pre-warm failed ({degraded.kind}: {degraded}); starting anyway", degraded=True,
-                         **self._ready_extra())
+                         reason=degraded.kind, **self._ready_extra())
         return True
 
     async def _prewarm(self) -> TransportError | None:
@@ -1209,6 +1225,7 @@ class Brain:
         if layer is None:
             self.emitter.notice("me_missing")
             return
+        layer = layer.for_call(self.call_type)
         self.me = layer
         self.about = layer.about_block(self.session.pack)
         items = me_conflicts(layer.facts, self.session.pack)
@@ -1219,6 +1236,63 @@ class Brain:
             self.lib = LibraryPath(layer, self.embed, self._spawn, cfg.embed_model, self._on_lib_result,
                                    lambda tid, stage, **kw: self.emitter.metric(tid, stage, **kw),
                                    floor=cfg.me_retrieval_floor, k=cfg.me_retrieval_k)
+
+    @property
+    def auto_cards(self) -> bool:
+        """Cards appear by themselves. Not in a private call: there he asks for one with the key."""
+        return LOADS[self.call_type].auto_cards
+
+    def _set_call_type(self, value: object) -> None:
+        """`control call_type`: he said what kind of call this is, or changed it. From the next request on the call reads what that
+        type may read; the transcript and the cards on screen stay."""
+        if not isinstance(value, str) or value not in CALL_TYPES or self.session is None or value == self.call_type:
+            return
+        try:
+            session = load_session(self.session.path)
+        except (OSError, KeyError, ValueError) as e:
+            log.warning("the session folder cannot be read again (%s); the call goes on with what it has", type(e).__name__)
+            session = self.session
+        before, self.call_type = self.call_type, value
+        self.session = for_call(session, value, self.mode == "unprepared")
+        self._snippet_refs = pack_snippet_refs(self.session.pack)
+        self._load_me(self._me_spec)
+        if self.embed is not None and (self._bank_embed or self.lib is not None):
+            self.embed.start(self.session.bank if self._bank_embed else {}, self.lang)
+        if self.lib is not None:
+            self.lib.start()
+        if self.follow is not None:
+            self._follow_pack = follow_pack_lines(self.session)
+        if not self.auto_cards:
+            self._drop_held("call_type")
+            for st in self.ts.values():
+                self._drop_speculation(st)
+        self._ev("call_type", call_type=value, prev=before)
+        self.emitter.metric("", "call_type", **self._ready_extra())
+        if self._rewarm_task is not None:
+            self._rewarm_task.cancel()
+        if self.start_background and not self.halted:
+            self._rewarm_task = self._spawn(self._rewarm())
+
+    async def _rewarm(self) -> None:
+        """Writes the new prefix to the cache before the next question needs it. The short wait is for a second click."""
+        await asyncio.sleep(1.5)
+        for m in self.models:
+            try:
+                await self._warm(m, "rewarm")
+            except TransportError as e:
+                log.warning("warming the changed prompt failed: %s", e)
+
+    @staticmethod
+    def _drop_speculation(st: TurnState) -> None:
+        """Discards what was started on the partials of a turn that gets no card by itself."""
+        if st.d_timer is not None and not st.d_timer.done():
+            st.d_timer.cancel()
+        if st.finished and st.fast is not None:
+            return                   # its answer is under way or on screen
+        for c in st.s_calls:
+            c.discard()
+        if st.d_call is not None:
+            st.d_call.discard()
 
     def _set_lang(self, lang: object) -> None:
         """`control lang`: the session language from now on (Swift restarts its engines). The bank matcher and follow mode
@@ -1733,6 +1807,9 @@ class Brain:
         st.room = st.room or msg.get("speaker") == "room"
         st.lang = msg_lang(msg) or st.lang
         st.continues = turn_continues(msg) or st.continues
+        if not self.auto_cards:
+            st.partial = text                  # for card now
+            return
         if text != st.partial:
             st.partial = text
             st.partial_changed = now
@@ -2038,7 +2115,7 @@ class Brain:
 
     def _late_reason(self, st: TurnState) -> str | None:
         """None when a bank hit may still answer this finished statement/fragment turn, else why not."""
-        if not st.finished or st.rescued or st.kind not in ("statement", "fragment") or st.addressee == "other":
+        if not st.finished or st.rescued or st.no_auto_card or st.kind not in ("statement", "fragment") or st.addressee == "other":
             return "not_applicable"
         if time.monotonic() - st.finished_at > self.late_hit_window_s:
             return "window"
@@ -2284,6 +2361,15 @@ class Brain:
             self.latest_remote_turn = st.answered_by
             self.emitter.metric(tid, "card_now_covers_turn", by=st.answered_by)
             self._ev("card_suppressed", turn=tid, reason="card_now_covers", by=st.answered_by)
+            return
+        lag = _num(msg.get("lag_s"))
+        if not self.auto_cards or (lag is not None and lag > self.config.lag_max_s):
+            # Card now still answers it. An answer to words from long ago would only cover what is said now.
+            st.no_auto_card = True
+            self._drop_speculation(st)
+            reason = "private" if not self.auto_cards else "behind"
+            self.emitter.metric(tid, "no_auto_card", reason=reason, lag_s=lag)
+            self._ev("card_suppressed", turn=tid, reason=reason, lag_s=lag)
             return
         if st.room:
             # room route (before diarization): one mic, no addressee; only a question with a cue gets a card by itself

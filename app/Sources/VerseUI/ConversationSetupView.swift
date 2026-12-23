@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import VerseTurns
 
 /// The home window's Prepare page: "Up next" (calendar meetings with Open / Prepare, and the session the menu's Start
 /// uses), then "New preparation": the pasted thread, an optional posting (link or text), the company website and a
@@ -240,6 +241,14 @@ struct HomeUpNextGroup: View {
                 HomePopup(selection: meeting.selector.manualBinding, sections: Self.sections(picker),
                           current: picker.label(of: settings.sessionName), fallback: "None")
                 .disabled(meeting.running || meeting.sessions.isEmpty)
+            }
+            if let session = picker.asksCallType, !meeting.running {
+                HomeRowDivider()
+                HomeRow("Interview or work?",
+                        detail: "An interview reads your career profile, a work call your work notes. Verse asks once for each session.") {
+                    HomeSecondaryButton("Interview") { meeting.setCallType(.interview, of: session) }
+                    HomeSecondaryButton("Work") { meeting.setCallType(.work, of: session) }
+                }
             }
             if let next = picker.notPrepared {
                 HomeRowDivider()

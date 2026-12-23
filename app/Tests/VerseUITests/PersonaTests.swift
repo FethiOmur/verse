@@ -359,9 +359,9 @@ final class PersonaTests: XCTestCase {
             case .unmarked: try makeStanding("persona-core", pack: "# Persona\n", compiled: false)
             case .absent: break
             }
-            let n = try SessionCatalog.createAdhoc(now: now, route: .room, lang: "en", root: sessions, timeZone: utc,
-                                                   useGeneralPrep: use, personaOn: personaOn)
+            let n = try SessionCatalog.createAdhoc(now: now, route: .room, lang: "en", root: sessions, timeZone: utc)
             let dir = SessionCatalog.url(n, root: sessions)
+            GeneralPrep.callTypeChanged(to: .interview, in: dir, root: sessions, use: use, personaOn: personaOn)
             XCTAssertEqual(AdhocMeta.read(sessionDir: dir)?.base, want, label)
             let pack = try String(contentsOf: dir.appendingPathComponent("pack.md"), encoding: .utf8)
             switch want {

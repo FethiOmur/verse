@@ -29,50 +29,76 @@ final class GeneralPrepTests: XCTestCase {
         try? String(contentsOf: r.appendingPathComponent(name).appendingPathComponent(f), encoding: .utf8)
     }
 
-    func testAdhocFolderIsSeededFromGeneralPrep() throws {
+    /// A new unprepared session folder, then what he calls it.
+    private func adhoc(_ r: URL, _ types: CallType..., use: Bool = true) throws -> String {
+        let n = try SessionCatalog.createAdhoc(now: now, route: .room, lang: "en", root: r, timeZone: utc)
+        for t in types { GeneralPrep.callTypeChanged(to: t, in: SessionCatalog.url(n, root: r), root: r, use: use, personaOn: false) }
+        return n
+    }
+
+    func testAnUnpreparedCallIsWorkAndHoldsNoPrep() throws {
         let r = try root()
         try makeGeneral(r)
-        let n = try SessionCatalog.createAdhoc(now: now, route: .room, lang: "en", root: r, timeZone: utc, useGeneralPrep: true)
+        let plan = try QuickStart.plan(now: now, facts: .init(), events: [], remembered: [:], sessions: [], lang: "en", root: r, timeZone: utc)
+        XCTAssertEqual(plan.mode, SessionMode.unprepared)
+        XCTAssertEqual(read(r, plan.session, "pack.md"), "")
+        XCTAssertNil(read(r, plan.session, "bank.jsonl"))
+        XCTAssertEqual(CallFile.type(in: SessionCatalog.url(plan.session, root: r)), .work)
+    }
+
+    func testAnInterviewGetsTheGeneralPrepAndGivesItBack() throws {
+        let r = try root()
+        try makeGeneral(r)
+        let n = try adhoc(r, .interview)
         XCTAssertEqual(read(r, n, "pack.md"), "# Fixture pack\nAcme Widgets\n")
         XCTAssertEqual(read(r, n, "bank.jsonl")?.split(separator: "\n").count, 2)
         XCTAssertNotNil(read(r, n, "glossary.jsonl"))
         XCTAssertNil(read(r, n, "facts.jsonl"), "files that do not exist in general-core are not invented")
-        let meta = AdhocMeta.read(sessionDir: SessionCatalog.url(n, root: r))
-        XCTAssertEqual(meta?.base, "general-core")
-        XCTAssertEqual(meta?.mode, "unprepared")
+        let dir = SessionCatalog.url(n, root: r)
+        XCTAssertEqual(AdhocMeta.read(sessionDir: dir)?.base, "general-core")
+        XCTAssertEqual(AdhocMeta.read(sessionDir: dir)?.mode, "unprepared")
         // A copy: a later rebuild of general-core leaves the past session alone.
         try "changed".write(to: r.appendingPathComponent("general-core/pack.md"), atomically: true, encoding: .utf8)
         XCTAssertEqual(read(r, n, "pack.md"), "# Fixture pack\nAcme Widgets\n")
-        let row = HomeSession.load(name: n, root: r)
-        XCTAssertTrue(row.unprepared)
+        XCTAssertTrue(HomeSession.load(name: n, root: r).unprepared)
+
+        for type in [CallType.work, .personal] {
+            GeneralPrep.callTypeChanged(to: .interview, in: dir, root: r, use: true, personaOn: false)
+            GeneralPrep.callTypeChanged(to: type, in: dir, root: r, use: true, personaOn: false)
+            XCTAssertEqual(read(r, n, "pack.md"), "", "the brain needs the file, empty")
+            XCTAssertNil(read(r, n, "bank.jsonl"))
+            XCTAssertNil(AdhocMeta.read(sessionDir: dir)?.base)
+        }
+    }
+
+    func testWhatHePreparedHimselfStaysWhateverTheType() throws {
+        let r = try root()
+        try makeGeneral(r)
+        let own = r.appendingPathComponent("harbor-review", isDirectory: true)
+        try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+        try "own pack".write(to: own.appendingPathComponent("pack.md"), atomically: true, encoding: .utf8)
+        for t in CallType.allCases { GeneralPrep.callTypeChanged(to: t, in: own, root: r, use: true, personaOn: false) }
+        XCTAssertEqual(read(r, "harbor-review", "pack.md"), "own pack")
+        XCTAssertNil(read(r, "harbor-review", "bank.jsonl"))
     }
 
     func testToggleOffOrMissingOrEmptyGivesAnEmptyPack() throws {
         let r = try root()
         try makeGeneral(r)
-        let off = try SessionCatalog.createAdhoc(now: now, route: .room, lang: "en", root: r, timeZone: utc, useGeneralPrep: false)
+        let off = try adhoc(r, .interview, use: false)
         XCTAssertEqual(read(r, off, "pack.md"), "")
         XCTAssertNil(AdhocMeta.read(sessionDir: SessionCatalog.url(off, root: r))?.base)
 
         let empty = try root()
-        let none = try SessionCatalog.createAdhoc(now: now, route: .room, lang: "en", root: empty, timeZone: utc, useGeneralPrep: true)
+        let none = try adhoc(empty, .interview)
         XCTAssertEqual(read(empty, none, "pack.md"), "")
         XCTAssertNil(AdhocMeta.read(sessionDir: SessionCatalog.url(none, root: empty))?.base)
 
         let blank = try root()
         try makeGeneral(blank, pack: "")
-        let b = try SessionCatalog.createAdhoc(now: now, route: .room, lang: "en", root: blank, timeZone: utc, useGeneralPrep: true)
+        let b = try adhoc(blank, .interview)
         XCTAssertEqual(read(blank, b, "pack.md"), "")
         XCTAssertNil(read(blank, b, "bank.jsonl"))
-    }
-
-    func testPlanSeedsOnlyUnpreparedSessions() throws {
-        let r = try root()
-        try makeGeneral(r)
-        let plan = try QuickStart.plan(now: now, facts: .init(), events: [], remembered: [:], sessions: [], lang: "en", root: r,
-                                       timeZone: utc, useGeneralPrep: true)
-        XCTAssertEqual(plan.mode, .unprepared)
-        XCTAssertEqual(read(r, plan.session, "bank.jsonl")?.split(separator: "\n").count, 2)
     }
 
     func testGeneralCoreIsHiddenFromPickerAndSessionsPage() throws {

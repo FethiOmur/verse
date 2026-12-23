@@ -49,14 +49,17 @@ def profile_copy(tmp_path: Path) -> Path:
 _SEQ = iter(range(10 ** 6))
 
 
-def session_dir(tmp_path: Path, pack: str = "", *, name: str = "adhoc", bank: bool = False) -> Path:
-    """A session folder: the runtime fixture's pack and bank (`bank`), or an empty pack (an unprepared call)."""
+def session_dir(tmp_path: Path, pack: str = "", *, name: str = "adhoc", bank: bool = False, call_type: str | None = "interview") -> Path:
+    """A session folder: the runtime fixture's pack and bank (`bank`), or an empty pack (an unprepared call). An interview unless told
+    otherwise: only there is the whole layer in the requests (test_runtime_call_type.py has the other types)."""
     d = tmp_path / f"{name}-{next(_SEQ)}"
     d.mkdir()
     if bank:
         shutil.copy(FIX / "bank.jsonl", d / "bank.jsonl")
     (d / "pack.md").write_text(pack if pack else ((FIX / "pack.md").read_text(encoding="utf-8") if bank else ""), encoding="utf-8")
     (d / "meta.json").write_text(json.dumps({"session_id": name, "kind": "adhoc"}), encoding="utf-8")
+    if call_type is not None:
+        (d / "call.json").write_text(json.dumps({"call_type": call_type}), encoding="utf-8")
     return d
 
 
@@ -173,7 +176,7 @@ def test_without_the_layer_requests_are_what_they_were(tmp_path):
 def test_about_block_is_the_second_system_block_and_every_request_shares_it(tmp_path):
     async def go():
         b, t, em, _ = make(tmp_path, embedder=False)
-        await start(b, FIX, me=me_spec())
+        await start(b, session_dir(tmp_path, bank=True), me=me_spec())
         for i in range(5):
             await exchange(b, i)
         await settle(b)

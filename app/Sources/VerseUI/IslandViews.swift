@@ -118,7 +118,7 @@ enum IslandWidth {
         case .capsule:
             // Listening (354): someone is talking, a tag names who the question is for, or a short status ("No connection") needs
             // its wing. Otherwise the quiet capsule (266). A wing text longer than the listening wing widens it (V10).
-            let listening = state.wing != nil || state.timeCue != nil || (state.running && (state.addresseeTag != nil || state.remoteSpeaking))
+            let listening = state.wing != nil || state.timeCue != nil || state.startWing != nil || (state.running && (state.addresseeTag != nil || state.remoteSpeaking))
             guard listening else { return metrics.capsuleWidth(wide: false) }
             return listeningWidth(wingText: capsuleWingText(state, metrics: metrics), metrics: metrics)
         case .statusPanel: return status
@@ -175,6 +175,7 @@ enum IslandWidth {
         case .now?: return L10n.tr("wrap up")
         case nil: break
         }
+        if let w = state.startWing { return w.text }
         if let tag = state.addresseeTag { return tag }
         if state.unprepared, state.running { return L10n.tr("Unprepared") }
         return nil
@@ -183,29 +184,24 @@ enum IslandWidth {
 
 // MARK: - Dots and bars
 
-/// The live dot, 7 pt: mint while listening, a ring when nothing is happening, breathing while a call is in flight.
+/// The live dot, 7 pt: mint while someone speaks, dimmed when it is quiet, breathing while a call is in flight. A ring means "not
+/// listening" and nothing else. Amber: something is limited. Coral, and square: something stopped.
 struct IslandDot: View {
-    enum Kind { case live, idle, waiting, amber, coral }
+    enum Kind { case live, quiet, idle, waiting, amber, coral, cue }
     var kind: Kind
 
     init(_ kind: Kind) { self.kind = kind }
-
-    init(activity: OverlayActivity) {
-        switch activity {
-        case .offline, .idle: self.init(.idle)
-        case .warming, .thinking: self.init(.waiting)
-        case .listening: self.init(.live)
-        }
-    }
 
     var body: some View {
         Group {
             switch kind {
             case .live: Circle().fill(VT.mint)
+            case .quiet: Circle().fill(VT.mint.opacity(0.45))
             case .waiting: Breathing()
             case .idle: Circle().strokeBorder(Color.white.opacity(0.5), lineWidth: 1.3)
             case .amber: Circle().fill(VT.amber)
-            case .coral: Circle().fill(VT.coral)
+            case .coral: RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(VT.coral)
+            case .cue: Circle().fill(Color.white.opacity(0.9))
             }
         }
         .frame(width: 7, height: 7)
@@ -679,36 +675,14 @@ struct StatusPanelView: View {
     }
 }
 
-/// The start-up panel: Starting… (with the step) → Ready · session → Listening. Stays until the first card or a click
-/// on the band.
-struct StartupPanelView: View {
-    var panel: StartupPanel
-    /// The start card's chips. Ignored for the plain panel.
-    var onAction: (StartChipAction) -> Void = { _ in }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(panel.title).font(VT.Font.title).foregroundStyle(VT.Island.primary).lineLimit(1)
-                Text(panel.subtitle).font(VT.Font.meta).foregroundStyle(VT.Island.tertiary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("verse.startup")
-            if let route = panel.route {
-                StartCardChips(route: route, onAction: onAction).padding(.top, 8)
-            }
-        }
-        .islandBody(.panel)
-    }
-}
-
-/// A chip in the start card: 24 pt, radius 7, 12.5 medium (spec 2.2). The selected one is a step brighter; no accent, the
-/// accent is for the live dot and the primary action.
+/// A chip in the start card: 24 pt, radius 7, 12.5 medium (spec 2.2). No accent: that is for the live dot and the primary
+/// action.
 struct StartChip: View {
     var label: String
     var symbol: String?
-    var selected = true
     var trailingSymbol: String?
+    /// The chip is an open question's button: its words and its ground take this colour.
+    var tint: Color?
     var action: () -> Void
     @Environment(\.islandContrast) private var contrast
 
@@ -720,32 +694,13 @@ struct StartChip: View {
                 if let trailingSymbol { Image(systemName: trailingSymbol).font(.system(size: 8, weight: .semibold)).opacity(0.7) }
             }
             .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(selected ? VT.Island.primary : VT.Island.tertiary)
+            .foregroundStyle(tint ?? VT.Island.primary)
             .padding(.horizontal, 9).frame(height: 24)
-            .background(selected ? VT.Island.fillStrong : VT.Island.fill, in: RoundedRectangle(cornerRadius: VT.Radius.chip, style: .continuous))
+            .background(tint?.opacity(0.18) ?? VT.Island.fillStrong, in: RoundedRectangle(cornerRadius: VT.Radius.chip, style: .continuous))
             .overlay { if contrast { RoundedRectangle(cornerRadius: VT.Radius.chip, style: .continuous).strokeBorder(Color.white.opacity(0.5)) } }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-/// The route of an anytime session: a click on the route chip changes the route. Language has no chip (owner, 24 Nov 2026): it is
-/// always automatic, and a manual override lives only in Settings.
-struct StartCardChips: View {
-    var route: AudioRoute
-    var onAction: (StartChipAction) -> Void
-
-    var body: some View {
-        HStack(spacing: 6) {
-            StartChip(label: StartRoutes.label(route), symbol: StartRoutes.symbol(route), selected: true, trailingSymbol: "chevron.up.chevron.down") {
-                onAction(.cycleRoute)
-            }
-            .accessibilityLabel(Text("Route: \(StartRoutes.label(route))", bundle: .module))
-            .accessibilityHint(Text("Changes where Verse listens", bundle: .module))
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("verse.startcard.chips")
     }
 }
 

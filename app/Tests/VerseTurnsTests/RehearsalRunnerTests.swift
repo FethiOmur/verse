@@ -145,6 +145,44 @@ final class RehearsalRunnerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.dir.appendingPathComponent("summary.md").path))
     }
 
+    /// The kind of call, chosen as soon as Start was pressed (the brain is still warming up: it hears of it when it is there) and changed
+    /// later. The question asked in the private call gets no card.
+    func testTheKindOfCallReachesTheBrainWheneverItIsChosen() async throws {
+        let session = try TempSession(bank: [(id: "b1", question: "Why do you want to join our team?", paraphrases: [])])
+        defer { session.delete() }
+        let feed = RehearsalFeed(stepSeconds: Self.step)
+        var o = try Self.options(sessionDir: session.dir)
+        feed.apply(to: &o)
+        let rec = SinkRecorder()
+        o.sink = rec.sink
+        func brain(_ type: String, _ key: String, _ value: String) -> [[String: JSONValue]] {
+            rec.all.compactMap { if case .brain(let b) = $0, b.type == type, b[string: key] == value { return b }; return nil }
+        }
+        func wait(_ what: String, _ done: () -> Bool) async throws {
+            let end = Date().addingTimeInterval(30)
+            while !done() {
+                if Date() > end { return XCTFail("never came: \(what)") }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        let runner = VerseRunner(options: o)
+        await runner.setCallType(.interview)
+        let task = Task { await runner.run() }
+        try await wait("the first choice") { !brain("metric", "stage", "call_type").isEmpty }
+        XCTAssertEqual(brain("status", "state", "ready").first?["call_type"], .null, "the folder did not say it")
+        await runner.setCallType(.personal)
+        try await wait("the second choice") { brain("metric", "stage", "call_type").count == 2 }
+        XCTAssertEqual(brain("metric", "stage", "call_type").map { $0[string: "call_type"] }, ["interview", "private"])
+        feed.say(.them, Self.question)
+        try await wait("the turn") { !brain("metric", "stage", "no_auto_card").isEmpty }
+        XCTAssertTrue(rec.all.allSatisfy { if case .brain(let b) = $0 { return b.type != "delta" && b.type != "bank_hit" }; return true })
+        XCTAssertFalse(rec.all.outbound.contains { $0.type == "bank_hit" }, "no prepared card by itself either")
+        XCTAssertTrue(runner.cardNow())
+        try await wait("the answer to the key") { rec.all.contains { if case .brain(let b) = $0 { return b.type == "delta" }; return false } }
+        runner.requestStop()
+        _ = await task.value
+    }
+
     // MARK: helpers
 
     /// How long a line takes to say: its partials and its final, one step each.
@@ -195,6 +233,7 @@ final class RehearsalRunnerTests: XCTestCase {
         events.outbound.filter { $0.type == "partial" || $0.type == "turn" }.map { o in
             var keep = o
             keep["t_audio_end"] = nil
+            keep["lag_s"] = nil          // measured, a few milliseconds apart
             keep["dir"] = nil
             return JSONValue.object(keep).description
         }

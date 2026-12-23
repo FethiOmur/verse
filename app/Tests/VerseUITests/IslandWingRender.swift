@@ -1,4 +1,6 @@
 import AppKit
+import SwiftUI
+import VerseTurns
 @testable import VerseUI
 import XCTest
 
@@ -51,5 +53,79 @@ final class IslandWingRender: XCTestCase {
         let out = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
         let paths = try await ScreenRenderer.renderAll(to: out, shots: shots)
         XCTAssertFalse(paths.isEmpty)
+    }
+
+    /// The start panel in each of its states, and what the capsule keeps saying after it closed.
+    func testRenderTheStartLine() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["VERSE_RENDER_WING_DIR"] else { throw XCTSkip("set VERSE_RENDER_WING_DIR to render the wing") }
+        defer { L10nState.shared.apply(.en) }
+        if let lang = ProcessInfo.processInfo.environment["VERSE_RENDER_LANG"].flatMap(InterfaceLanguage.init(rawValue:)) { L10nState.shared.apply(lang) }
+        _ = NSApplication.shared
+        let notes = Readiness.Notes.loaded(CallNotes(prepared: .init(title: "Northwind first interview", answers: 34)))
+        let long = Readiness.Notes.loaded(CallNotes(prepared: .init(title: "Harbor review with the whole planning team", answers: 134)))
+        let work = Readiness.Notes.loaded(CallNotes(work: true))
+        func start(_ r: Readiness, type: CallType? = nil, asks: Bool = false, route: AudioRoute? = .meeting, open: Bool = true,
+                   phase: StartupPanel.Phase = .ready) -> OverlayState {
+            var s = OverlayState()
+            s.running = true
+            s.activity = r.answers == .warming ? .warming : .listening
+            s.startup = StartupPanel(phase: phase, session: "northwind-first-interview", app: nil, route: route, callType: type, asksCallType: asks, readiness: r)
+            s.startOpen = open
+            return s
+        }
+        var nudge = start(Readiness(), type: .interview, open: false)
+        nudge.activity = .listening
+        nudge.nudge = OverlayNudge(id: "n1", title: "They ask for a start date", lines: ["Say the first of March, after the notice period."])
+        var topics = nudge
+        topics.nudge = nil
+        topics.topics = [OverlayChip(text: "Tide tables", source: L10n.tr("glossary"), kind: "topic")]
+        let states: [(String, OverlayState)] = [
+            ("start-starting", start(Readiness(), type: .interview, phase: .starting(step: L10n.tr("Loading speech recognition and answers")))),
+            ("start-warming", start(Readiness(notes: .unknown), type: .interview)),
+            ("start-healthy", start(Readiness(notes: notes, answers: .on, transcript: .on), type: .interview)),
+            ("start-work", start(Readiness(notes: work, answers: .on), type: .work, route: .room)),
+            ("start-asks", start(Readiness(notes: notes, answers: .on), asks: true)),
+            ("start-degraded", start(Readiness(notes: long, answers: .notConfirmed), type: .work)),
+            ("start-offline-behind", start(Readiness(notes: long, answers: .off(.connection), transcript: .behind), type: .personal)),
+            ("start-no-profile", start(Readiness(notes: .profileMissing, answers: .off(.key)), type: .interview, route: nil)),
+            ("capsule-quiet", start(Readiness(notes: notes, answers: .on, transcript: .on), type: .interview, open: false)),
+            ("capsule-asks", start(Readiness(notes: notes, answers: .on), asks: true, open: false)),
+            ("capsule-not-confirmed", start(Readiness(notes: notes, answers: .notConfirmed), type: .work, open: false)),
+            ("nudge", nudge), ("topics", topics),
+        ]
+        // One sheet, without the screen: the band and the body on plain black instead of the glass, so it also works while the display sleeps.
+        let sheet = VStack(alignment: .leading, spacing: 18) {
+            ForEach(states, id: \.0) { name, state in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: name).font(.system(size: 10)).foregroundStyle(.black.opacity(0.6))
+                    let kind = IslandKind.resolve(state, prompterOpen: false)
+                    let width = IslandWidth.width(kind: kind, state: state, metrics: .macBookPro, cardWidth: 600)
+                    VStack(spacing: 0) {
+                        IslandBand(state: state, kind: kind, metrics: .macBookPro, width: width, prompter: nil)
+                        switch kind {
+                        case .startup(let p): StartupPanelView(panel: p)
+                        case .nudge(let n): NudgeBodyView(nudge: n, scale: 1, onDismiss: {})
+                        case .topics:
+                            ChipRow(chips: state.topics, scale: 1).padding(.horizontal, VT.islandCardInset).padding(.top, 8).padding(.bottom, 20)
+                                .frame(width: width, alignment: .leading)
+                        default: EmptyView()
+                        }
+                    }
+                    .frame(width: width)
+                    .background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 22, bottomTrailingRadius: 22))
+                }
+            }
+        }
+        .padding(24)
+        .background(Color(white: 0.85))
+        .environment(\.colorScheme, .dark)
+        .interfaceLocale()
+        let renderer = ImageRenderer(content: sheet)
+        renderer.scale = 2
+        let image = try XCTUnwrap(renderer.cgImage)
+        let out = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        try png.write(to: out.appendingPathComponent("start-line.png"))
     }
 }

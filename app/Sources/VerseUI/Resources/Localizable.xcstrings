@@ -360,22 +360,6 @@
         }
       }
     },
-    "%@ · transcribing": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ · trascrizione in corso"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ · yazıya dökülüyor"
-          }
-        }
-      }
-    },
     "%@, said": {
       "localizations": {
         "it": {
@@ -1974,18 +1958,18 @@
         }
       }
     },
-    "After each call, Verse adds what you said in your own words to your persona, and unprepared calls answer from it. One request per call with your Anthropic key, usually $0.05–0.20. Never during a call.": {
+    "After each call, Verse adds what you said in your own words to your persona, and unprepared interviews answer from it. One request per call with your Anthropic key, usually $0.05–0.20. Never during a call.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dopo ogni chiamata, Verse aggiunge alla tua persona ciò che hai detto con parole tue, e le chiamate non preparate rispondono da lì. Una richiesta per chiamata con la tua chiave Anthropic, di solito 0,05–0,20 $. Mai durante una chiamata."
+            "value": "Dopo ogni chiamata, Verse aggiunge alla tua persona ciò che hai detto con parole tue, e i colloqui non preparati rispondono da lì. Una richiesta per chiamata con la tua chiave Anthropic, di solito 0,05–0,20 $. Mai durante una chiamata."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Her görüşmeden sonra Verse kendi sözlerinizle söylediklerinizi personanıza ekler; hazırlıksız görüşmeler oradan yanıt verir. Görüşme başına Anthropic anahtarınızla tek istek, genellikle 0,05–0,20 $. Görüşme sırasında asla."
+            "value": "Her görüşmeden sonra Verse kendi sözlerinizle söylediklerinizi personanıza ekler; hazırlıksız mülakatlar oradan yanıt verir. Görüşme başına Anthropic anahtarınızla tek istek, genellikle 0,05–0,20 $. Görüşme sırasında asla."
           }
         }
       }
@@ -2050,6 +2034,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "İki kez ⌥⌘V ile de durur"
+          }
+        }
+      }
+    },
+    "An interview reads your career profile, a work call your work notes. Verse asks once for each session.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un colloquio legge il tuo profilo professionale, una chiamata di lavoro le tue note di lavoro. Verse lo chiede una volta per sessione."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mülakat kariyer profilini, iş görüşmesi iş notlarını okur. Verse her oturum için bir kez sorar."
+          }
+        }
+      }
+    },
+    "An unprepared call is a work call until you pick Interview. Your standing answers are loaded then.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Una chiamata non preparata è di lavoro finché non scegli Colloquio. Solo allora si caricano le tue risposte generali."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hazırlıksız görüşme, Mülakat'ı seçene kadar iş görüşmesidir. Genel yanıtların o zaman yüklenir."
           }
         }
       }
@@ -2278,6 +2294,102 @@
         }
       }
     },
+    "Answers not confirmed": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risposte non confermate"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıtlar doğrulanmadı"
+          }
+        }
+      }
+    },
+    "Answers off": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risposte disattivate"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıtlar kapalı"
+          }
+        }
+      }
+    },
+    "Answers off: key rejected": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risposte disattivate: chiave rifiutata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıtlar kapalı: anahtar reddedildi"
+          }
+        }
+      }
+    },
+    "Answers off: no connection": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risposte disattivate: nessuna connessione"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıtlar kapalı: bağlantı yok"
+          }
+        }
+      }
+    },
+    "Answers off: no credit": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risposte disattivate: credito esaurito"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıtlar kapalı: kredi bitti"
+          }
+        }
+      }
+    },
+    "Answers on": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risposte attive"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıtlar açık"
+          }
+        }
+      }
+    },
     "Answers ready · starting speech recognition": {
       "localizations": {
         "it": {
@@ -2322,6 +2434,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Yanıtlar Anthropic anahtarını ve bu Mac’teki Verse hafızasında bulunan toplantıları kullanır."
+          }
+        }
+      }
+    },
+    "Answers warming up": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risposte in preparazione"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıtlar hazırlanıyor"
           }
         }
       }
@@ -2994,6 +3122,22 @@
           "stringUnit": {
             "state": "translated",
             "value": ".%@ dosyaları içe aktarılamaz. .md, .txt veya .pptx kullanın."
+          }
+        }
+      }
+    },
+    "Changes what Verse reads for this call": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambia ciò che Verse legge per questa chiamata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse'ün bu görüşme için ne okuyacağını değiştirir"
           }
         }
       }
@@ -5573,6 +5717,22 @@
         }
       }
     },
+    "From your notes": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dalle tue note"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notlarından"
+          }
+        }
+      }
+    },
     "From your persona": {
       "localizations": {
         "it": {
@@ -5601,6 +5761,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Genel hazırlık"
+          }
+        }
+      }
+    },
+    "general prep": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "preparazione generale"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "genel hazırlık"
           }
         }
       }
@@ -6027,6 +6203,22 @@
         }
       }
     },
+    "Interview or work?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Colloquio o lavoro?"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mülakat mı, iş mi?"
+          }
+        }
+      }
+    },
     "Interviewer speaking": {
       "localizations": {
         "it": {
@@ -6299,6 +6491,38 @@
         }
       }
     },
+    "Kind of call": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tipo di chiamata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Görüşme türü"
+          }
+        }
+      }
+    },
+    "Kind of call: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tipo di chiamata: %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Görüşme türü: %@"
+          }
+        }
+      }
+    },
     "Language": {
       "localizations": {
         "it": {
@@ -6567,22 +6791,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Dinliyor · %@"
-          }
-        }
-      }
-    },
-    "Listening · answers warming up": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In ascolto · risposte in preparazione"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dinliyor · yanıtlar hazırlanıyor"
           }
         }
       }
@@ -8285,6 +8493,22 @@
         }
       }
     },
+    "No notes loaded": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna nota caricata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not yüklenmedi"
+          }
+        }
+      }
+    },
     "No one matches your search.": {
       "localizations": {
         "it": {
@@ -8589,6 +8813,22 @@
         }
       }
     },
+    "None yet. Work calls start with your identity card only.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ancora nessuna. Le chiamate di lavoro partono solo con la tua carta d’identità."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Henüz yok. İş görüşmeleri yalnızca kimlik kartınla başlar."
+          }
+        }
+      }
+    },
     "Not built yet": {
       "localizations": {
         "it": {
@@ -8617,6 +8857,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bulunamadı"
+          }
+        }
+      }
+    },
+    "Not confirmed": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non confermate"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Doğrulanmadı"
           }
         }
       }
@@ -8777,6 +9033,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Notlar sana aittir: yenileme onları asla yeniden yazmaz."
+          }
+        }
+      }
+    },
+    "Notes: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Note: %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notlar: %@"
           }
         }
       }
@@ -10215,6 +10487,22 @@
         }
       }
     },
+    "Private": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Özel"
+          }
+        }
+      }
+    },
     "Profile": {
       "localizations": {
         "it": {
@@ -10227,6 +10515,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Profil"
+          }
+        }
+      }
+    },
+    "Profile missing": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Profilo mancante"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Profil bulunamadı"
           }
         }
       }
@@ -10361,6 +10665,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hız sınırı aşıldı. Birazdan tekrar dene."
+          }
+        }
+      }
+    },
+    "Read by work calls only · changed %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lette solo nelle chiamate di lavoro · modificate %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yalnızca iş görüşmelerinde okunur · değişiklik: %@"
           }
         }
       }
@@ -13513,6 +13833,38 @@
         }
       }
     },
+    "Transcript on": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trascrizione attiva"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transkript açık"
+          }
+        }
+      }
+    },
+    "Transcript only": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo trascrizione"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yalnızca transkript"
+          }
+        }
+      }
+    },
     "Transcript stopped": {
       "localizations": {
         "it": {
@@ -13717,22 +14069,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hazırlıksız görüşme"
-          }
-        }
-      }
-    },
-    "Unprepared calls start with your standing answers": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Le chiamate non preparate partono dalle tue risposte di base"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hazırlıksız görüşmeler sabit yanıtlarınla başlar"
           }
         }
       }
@@ -13951,18 +14287,18 @@
         }
       }
     },
-    "Use my general prep in unprepared calls": {
+    "Use my general prep in unprepared interviews": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Usa la mia preparazione generale nelle chiamate non preparate"
+            "value": "Usa la mia preparazione generale nei colloqui non preparati"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Genel hazırlığımı hazırlıksız görüşmelerde kullan"
+            "value": "Genel hazırlığımı hazırlıksız mülakatlarda kullan"
           }
         }
       }
@@ -14571,6 +14907,22 @@
         }
       }
     },
+    "Waiting for sound": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In attesa dell'audio"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ses bekleniyor"
+          }
+        }
+      }
+    },
     "What Verse knows about you in every call.": {
       "localizations": {
         "it": {
@@ -14855,6 +15207,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sözcük takibi"
+          }
+        }
+      }
+    },
+    "Work": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lavoro"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İş"
+          }
+        }
+      }
+    },
+    "Work notes": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Note di lavoro"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İş notları"
+          }
+        }
+      }
+    },
+    "Work notes loaded": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Note di lavoro caricate"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İş notların yüklendi"
           }
         }
       }
@@ -15169,18 +15569,18 @@
         }
       }
     },
-    "Your experience, projects and numbers go into every call, prepared or not. Edit them on the Me page. Takes effect at the next Start.": {
+    "Your identity card goes into every call. Your experience, projects and numbers go into interviews, never into a work call. Edit them on the Me page. Takes effect at the next Start.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "La tua esperienza, i tuoi progetti e i tuoi numeri entrano in ogni chiamata, preparata o no. Modificali nella pagina Profilo. Vale dal prossimo Avvia."
+            "value": "La tua carta d’identità entra in ogni chiamata. Esperienza, progetti e numeri entrano nei colloqui, mai in una chiamata di lavoro. Modificali nella pagina Profilo. Vale dal prossimo Avvia."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Deneyimin, projelerin ve sayıların, hazırlanmış olsun olmasın her görüşmeye girer. Bunları Profil sayfasında düzenle. Bir sonraki Başlat’tan itibaren geçerlidir."
+            "value": "Kimlik kartın her görüşmeye girer. Deneyimin, projelerin ve rakamların mülakatlara girer, iş görüşmesine asla girmez. Bunları Profil sayfasında düzenle. Bir sonraki Başlat’tan itibaren geçerlidir."
           }
         }
       }
@@ -15795,70 +16195,6 @@
         }
       }
     },
-    "hearing %@": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "sento %@"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ dinleniyor"
-          }
-        }
-      }
-    },
-    "hearing the call": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "sento la chiamata"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "görüşme dinleniyor"
-          }
-        }
-      }
-    },
-    "hearing the meeting": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "sento la riunione"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "toplantı dinleniyor"
-          }
-        }
-      }
-    },
-    "hearing the room": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "sento la stanza"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "oda dinleniyor"
-          }
-        }
-      }
-    },
     "in %lld minutes": {
       "localizations": {
         "en": {
@@ -15961,54 +16297,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "mülakatçı"
-          }
-        }
-      }
-    },
-    "listening through the microphone": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ascolto dal microfono"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "mikrofondan dinliyor"
-          }
-        }
-      }
-    },
-    "listening to %@": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ascolto %@"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ dinliyor"
-          }
-        }
-      }
-    },
-    "listening to the phone call": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ascolto la telefonata"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "telefon görüşmesini dinliyor"
           }
         }
       }
@@ -16639,22 +16927,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "ses"
-          }
-        }
-      }
-    },
-    "waiting for the meeting app's audio": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "in attesa dell’audio dell’app di riunione"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "toplantı uygulamasının sesi bekleniyor"
           }
         }
       }

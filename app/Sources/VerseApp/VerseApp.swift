@@ -139,6 +139,12 @@ struct IdleMenuSection: View {
             .disabled(sim.running || controller.stopping)
         Divider()
         SessionSubmenu(controller: controller, selector: selector, picker: picker.capped(selected: controller.settings.sessionName))
+        if let session = picker.asksCallType {
+            Menu {
+                Button { controller.setCallType(.interview, of: session) } label: { Text("Interview", bundle: L10n.bundle) }
+                Button { controller.setCallType(.work, of: session) } label: { Text("Work", bundle: L10n.bundle) }
+            } label: { Text("Interview or work?", bundle: L10n.bundle) }
+        }
         AudioSourceSubmenu(controller: controller)
         switch controller.calendarNudge {
         case .turnOn?:
@@ -202,6 +208,21 @@ struct AudioSourceSubmenu: View {
     }
 }
 
+/// What kind of call the running one is. Nothing is checked while nobody has said.
+struct CallTypeSubmenu: View {
+    @ObservedObject var controller: VerseController
+
+    var body: some View {
+        Menu {
+            Picker(selection: Binding<CallType?>(get: { controller.callType }, set: { if let type = $0 { controller.chooseCallType(type) } })) {
+                ForEach(CallType.allCases, id: \.self) { Text(verbatim: $0.label).tag(CallType?.some($0)) }
+            } label: { Text("Kind of call", bundle: L10n.bundle) }
+            .pickerStyle(.inline)
+        } label: { Text("Kind of call", bundle: L10n.bundle) }
+        .disabled(controller.stopping)
+    }
+}
+
 /// Running: the call and what can be done to it. The answer keys are written in the labels (they are global hot keys, not
 /// menu shortcuts: a menu shortcut would only work while the menu is open).
 struct RunningMenuSection: View {
@@ -226,6 +247,7 @@ struct RunningMenuSection: View {
         Button { controller.markAnswer(.bad) } label: { Text("Mark the answer bad \("⌥⌘↓")", bundle: L10n.bundle) }
             .disabled(controller.stopping)
         Divider()
+        CallTypeSubmenu(controller: controller)
         AudioSourceSubmenu(controller: controller)
         if prompter.isOpen {
             Button { prompter.send(.toggle) } label: {

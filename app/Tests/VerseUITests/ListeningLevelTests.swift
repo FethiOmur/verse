@@ -20,7 +20,7 @@ final class ListeningLevelTests: XCTestCase {
     func testLabelSwitchesOnWithTheFirstLevelAboveSilenceAndBeforeAnyText() {
         let c = Clock()
         let m = ready(c)
-        XCTAssertEqual(m.state.startup?.title, "Ready · mara-northwindlabs")
+        XCTAssertEqual(m.state.startup?.title, "Listening · mara-northwindlabs")
         m.apply(level(nil)); c.t += 0.1
         m.apply(level(-70)); c.t += 0.1
         XCTAssertEqual(m.state.startup?.phase, .ready, "digital silence and a quiet room do not count")
@@ -28,7 +28,7 @@ final class ListeningLevelTests: XCTestCase {
         XCTAssertEqual(m.state.startup?.phase, .listening)
         XCTAssertEqual(m.state.startup?.title, "Listening · mara-northwindlabs")
         XCTAssertEqual(m.state.startup?.transcribing, false, "no text yet")
-        XCTAssertEqual(m.state.startup?.subtitle, "hearing Comet")
+        XCTAssertEqual(m.state.startup?.readiness.transcript, .waiting)
     }
 
     func testTranscribingIsItsOwnSignalThatFollowsTheText() {
@@ -38,7 +38,7 @@ final class ListeningLevelTests: XCTestCase {
         m.apply(.outbound(obj(["type": "partial", "turn_id": "r1", "speaker": "remote", "text": "hello", "cue": false, "t_audio_end": 1.0, "dir": "to_brain"])))
         XCTAssertEqual(m.state.startup?.phase, .listening)
         XCTAssertEqual(m.state.startup?.transcribing, true)
-        XCTAssertEqual(m.state.startup?.subtitle, "hearing Comet · transcribing")
+        XCTAssertEqual(m.state.startup?.readiness.transcript, .on)
     }
 
     func testMyOwnLevelNeverSwitchesTheLabel() {

@@ -55,7 +55,8 @@ public final class VerseController: ObservableObject {
     /// Anytime calls: how the running (or last) session was started. UI hooks; the island and menu read them.
     @Published public private(set) var route: AudioRoute = .meeting
     @Published public private(set) var sessionMode: SessionMode = .prepared
-    /// The language the running session listens in.
+    /// What kind of call the running (or last) session is; nil: a prepared one whose type nobody has chosen yet.
+    @Published public private(set) var callType: CallType?
     /// The language the recognizers run in now ("en", "it" or "tr"; with `autoLanguage`, the one AUTO picked).
     @Published public private(set) var callLanguage = "en"
     /// The interim AUTO language mode is on for the running call (spec 2.5): the call follows the spoken language.
@@ -95,6 +96,8 @@ public final class VerseController: ObservableObject {
     private var answersOff: Date?
     private var runSessionDir: URL?
     private var runWasFake = false
+    /// The last change of the call's type on its way to the runner; the next one waits for it.
+    private var callTypeTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
     /// Settings > Testing's "Play as remote…": the file is the remote channel and the microphone stays "me". Cleared when the run
     /// ends.
@@ -243,7 +246,40 @@ public final class VerseController: ObservableObject {
         return SessionPickerModel.build(now: clock(), sessions: sessions, upcoming: selector.upcoming, matches: selector.matches,
                                         target: selector.target, selected: settings.sessionName, manual: selector.manual,
                                         sidecars: info.sidecars, createdAt: info.createdAt, preparing: autoPrep.inFlight,
+                                        callTypeOpen: !settings.sessionName.isEmpty && knownCallType(of: settings.sessionName) == nil,
                                         calendar: calendar)
+    }
+
+    // MARK: kind of call
+
+    /// The type of a session that is not running: the stored one, else that of the last session of its series.
+    func knownCallType(of session: String) -> CallType? {
+        CallFile.type(in: SessionCatalog.url(session, root: sessionsRoot)) ?? SessionSeries.callType(for: session, root: sessionsRoot)
+    }
+
+    /// He answered "Interview or work?" for a session that is not running. Kept in its `call.json`, so each session asks once.
+    public func setCallType(_ type: CallType, of session: String) {
+        guard sessions.contains(session) else { return }
+        objectWillChange.send()
+        if !CallFile.save(type, in: SessionCatalog.url(session, root: sessionsRoot)) { log("call type of \(session) could not be saved") }
+    }
+
+    /// He said what kind of call the running one is, or changed it. It counts from the next turn on.
+    public func chooseCallType(_ type: CallType) {
+        guard running, !stopping, type != callType, let r = runner, let dir = runSessionDir else { return }
+        log("call type \(callType?.rawValue ?? "open") → \(type.rawValue)")
+        if !CallFile.save(type, in: dir) { log("the call type could not be saved") }
+        // The answer to a rehearsal's question holds for the session, not only for its temporary copy.
+        if let rehearsal { CallFile.save(type, in: rehearsal.original) }
+        GeneralPrep.callTypeChanged(to: type, in: dir, root: sessionsRoot, use: settings.useGeneralPrep,
+                                    personaOn: OwnerProfile.current.personaURL != nil)
+        callType = type
+        overlay.bank = BankOpener.load(sessionDir: dir)
+        overlay.callTypeChosen(type)
+        callTypeTask = Task { [previous = callTypeTask] in
+            await previous?.value
+            await r.setCallType(type)
+        }
     }
 
     /// The calendar row of the menu and Home (G2): Turn on, or permission missing.
@@ -518,7 +554,7 @@ public final class VerseController: ObservableObject {
         let autoRoute = routeChoice == nil
         do {
             let plan = try QuickStart.plan(choice: choice, now: now, facts: routeFacts(), lang: settings.defaultCallLanguage,
-                                           root: sessionsRoot, routeOverride: routeChoice, useGeneralPrep: settings.useGeneralPrep)
+                                           root: sessionsRoot, routeOverride: routeChoice)
             routeChoice = nil
             refreshSessions()
             if plan.mode == .prepared { settings.sessionName = plan.session }
@@ -548,6 +584,9 @@ public final class VerseController: ObservableObject {
             if let launchOverride { launchOverride(request); return }
         }
         let dir = rehearsalRun?.workspace ?? SessionCatalog.url(name, root: sessionsRoot)
+        // A prepared session without a type takes the one of its series; without one it starts all the same, and the start panel asks.
+        if mode == .prepared, CallFile.type(in: dir) == nil, let known = knownCallType(of: name) { CallFile.save(known, in: dir) }
+        let type = CallType.running(sessionDir: dir, mode: mode)
         // Auto starts in the session's prepared language (else English) and lets the call's own speech pick it from then on; the
         // cards follow the call's dominant language, which starts there too (owner decisions 7 and 8).
         let start = CallLanguage.start(requested: requested, prepared: CallLanguage.prepared(sessionDir: dir))
@@ -564,7 +603,7 @@ public final class VerseController: ObservableObject {
         }
         rehearsalRun?.feed.apply(to: &o)
         rehearsal = rehearsalRun
-        log("start session=\(name) lang=\(lang) mode=\(mode.rawValue) route=\(route.rawValue) me=\(o.me != nil) fake=\(fakeBrain) file=\(rehearsalRun == nil ? testFile ?? "-" : "-") rehearsal=\(rehearsalRun != nil) live_seconds=\(o.seconds.map { String(Int($0)) } ?? "file")")
+        log("start session=\(name) call=\(type?.rawValue ?? "open") lang=\(lang) mode=\(mode.rawValue) route=\(route.rawValue) me=\(o.me != nil) fake=\(fakeBrain) file=\(rehearsalRun == nil ? testFile ?? "-" : "-") rehearsal=\(rehearsalRun != nil) live_seconds=\(o.seconds.map { String(Int($0)) } ?? "file")")
         o.sink = { [weak self] e in
             // One FIFO hop to the main thread keeps the runner's order.
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.handle(e) } }
@@ -576,7 +615,8 @@ public final class VerseController: ObservableObject {
         overlay.bank = BankOpener.load(sessionDir: dir)
         overlay.config = settings.overlayConfig
         overlay.sessionStarting(lang: lang, session: name, app: route == .meeting && rehearsalRun == nil ? Self.meetingAppName() : nil,
-                                route: anytimeStart ? route : nil, unprepared: mode == .unprepared, auto: auto)
+                                route: anytimeStart ? route : nil, unprepared: mode == .unprepared, auto: auto,
+                                callType: type, asksCallType: type == nil)
         overlay.setCallCue(CallCue.load(sessionDir: dir))
         overlay.startClock()
         runner = r
@@ -593,6 +633,7 @@ public final class VerseController: ObservableObject {
         // The second model of a room call is for the meeting route, which only an automatic pick moves to.
         if live, lang == "en" { loadRecognizers(route == .room && !autoRoute ? 1 : 2) }
         sessionMode = mode
+        callType = type
         callLanguage = lang
         autoLanguage = auto
         meLayer = nil
@@ -841,6 +882,7 @@ public final class VerseController: ObservableObject {
     private func startChip(_ action: StartChipAction) {
         switch action {
         case .cycleRoute: chooseRoute(StartRoutes.next(after: route))
+        case .callType(let type): chooseCallType(type)
         }
     }
 

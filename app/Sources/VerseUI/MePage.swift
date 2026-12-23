@@ -51,6 +51,8 @@ struct MePage: View {
             HomeSectionHeader("General prep")
             HomeGroup {
                 HomeRow("General prep", verbatimDetail: generalPrepText) { EmptyView() }
+                HomeRowDivider()
+                HomeRow("Work notes", verbatimDetail: workNotesText) { EmptyView() }
             }
 
             if let persona { PersonaMeSection(persona: persona, controller: controller) }
@@ -99,7 +101,16 @@ struct MePage: View {
         .accessibilityIdentifier("verse.home.me")
     }
 
-    /// What unprepared calls start with now: the compiled persona once it exists, else the general prep (owner decision 4).
+    /// The hand-written `work.md`, which only work calls read, and how old it is.
+    private var workNotesText: String {
+        let file = model.directory.appendingPathComponent("work.md")
+        guard let changed = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date else {
+            return L10n.tr("None yet. Work calls start with your identity card only.")
+        }
+        return L10n.tr("Read by work calls only · changed \(changed.formatted(HomeFormat.dayMonth))")
+    }
+
+    /// What unprepared interviews start with: the compiled persona once it exists, else the general prep (owner decision 4).
     private var generalPrepText: String {
         guard let current = GeneralPrep.status(root: controller.sessionsRoot, personaOn: OwnerProfile.current.personaURL != nil) else {
             return L10n.tr("Not built yet")

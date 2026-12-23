@@ -275,11 +275,11 @@ public actor TurnEngine {
 
     private var config: TurnConfig
     private var matcher: MatchCache
-    private let bank: Bank
-    private let facts: FactIndex
+    private var bank: Bank
+    private var facts: FactIndex
     /// What the session knows by name, for short noun-phrase questions ("Notice period").
-    private let terms: SessionTerms
-    private let corrector: TermCorrector
+    private var terms: SessionTerms
+    private var corrector: TermCorrector
     private var topic: TopicTrigger
     private var echo = EchoGuard()
     private var echoDrops: [EchoDrop] = []
@@ -321,16 +321,34 @@ public actor TurnEngine {
     private var quietStretches: [(start: TimeInterval, end: TimeInterval)] = []
 
     public init(config: TurnConfig, bank: Bank, facts: FactIndex) {
+        self.init(config: config, bank: bank, facts: facts, names: (bank, facts))
+    }
+
+    private init(config: TurnConfig, bank: Bank, facts: FactIndex, names: (bank: Bank, facts: FactIndex)) {
         self.config = config
         self.bank = bank
         self.matcher = MatchCache(BankMatcher(bank: bank, lang: config.lang))
         self.facts = facts
-        self.terms = SessionTerms(bank: bank, facts: facts)
-        self.corrector = TermCorrector(bank: bank, facts: facts)
+        self.terms = SessionTerms(bank: names.bank, facts: names.facts)
+        self.corrector = TermCorrector(bank: names.bank, facts: names.facts)
         self.topic = TopicTrigger(config: config, bank: bank, bankMatches: matcher, facts: facts)
     }
 
+    init(config: TurnConfig, material m: CallMaterial) {
+        self.init(config: config, bank: m.bank, facts: m.facts, names: m.names)
+    }
+
     // MARK: public API
+
+    /// The call became another kind of call: from now on it matches and shows `m`. The open turns and the numbering stay.
+    func setMaterial(_ m: CallMaterial) {
+        bank = m.bank
+        facts = m.facts
+        matcher = MatchCache(BankMatcher(bank: bank, lang: config.lang))
+        topic = TopicTrigger(config: config, bank: bank, bankMatches: matcher, facts: facts)
+        terms = SessionTerms(bank: m.names.bank, facts: m.names.facts)
+        corrector = TermCorrector(bank: m.names.bank, facts: m.names.facts)
+    }
 
     /// The brain found a prepared question in this turn with its paraphrase matcher (`bank_hit` with `via:"embed"`; the
     /// engine only knows its own n-gram hits). The turn already has a card, so it gets no more topic chips and its text

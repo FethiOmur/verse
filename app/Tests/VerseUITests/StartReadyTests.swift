@@ -32,15 +32,15 @@ final class StartReadyTests: XCTestCase {
         XCTAssertTrue(step.contains("speech"))
         m.apply(.metric(obj(["type": "metric", "stage": "session_t0", "turn_id": ""])))
         XCTAssertEqual(m.state.startup?.phase, .ready)
-        XCTAssertEqual(m.state.startup?.title, "Ready · mara-northwindlabs")
-        XCTAssertEqual(m.state.startup?.subtitle, "listening to Comet")
+        XCTAssertEqual(m.state.startup?.title, "Listening · mara-northwindlabs")
+        XCTAssertEqual(m.state.startup?.subtitle, "Answers on · Waiting for sound")
         // My own speech does not count as the meeting's audio.
         m.apply(.outbound(obj(["type": "partial", "turn_id": "m1", "speaker": "me", "text": "hi", "cue": false, "t_audio_end": 1.0, "dir": "to_brain"])))
         XCTAssertEqual(m.state.startup?.phase, .ready)
         m.apply(.outbound(obj(["type": "partial", "turn_id": "r1", "speaker": "remote", "text": "hello", "cue": false, "t_audio_end": 1.0, "dir": "to_brain"])))
         XCTAssertEqual(m.state.startup?.phase, .listening)
         XCTAssertEqual(m.state.startup?.title, "Listening · mara-northwindlabs")
-        // It stays with time passing.
+        XCTAssertEqual(m.state.startup?.subtitle, "Answers on · Transcript on")
         m.tick()
         XCTAssertNotNil(m.state.startup)
         // The first card replaces it.

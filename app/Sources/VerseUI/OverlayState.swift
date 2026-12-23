@@ -257,9 +257,17 @@ public struct OverlayState: Equatable, Sendable {
     public var card: OverlayCard?
     /// Topic chips (F4, `chip` with `kind:"topic"`) while no card is open: a slim row under the capsule.
     public var topics: [OverlayChip] = []
-    /// The start-up panel under the capsule (Starting… → Ready → Listening). nil once the first card opened or the
-    /// user collapsed it.
-    public var startup: StartupPanel?
+    /// What the start panel knows of this call. It is kept up to date for the whole call, open or not; nil when none runs.
+    public var start: StartupPanel?
+    public var startOpen = false
+    /// The start panel while it is open. It closes with the first card, a click, or by itself (`OverlayReducer.tick`).
+    public var startup: StartupPanel? {
+        get { startOpen ? start : nil }
+        set {
+            startOpen = newValue != nil
+            if let newValue { start = newValue }
+        }
+    }
     /// A practice interview is running (S4): the capsule shows its progress and the panel under it its line,
     /// controls and coach notes. nil in meetings.
     public var sim: SimOverlay?
@@ -313,6 +321,9 @@ public struct OverlayState: Equatable, Sendable {
         return keyNote?.wing
     }
 
+    /// What the capsule says about the start of the call when the start panel is closed.
+    var startWing: IslandWing? { running && !startOpen && sim == nil ? start?.wing : nil }
+
     /// What the wing says before any tag: a key's answer, else the status.
     var wing: IslandWing? {
         pressWing ?? status.map { IslandWing($0.shortTitle, tone: $0.wingTone) }
@@ -325,7 +336,7 @@ public struct OverlayState: Equatable, Sendable {
     }
 }
 
-/// The persistent panel after Start: what Verse is doing before the first question.
+/// The panel after Start: what kind of call it is and whether help is there.
 public struct StartupPanel: Equatable, Sendable {
     public enum Phase: Equatable, Sendable {
         /// Brain warming / models loading; `step` says which.
@@ -348,11 +359,15 @@ public struct StartupPanel: Equatable, Sendable {
     public var lang = "en"
     /// The interim AUTO language mode is on: `lang` is then the language it picked.
     public var autoLang = false
-    /// Listening runs but the brain is still warming up (the runner's `status warming`): no answers yet. Cleared by `ready`.
-    public var answersWarming = false
+    /// What kind of call this is; nil while it is open (`asksCallType`) or nobody says.
+    public var callType: CallType?
+    /// A prepared session whose type nobody has chosen: the panel asks.
+    public var asksCallType = false
+    /// What the line under the title says.
+    public var readiness = Readiness()
 
     public init(phase: Phase, session: String, app: String?, transcribing: Bool = false, route: AudioRoute? = nil, lang: String = "en",
-                autoLang: Bool = false) {
+                autoLang: Bool = false, callType: CallType? = nil, asksCallType: Bool = false, readiness: Readiness = Readiness()) {
         self.phase = phase
         self.session = session
         self.app = app
@@ -360,47 +375,38 @@ public struct StartupPanel: Equatable, Sendable {
         self.route = route
         self.lang = lang
         self.autoLang = autoLang
+        self.callType = callType
+        self.asksCallType = asksCallType
+        self.readiness = readiness
     }
 
     /// The start card of an anytime session (route chip) rather than the plain start-up panel.
     public var isStartCard: Bool { route != nil }
 
-    private var isStarting: Bool { if case .starting = phase { return true } else { return false } }
+    public var isStarting: Bool { if case .starting = phase { return true } else { return false } }
 
     public var title: String {
-        // Listening already runs while the brain warms up: say so instead of "Ready", until the brain is ready.
-        if answersWarming, !isStarting { return L10n.tr("Listening · answers warming up") }
-        if isStartCard {
-            switch phase {
-            case .starting: return L10n.tr("Starting…")
-            case .ready: return L10n.tr("Ready")
-            case .listening: return L10n.tr("Listening")
-            }
-        }
-        switch phase {
-        case .starting: return L10n.tr("Starting…")
-        case .ready: return L10n.tr("Ready · \(session)")
-        case .listening: return L10n.tr("Listening · \(session)")
-        }
+        if isStarting { return L10n.tr("Starting…") }
+        if let callType { return L10n.tr("Listening · \(callType.label)") }
+        // The folder of an unprepared call has a made-up name.
+        return session.isEmpty || SessionCatalog.isAdhoc(session) ? L10n.tr("Listening") : L10n.tr("Listening · \(session)")
     }
 
     public var subtitle: String {
-        switch phase {
-        case .starting(let step): return step
-        case .ready:
-            switch route {
-            case .room?: return L10n.tr("listening through the microphone")
-            case .phone?: return L10n.tr("listening to the phone call")
-            default: return app.map { L10n.tr("listening to \($0)") } ?? L10n.tr("waiting for the meeting app's audio")
-            }
-        case .listening:
-            let hearing: String
-            switch route {
-            case .room?: hearing = L10n.tr("hearing the room")
-            case .phone?: hearing = L10n.tr("hearing the call")
-            default: hearing = app.map { L10n.tr("hearing \($0)") } ?? L10n.tr("hearing the meeting")
-            }
-            return transcribing ? L10n.tr("\(hearing) · transcribing") : hearing
+        if case .starting(let step) = phase { return step }
+        return readiness.parts.map(\.text).joined(separator: " · ")
+    }
+
+    /// Something is limited, or the question is open.
+    var tone: Readiness.Tone { asksCallType ? .problem : readiness.tone }
+
+    /// What the capsule keeps saying once the panel has closed.
+    var wing: IslandWing? {
+        if asksCallType { return IslandWing(CallType.question, tone: .limited) }
+        switch readiness.answers {
+        case .notConfirmed where !isStarting: return IslandWing(L10n.tr("Not confirmed"), tone: .limited)
+        case .off: return IslandWing(L10n.tr("Transcript only"), tone: .limited)
+        default: return nil
         }
     }
 }
@@ -424,6 +430,12 @@ public struct OverlayConfig: Equatable, Sendable {
     public var audibleHold: TimeInterval = 2.5
     /// How long a "reconnected" notice stays (`OverlayStatus.reconnected`).
     public var noticeDuration: TimeInterval = 4
+    /// How long the start panel stays once everything is there, and how long when something is not. While it still waits (for the
+    /// brain, for the first sound) it stays open.
+    public var startGoodDuration: TimeInterval = 6
+    public var startProblemDuration: TimeInterval = 12
+    /// For this long after the start the pointer over the capsule brings the start panel back.
+    public var startHoverWindow: TimeInterval = 60
     /// A key press that asked for an answer says "No answer" when no line came within this many seconds.
     public var keyAnswerWait: TimeInterval = 6
     /// A continuation whose only SAY line is a bank opener waits at most this long for its own S/F answer before the opener
@@ -480,6 +492,14 @@ public struct OverlayReducer: Sendable {
     private var noticeUntil: TimeInterval?
     /// The runner's `transcription_behind` holds.
     private var transcriptBehind = false
+    /// The other side was transcribed in this call.
+    private var transcriptHeard = false
+    /// When the start panel began to say what it says now (`tone`), for closing by itself.
+    private var startToneSince: (tone: Readiness.Tone, at: TimeInterval)?
+    /// Session start, for `startHoverWindow`.
+    private var startedAt: TimeInterval = -.infinity
+    /// The pointer opened the start panel, so it closes it again.
+    private var startOpenedByPointer = false
 
     /// The answer a key press waits for.
     private struct KeyWait: Sendable {
@@ -758,6 +778,10 @@ public struct OverlayReducer: Sendable {
         failurePanel = nil
         noticeUntil = nil
         transcriptBehind = false
+        transcriptHeard = false
+        startToneSince = nil
+        startedAt = -.infinity
+        startOpenedByPointer = false
     }
 
     /// The teleprompter opened or closed. Opening it takes a nudge down (the prompter takes the island's body), and while it
@@ -814,7 +838,7 @@ public struct OverlayReducer: Sendable {
             if o[string: "stage"] == "session_t0" {
                 state.running = true
                 if state.activity == .idle || state.activity == .warming { state.activity = .listening }
-                if state.startup != nil { state.startup?.phase = .ready }
+                state.start?.phase = .ready
             }
         case .ended(let code):
             state.running = false
@@ -823,7 +847,8 @@ public struct OverlayReducer: Sendable {
             state.card = nil
             state.nudge = nil
             state.topics = []
-            state.startup = nil
+            state.startOpen = false
+            state.start = nil
             state.addresseeTag = nil
             state.tagDimmed = false
             state.remoteSpeaking = false
@@ -866,6 +891,7 @@ public struct OverlayReducer: Sendable {
             pendingContinuation = nil
             if state.activity == .thinking { state.activity = .listening }
         }
+        closeStartPanel(now: now)
         if !state.topics.isEmpty {
             state.topics.removeAll { now - (topicSeen[$0.text] ?? now) >= config.topicTimeout }
             topicSeen = topicSeen.filter { now - $0.value < config.topicTimeout }
@@ -875,14 +901,79 @@ public struct OverlayReducer: Sendable {
     /// Marks the start of a session (Start pressed): the capsule shows warming until the brain is ready, and the
     /// start-up panel stays open until the first card or until the user collapses it.
     public mutating func sessionStarting(lang: String, session: String = "", app: String? = nil, route: AudioRoute? = nil,
-                                         unprepared: Bool = false, auto: Bool = false) {
+                                         unprepared: Bool = false, auto: Bool = false, callType: CallType? = nil,
+                                         asksCallType: Bool = false, now: TimeInterval = 0) {
         reset(lang: lang)
+        startedAt = now
         state.running = true
         state.activity = .warming
         state.route = route
         state.unprepared = unprepared
         state.startup = StartupPanel(phase: .starting(step: L10n.tr("Loading speech recognition and answers")), session: session, app: app,
-                                     route: route, lang: lang, autoLang: auto)
+                                     route: route, lang: lang, autoLang: auto, callType: callType, asksCallType: asksCallType)
+    }
+
+    /// He said what kind of call this is, or changed it.
+    public mutating func callTypeChosen(_ type: CallType) {
+        state.start?.callType = type
+        state.start?.asksCallType = false
+        startToneSince = nil
+    }
+
+    /// The start panel goes by itself: soon when all is well, later when something is limited (the capsule then keeps saying it).
+    private mutating func closeStartPanel(now: TimeInterval) {
+        guard let p = state.startup, !p.isStarting, !startOpenedByPointer, state.card == nil else {
+            startToneSince = nil
+            return
+        }
+        if startToneSince?.tone != p.tone { startToneSince = (p.tone, now) }
+        guard let since = startToneSince?.at, p.tone != .waiting else { return }
+        if now - since >= (p.tone == .good ? config.startGoodDuration : config.startProblemDuration) {
+            state.startOpen = false
+            startToneSince = nil
+        }
+    }
+
+    /// The pointer rests on the capsule, or has left the island. In the first minute, and while something is limited, it shows the start
+    /// panel again for as long as it stays.
+    public mutating func pointerOver(_ over: Bool, now: TimeInterval) {
+        if over {
+            guard state.running, !state.startOpen, state.sim == nil, state.card == nil, let p = state.start,
+                  p.tone == .problem || now - startedAt < config.startHoverWindow else { return }
+            state.startOpen = true
+            startOpenedByPointer = true
+        } else if startOpenedByPointer {
+            state.startOpen = false
+            startOpenedByPointer = false
+        }
+    }
+
+    private mutating func refreshTranscript() {
+        state.start?.readiness.transcript = !failures.isEmpty ? .stopped : transcriptBehind ? .behind : transcriptHeard ? .on : .waiting
+    }
+
+    /// A request worked: the model answered.
+    private mutating func answersProven() {
+        switch state.start?.readiness.answers {
+        case .notConfirmed?, .off(.connection)?: state.start?.readiness.answers = .on
+        default: break
+        }
+    }
+
+    /// Reads what the brain says about the call's notes and the state of its first request.
+    private mutating func readReadiness(_ o: [String: JSONValue]) {
+        if let notes = CallNotes(brain: o) { state.start?.readiness.notes = .loaded(notes) }
+        switch o.type {
+        case "delta": answersProven()
+        case "metric":
+            if let stage = o[string: "stage"], stage == "keepalive" || stage == "rewarm" { answersProven() }
+        case "status" where o[string: "state"] == "ready":
+            // `ready` without `degraded` also comes later in a call, about something else: it proves nothing about a request that failed.
+            if o[bool: "degraded"] == true { state.start?.readiness.answers = .notConfirmed }
+        case "notice" where o[string: "kind"] == "me_missing":
+            state.start?.readiness.notes = .profileMissing
+        default: break
+        }
     }
 
     /// A mid-call route or language switch: the labels follow, nothing else moves. The open card, the topic chips and what the
@@ -890,15 +981,14 @@ public struct OverlayReducer: Sendable {
     public mutating func listeningChanged(route: AudioRoute, lang: String, app: String?, auto: Bool? = nil) {
         state.route = route
         state.lang = lang
-        guard state.startup != nil else { return }
-        state.startup?.route = route
-        state.startup?.lang = lang
-        if let auto { state.startup?.autoLang = auto }
-        state.startup?.app = app
+        state.start?.route = route
+        state.start?.lang = lang
+        if let auto { state.start?.autoLang = auto }
+        state.start?.app = app
     }
 
     /// The user collapsed the open panel or card (click on the capsule). A nudge goes with it; when the nudge was the body
-    /// (no card open), that click closes only the nudge.
+    /// (no card open), that click closes only the nudge. A click on the bare capsule of a call opens the start panel.
     public mutating func collapse() {
         let hadNudge = state.nudge != nil
         state.nudge = nil
@@ -912,7 +1002,9 @@ public struct OverlayReducer: Sendable {
             state.topics = []
             topicSeen = [:]
         } else {
-            state.startup = nil
+            state.startOpen = !state.startOpen && state.running && state.sim == nil && state.start != nil
+            startOpenedByPointer = false
+            startToneSince = nil
         }
     }
 
@@ -965,21 +1057,32 @@ public struct OverlayReducer: Sendable {
         switch st {
         case "warming":
             state.activity = .warming
-            if state.startup != nil { state.startup?.answersWarming = true }
+            state.start?.readiness.answers = .warming
         case "ready":
-            state.startup?.answersWarming = false
-            if case .starting? = state.startup?.phase { state.startup?.phase = .starting(step: L10n.tr("Answers ready · starting speech recognition")) }
+            if state.start?.readiness.answers != .notConfirmed { state.start?.readiness.answers = .on }
+            if state.start?.isStarting == true { state.start?.phase = .starting(step: L10n.tr("Answers ready · starting speech recognition")) }
             if state.activity == .warming || state.activity == .offline || state.activity == .idle { state.activity = .listening }
             if state.status == .offline || state.status == .rateLimited || state.status == .restarting { state.status = nil }
         case "offline":
             state.status = .offline
             state.activity = .offline
+            state.start?.readiness.answers = .off(.connection)
         case "rate_limited": state.status = .rateLimited
-        case "credit_exhausted": state.status = .creditExhausted(L10n.tr("Your Anthropic credit is used up. Add credit, then start again."))
+        case "credit_exhausted":
+            state.start?.readiness.answers = .off(.credit)
+            state.status = .creditExhausted(L10n.tr("Your Anthropic credit is used up. Add credit, then start again."))
         case "refusal": break   // the fast tiers show nothing; D still answers
-        case "restarting": state.status = .restarting
+        case "restarting":
+            state.status = .restarting
+            state.start?.readiness.answers = .warming
         case "error":
             state.status = Self.errorStatus(reason: reason, aboutCall: aboutCall)
+            switch reason {
+            case "no_api_key"?, "invalid_api_key"?: state.start?.readiness.answers = .off(.key)
+            case "no_credit"?: state.start?.readiness.answers = .off(.credit)
+            case Self.answersOffReason?: state.start?.readiness.answers = .off(.other)
+            default: break
+            }
             // A brain error in a running call (one failed request, an internal error) goes away with the next card that has
             // content. A missing or rejected key, no credit or a bad session folder stays until dismissed.
             clearableError = state.running && !Self.lastingErrorReasons.contains(reason ?? "")
@@ -1005,6 +1108,7 @@ public struct OverlayReducer: Sendable {
         case "capture_failed", "speech_failed":
             failures.insert(ChannelFailure(kind: code == "capture_failed" ? .capture : .speech, channel: channel))
             showFailures()
+            refreshTranscript()
             clearableError = false
         case "capture_recovered":
             recover(.capture, channel: channel)
@@ -1022,6 +1126,7 @@ public struct OverlayReducer: Sendable {
         transcriptBehind = on
         if on, state.running, state.status == nil { state.status = .transcriptBehind }
         if !on, state.status == .transcriptBehind { state.status = nil }
+        refreshTranscript()
     }
 
     /// The "reconnected" notice, in a running call, only where nothing else is showing (an error, a permission message, "No
@@ -1059,6 +1164,7 @@ public struct OverlayReducer: Sendable {
             key = only
         }
         guard failures.remove(key) != nil else { return }
+        refreshTranscript()
         // Only the panel the failures put up is changed; a status that replaced it since stays.
         guard let shown = failurePanel, state.status == shown else { return }
         if failures.isEmpty {
@@ -1096,14 +1202,14 @@ public struct OverlayReducer: Sendable {
             state.remoteSpeaking = speaking
             if !speaking { state.remoteBars = [0, 0, 0] }
         }
-        guard case .some(let panel) = state.startup else { return }
+        guard let panel = state.start else { return }
         if case .starting = panel.phase { return }
         if let db = remoteDbfs, db > config.audibleDbfs {
             lastAudible = now
-            if panel.phase == .ready { state.startup?.phase = .listening }
+            if panel.phase == .ready { state.start?.phase = .listening }
         } else if panel.phase == .listening, lastAudible.isFinite, now - lastAudible >= config.audibleHold {
-            state.startup?.phase = .ready
-            state.startup?.transcribing = false
+            state.start?.phase = .ready
+            state.start?.transcribing = false
         }
     }
 
@@ -1123,10 +1229,12 @@ public struct OverlayReducer: Sendable {
         if (o.type == "partial" || o.type == "turn"), Self.isOtherSide(o[string: "speaker"]), let text = o[string: "text"], !text.isEmpty {
             lastHeard = text
         }
-        if (o.type == "partial" || o.type == "turn"), Self.isOtherSide(o[string: "speaker"]), state.startup != nil {
+        if (o.type == "partial" || o.type == "turn"), Self.isOtherSide(o[string: "speaker"]), state.start != nil {
             // The meeting app's audio is being transcribed (text implies sound: the label stays on for the hold time).
-            if state.startup?.phase == .ready { state.startup?.phase = .listening }
-            if state.startup?.phase == .listening { state.startup?.transcribing = true }
+            if state.start?.phase == .ready { state.start?.phase = .listening }
+            if state.start?.phase == .listening { state.start?.transcribing = true }
+            transcriptHeard = true
+            refreshTranscript()
             lastAudible = now
         }
         guard let tid = o[string: "turn_id"] else { return }
@@ -1150,6 +1258,8 @@ public struct OverlayReducer: Sendable {
                 state.tagDimmed = true
                 return
             }
+            // No card by itself: a private call, or words from long ago (the brain has the same two rules). ⌥⌘↩ still asks for one.
+            if state.start?.callType?.hasAutomaticCards == false || (o[double: "lag_s"] ?? 0) > Self.maxLag { return }
             guard kind == "question" else {
                 // A statement or a fragment waits: the brain answers it when a prepared question matched it (its bank
                 // hit), or when it takes a statement as a question. Nothing else opens a card for it.
@@ -1243,7 +1353,8 @@ public struct OverlayReducer: Sendable {
         state.tagDimmed = false
         state.card = OverlayCard(turnID: tid, question: question)
         if state.status == .meMissing { state.status = nil }
-        state.startup = nil
+        state.startOpen = false
+        startOpenedByPointer = false
         state.topics = []
         topicSeen = [:]
         state.activity = .thinking
@@ -1304,7 +1415,11 @@ public struct OverlayReducer: Sendable {
         if state.card?.turnID == tid { refreshCard(now: now) }
     }
 
+    /// `lag_max_s` in brain/verse_brain/runtime/settings.py.
+    static let maxLag = 5.0
+
     private mutating func applyBrain(_ o: [String: JSONValue], now: TimeInterval) {
+        readReadiness(o)
         switch o.type {
         case "bank_hit":
             // The brain's paraphrase matcher (F3): shown exactly like Swift's n-gram hit.

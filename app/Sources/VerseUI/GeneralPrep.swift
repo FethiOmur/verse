@@ -1,6 +1,7 @@
 import Foundation
+import VerseTurns
 
-/// What unprepared calls start with (owner decision 4: one mechanism). Two standing folders can hold it, and only one is ever used:
+/// What unprepared interviews start with (owner decision 4: one mechanism). Two standing folders can hold it, and only one is ever used:
 ///
 /// - `sessions/persona-core`: the master persona compiled by the brain (`verse_brain/persona/compile.py`) from what he said in
 ///   his calls plus the general prep imported once. Used when the persona is on (`persona_dir` in the owner profile) and the
@@ -8,8 +9,9 @@ import Foundation
 /// - `sessions/general-core`: the hand-built general prep. Never written by Verse; the import source and the fallback while no
 ///   persona exists.
 ///
-/// "Use my general prep in unprepared calls" keeps its meaning: it means whichever of the two is current. Swift only copies the
-/// chosen folder into adhoc folders and reports its state; both folders stay out of every session list (`isGeneral`).
+/// "Use my general prep in unprepared interviews" means whichever of the two is current. An unprepared call is a work call until he says
+/// otherwise, and these answers are about his career: they are copied into its folder when he calls it an interview (`callTypeChanged`),
+/// and taken out again when he calls it something else. Both folders stay out of every session list (`isGeneral`).
 public enum GeneralPrep {
     public static let name = "general-core"
     /// The compiled persona (`COMPILED_NAME` in brain/verse_brain/persona/compile.py).
@@ -69,9 +71,26 @@ public enum GeneralPrep {
     /// The general prep only (the seed before the persona existed); kept for callers that never use the persona.
     static func seed(into dir: URL, root: URL) -> Bool { seed(into: dir, root: root, personaOn: false) == .general }
 
+    /// Gives the unprepared session folder `dir` the files that a call of this type reads. Any other folder is left alone: what he prepared
+    /// himself belongs to the session whatever kind of call it is.
+    static func callTypeChanged(to type: CallType, in dir: URL, root: URL, use: Bool, personaOn: Bool) {
+        guard let meta = AdhocMeta.read(sessionDir: dir) else { return }
+        if type == .interview {
+            guard meta.base == nil, use else { return }
+            let source = seed(into: dir, root: root, personaOn: personaOn)
+            if source != .none { AdhocMeta.setBase(source.folder, sessionDir: dir) }
+        } else if meta.base != nil {
+            // Copies of a standing prep that is still there.
+            for f in files where f != "pack.md" { try? FileManager.default.removeItem(at: dir.appendingPathComponent(f)) }
+            try? Data().write(to: dir.appendingPathComponent("pack.md"), options: .atomic)
+            AdhocMeta.setBase(nil, sessionDir: dir)
+        }
+    }
+
     private static func copy(from folder: String, into dir: URL, root: URL) -> Bool {
         let fm = FileManager.default
         let src = SessionCatalog.url(folder, root: root)
+        let hadPack = fm.fileExists(atPath: dir.appendingPathComponent("pack.md").path)
         var copied: [URL] = []
         for f in files {
             let from = src.appendingPathComponent(f), to = dir.appendingPathComponent(f)
@@ -82,6 +101,7 @@ public enum GeneralPrep {
                 copied.append(to)
             } catch {
                 for u in copied { try? fm.removeItem(at: u) }
+                if hadPack { try? Data().write(to: dir.appendingPathComponent("pack.md"), options: .atomic) }   // the brain needs the file
                 return false
             }
         }

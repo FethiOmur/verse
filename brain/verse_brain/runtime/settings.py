@@ -231,6 +231,7 @@ class Config:
     embed_head_words: int = 9
     embed_head_cap: int | None = 4
     embed_head_min_trail: int = 3      # words of the turn after a head: a head that is nearly the whole turn is a prefix of it
+    lag_max_s: float = 5.0             # `turn.lag_s`: a turn whose last word is older than this gets no card by itself
     # The me layer (docs/specs/2026-10-16-verse-anytime-calls-design.md 2.2): retrieval of chunks of his files for a remote turn
     # (same partials as the bank matcher, on the same embedding thread), and the unprepared / room / card-now rules.
     # cosine floor of a chunk. The real model's background similarity is high: on the Dana fixtures (13 chunks, 9 questions

@@ -387,6 +387,8 @@ public final class VerseRunner: @unchecked Sendable {
         /// The route and language the current brain process was started with (its `start` line), so a switch made before it
         /// was ready can be told to it when it goes live.
         var brainStartedWith: (route: AudioRoute, lang: String)?
+        /// The call type he chose while no brain was there to hear it; a brain that starts later reads it from `call.json`.
+        var untoldCallType: CallType?
         /// The turn engine of the running session, for the brain's paraphrase hits (`noteBrainBankHit`).
         var engine: TurnEngine?
         /// The session's names for the recognizers (`SessionTerms.vocabulary`, `ListenConfig.contextualStrings`).
@@ -495,17 +497,15 @@ public final class VerseRunner: @unchecked Sendable {
             turnCfg.roomMode = true
             turnCfg.roomAuto = o.roomAuto
         }
-        let bank: Bank, facts: FactIndex
+        let material: CallMaterial
         do {
-            bank = try Bank.load(sessionDir: o.sessionDir)
-            // The permanent profile's numbers (`me.facts.jsonl`) join the session's own facts for chips and grounding.
-            facts = try FactIndex.load(sessionDir: o.sessionDir, meFacts: o.me.map { URL(fileURLWithPath: $0.facts) })
+            material = try loadMaterial(CallType.running(sessionDir: o.sessionDir, mode: o.mode))
         } catch {
             log("cannot read the session folder: \(error)")
             return 2
         }
-        let engine = TurnEngine(config: turnCfg, bank: bank, facts: facts)
-        let vocabulary = SessionTerms.vocabulary(bank: bank, facts: facts)
+        let engine = TurnEngine(config: turnCfg, material: material)
+        let vocabulary = SessionTerms.vocabulary(bank: material.names.bank, facts: material.names.facts)
         state.withLock { $0.engine = engine; $0.vocabulary = vocabulary }
         openTranscript()
 
@@ -1013,6 +1013,24 @@ public final class VerseRunner: @unchecked Sendable {
         sendControl(.cardMark(card: card, mark: mark, turn: turn, question: question))
     }
 
+    private func loadMaterial(_ type: CallType?) throws -> CallMaterial {
+        try CallMaterial.load(sessionDir: options.sessionDir, meFacts: options.me.map { URL(fileURLWithPath: $0.facts) }, type: type)
+    }
+
+    /// The running call is of this type from now on; its folder already says so. Told to the brain, now or when it is there again.
+    public func setCallType(_ type: CallType) async {
+        if let engine = state.withLock({ $0.engine }) {
+            do { await engine.setMaterial(try loadMaterial(type)) } catch { log("cannot read the session folder again: \(error)") }
+        }
+        brainSendLock.withLock {
+            let brain: BrainProcess? = state.withLock { s in
+                if s.phase != .running { s.untoldCallType = type }
+                return s.phase == .running ? s.brain : nil
+            }
+            brain?.send(BrainCommand.setCallType(type).jsonLine())
+        }
+    }
+
     /// Turns the interim AUTO language mode on or off while the call runs. Off pins the current language (the controller pins
     /// the one a chip names with `switchListening` right after).
     public func setAutoLanguage(_ on: Bool) { state.withLock { $0.autoLang = on } }
@@ -1212,6 +1230,8 @@ public final class VerseRunner: @unchecked Sendable {
         }
         if w.lang != s.lang { out.append(.setLanguage(s.lang)) }
         s.brainStartedWith = (s.route, s.lang)
+        if let t = s.untoldCallType { out.append(.setCallType(t)) }
+        s.untoldCallType = nil
         return out
     }
 

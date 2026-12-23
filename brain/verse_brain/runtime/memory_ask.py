@@ -293,7 +293,8 @@ class MemoryAskRuntime(AskRuntime):
         about = None
         me = load_me(msg.get("me")) if msg.get("me") else None
         if me is not None:
-            about = priorities_first(me.core)
+            # The questions span calls of every kind, so the profile is the one that fits all of them: without LOOKING FOR and pay.
+            about = priorities_first(me.for_call(None).core)
         infos = self.index.sessions(self.scope)
         self.grounding = render_catalog(owner=self.owner, infos=infos, about=about)
         self.tokens = await self._count(self.grounding)

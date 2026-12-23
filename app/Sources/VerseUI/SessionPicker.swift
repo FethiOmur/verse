@@ -10,6 +10,7 @@ import VerseMeet
 ///   the event's title and date (its `event.json`), others by their folder name.
 /// - The selected row carries why it is selected: "(next meeting)" when it is the target meeting's session, "(chosen)" for a live
 ///   manual pick.
+/// - `asksCallType`: the selected session when nobody has said what kind of call it is; both places then ask, with two buttons.
 /// - The target meeting without a session gets a line of its own: "Next: <title> <time> — not prepared" (or "— preparing…").
 public struct SessionPickerModel: Equatable, Sendable {
     public enum Mark: Equatable, Sendable {
@@ -45,6 +46,7 @@ public struct SessionPickerModel: Equatable, Sendable {
     public var nextMeetings: [Row]
     public var others: [Row]
     public var notPrepared: NotPrepared?
+    public var asksCallType: String?
 
     public var rows: [Row] { nextMeetings + others }
 
@@ -53,7 +55,8 @@ public struct SessionPickerModel: Equatable, Sendable {
 
     public static func build(now: Date, sessions: [String], upcoming: [MeetingEvent], matches: [String: SessionMatch],
                              target: MeetingEvent?, selected: String, manual: ManualChoice?, sidecars: [String: EventSidecar],
-                             createdAt: [String: Date], preparing: Set<String>, calendar: Calendar = .current) -> SessionPickerModel {
+                             createdAt: [String: Date], preparing: Set<String>, callTypeOpen: Bool = false,
+                             calendar: Calendar = .current) -> SessionPickerModel {
         let exists = Set(sessions)
         let targetSession = target.flatMap { matches[$0.occurrenceKey]?.session }.flatMap { exists.contains($0) ? $0 : nil }
         func mark(_ s: String) -> Mark? {
@@ -81,7 +84,8 @@ public struct SessionPickerModel: Equatable, Sendable {
                                       label: busy ? L10n.tr("Next: \(t.title) \(when) — preparing…")
                                                   : L10n.tr("Next: \(t.title) \(when) — not prepared"))
         }
-        return SessionPickerModel(nextMeetings: next, others: others, notPrepared: notPrepared)
+        return SessionPickerModel(nextMeetings: next, others: others, notPrepared: notPrepared,
+                                  asksCallType: callTypeOpen && exists.contains(selected) ? selected : nil)
     }
 
     /// "Today 14:00", "Tomorrow 09:30", "Wed 26 Nov 10:00" (relative to `now`, in `calendar`'s time zone).

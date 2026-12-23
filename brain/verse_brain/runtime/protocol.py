@@ -23,6 +23,13 @@ IN_TYPES = {"start", "partial", "turn", "bank_hit", "control"}
 # `card_now`, `lang` (with `lang`) and `route` (with `route`, optional `room_auto` and `follow`: the route of the running call
 # changed, the session goes on). Brain -> Swift: `notice{kind:"me_conflicts",items}` and `notice{kind:"me_missing"}`,
 # `status ready` gains `me:{tokens,built_at}|null`, metric stages `me_retrieval` and `card_now`.
+# Kind of call, additive. The type is in the session's call.json (runtime/call.py), read at `start`. Swift -> brain:
+# `control{action:"call_type",call_type:"interview"|"work"|"private"}`: he chose or changed it in the running call. The brain reads the
+# session folder again (an unprepared call that became an interview just got the standing prep) and answers with the metric stage
+# `call_type`, which carries the same `call_type`, `me` and `notes` as `ready`. Brain -> Swift: `ready` gains `call_type` (null: not
+# chosen yet), `notes{title,answers}` or null (no prep in this call; title "" is the standing prep), `work_notes` (work.md is loaded) and,
+# with `degraded`, `reason`. A remote `turn` may carry `lag_s`, the age of its last word when it was sent: above
+# settings.Config.lag_max_s it gets no card by itself.
 # AUTO language (owner decisions 7 and 8, runtime/lang.py), additive. Swift -> brain: `start.lang_auto` (bool; absent = off: each
 # card follows its turn's `lang`, as before), `start.lang_hint` (where the dominant language begins: the session's prepared
 # language; absent = `start.lang`) and `control{action:"lang_auto",on}`. In AUTO the cards follow the call's dominant language.
@@ -322,6 +329,23 @@ def load_session(session_dir: str | Path) -> Session:
     from .call import load_call
 
     return Session(p, pack, bank, meta, _read_brief(p), load_call(p))
+
+
+def notes_title(folder: Path) -> str:
+    """What the prepared notes of a session are called: the title of its note, else of its calendar event, else the folder name."""
+    try:
+        with (folder / "note.md").open(encoding="utf-8") as f:
+            for ln in f:
+                if ln.startswith("# ") and ln[2:].strip():
+                    return ln[2:].strip()
+    except (OSError, UnicodeDecodeError):
+        pass
+    try:
+        event = json.loads((folder / "event.json").read_text(encoding="utf-8"))
+        title = event.get("title") if isinstance(event, dict) else None
+    except (OSError, UnicodeDecodeError, ValueError):
+        title = None
+    return title.strip() if isinstance(title, str) and title.strip() else folder.name
 
 
 def _read_brief(folder: Path) -> str:

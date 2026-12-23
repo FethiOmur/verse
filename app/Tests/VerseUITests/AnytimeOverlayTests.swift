@@ -169,12 +169,9 @@ final class AnytimeOverlayTests: XCTestCase {
         XCTAssertEqual(p.title, "Starting…")
         var ready = p
         ready.phase = .ready
-        XCTAssertEqual(ready.title, "Ready", "no folder name on the start card")
-        XCTAssertEqual(ready.subtitle, "listening through the microphone")
-        ready.phase = .listening
-        XCTAssertEqual(ready.subtitle, "hearing the room")
-        ready.transcribing = true
-        XCTAssertEqual(ready.subtitle, "hearing the room · transcribing")
+        XCTAssertEqual(ready.title, "Listening", "no folder name on the start card")
+        ready.callType = .work
+        XCTAssertEqual(ready.title, "Listening · Work")
     }
 
     func testAMeetingStartedTheOldWayKeepsThePlainPanel() {
@@ -186,8 +183,7 @@ final class AnytimeOverlayTests: XCTestCase {
         XCTAssertNil(m.state.route)
         var ready = p
         ready.phase = .ready
-        XCTAssertEqual(ready.title, "Ready · mara-northwindlabs")
-        XCTAssertEqual(ready.subtitle, "listening to Comet")
+        XCTAssertEqual(ready.title, "Listening · mara-northwindlabs")
     }
 
     /// A route or language switch in the middle of a call (anytime-swap) moves the labels only: the open card stays.
@@ -233,7 +229,8 @@ final class AnytimeOverlayTests: XCTestCase {
         var seen: [StartChipAction] = []
         m.startChipActions = { seen.append($0) }
         m.startChipAction(.cycleRoute)
-        XCTAssertEqual(seen, [.cycleRoute], "the route chip is the only start-card chip action")
+        m.startChipAction(.callType(.interview))
+        XCTAssertEqual(seen, [.cycleRoute, .callType(.interview)])
     }
 
     func testTheRouteChipCyclesThroughWhatCanRun() {

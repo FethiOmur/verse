@@ -63,12 +63,12 @@ public struct OverlayNudge: Equatable, Sendable {
 
 // MARK: - Views
 
-/// The amber "CUE" label: the caption type in the amber of the status dots.
+/// The "CUE" label, in the ink of a caption: amber in the island means that something is wrong.
 private struct NudgeLabel: View {
     var body: some View {
         Text("CUE", bundle: .module)
             .font(VT.Font.caption)
-            .foregroundStyle(VT.amber)
+            .foregroundStyle(VT.Island.tertiary)
     }
 }
 

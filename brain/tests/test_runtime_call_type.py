@@ -1,0 +1,288 @@
+"""What a call may read, by its type (runtime/call.py `LOADS`), checked on the requests that would be sent: the live tiers, Ask this
+meeting and the memory Ask. The rule that matters: what he wants next and what he earns is in no request but an interview's.
+
+The person, the figures and the companies are invented."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from test_runtime_helpers import FIX, partial, settle, turn
+from test_runtime_me import bytes_of, lib_ready, make, me_spec, run, session_dir, start
+from test_runtime_memory_ask import idx  # noqa: F401 - fixture
+
+from verse_brain.runtime.ask import AskRuntime, FakeAskClient
+from verse_brain.runtime.call import LOADS, resolve_call_type
+from verse_brain.runtime.me import identity_only, is_wish, load_me, read_work_notes, without_wishes
+from verse_brain.runtime.memory_ask import MemoryAskRuntime
+from verse_brain.runtime.protocol import ListEmitter, parse_line
+
+CORE = """## WHO I AM
+[m001] Backend engineer who likes small services. | file:dana.md#L3
+[m002] Languages: Portuguese native, English C1 | alex-rivera
+[m003] Current job: Engineer at Larkspur Health | alex-rivera
+[m004] Contract: permanent, 61,000 euros a year gross | alex-rivera
+## PROJECTS
+[m201] Harbor Ledger | Payments reconciliation service | led it | Python | 41,000 payments a month | file:dana.md#L13
+[m202] Left Northwind because the salary promised was not paid. | file:dana.md#L14
+## NUMBERS
+[m401] number | Harbor Ledger processed about 41,000 payments a month. | 41000 | file:dana.md#L13
+## LOOKING FOR
+[m601] Open to a move to Porto. | file:dana.md#L28
+[m602] Wants 75K and more ownership. | file:dana.md#L29
+## ALEX RIVERA'S NOTES
+[m701] Lead with Harbor Ledger when asked about my work. | alex-rivera
+"""
+WORK = "# Work notes\n\n## Facts\n- Ines owns the billing service.\n<!-- not for the model: ask Ines first -->\n"
+LIBRARY = [{"id": "c1a0001", "ref": "file:dana.md", "source": "dana.md", "heading": "Projects", "text": "Harbor Ledger reconciles payments."},
+           {"id": "c1a0002", "ref": "file:dana.md", "source": "dana.md", "heading": "Open questions", "text": "Asked for 75K at Quayside."},
+           {"id": "c1a0003", "ref": "file:dana.md", "source": "dana.md", "heading": "Interviews so far", "text": "Quayside, second round."}]
+PACK = "## QUESTION BANK\n[b001] Q (en): What is the Lantern plan?\nSAY: Lantern goes live in March.\n"
+
+WISHES = ("Porto", "75K", "61,000", "salary", "Quayside")          # what he wants next and what he earns
+CAREER = ("Harbor Ledger", "small services")
+WORK_LINE = "Ines owns the billing service."
+
+
+@pytest.fixture
+def profile(tmp_path) -> Path:
+    d = tmp_path / "profile"
+    d.mkdir()
+    (d / "me.md").write_text(CORE, encoding="utf-8")
+    (d / "me.library.jsonl").write_text("".join(json.dumps(r) + "\n" for r in LIBRARY), encoding="utf-8")
+    (d / "me.facts.jsonl").write_text(json.dumps({"id": "m401", "kind": "number", "text": "Harbor Ledger payments a month", "value": "41000"}) + "\n")
+    (d / "work.md").write_text(WORK, encoding="utf-8")
+    return d
+
+
+def held(text: str, words) -> list[str]:
+    return [w for w in words if w in text]
+
+
+async def ask_live(tmp_path, profile, sdir, **extra):
+    b, t, em, _ = make(tmp_path)
+    await start(b, sdir, me=me_spec(profile), **extra)
+    if b.lib is not None:
+        await lib_ready(b)
+    await b.handle({"type": "partial", "turn_id": "r1", "speaker": "remote", "text": "how do you reconcile the payments", "cue": True, "t_audio_end": 0.0})
+    await turn(b, "r1", "how do you reconcile the payments in that project?", kind="question")
+    await settle(b)
+    return b, t, em
+
+
+# ---------------------------------------------------------------- the type of a session
+@pytest.mark.parametrize("raw, unprepared, want", [
+    ({"call_type": "interview"}, True, "interview"), ({"call_type": "private"}, False, "private"), ({"call_type": "work"}, False, "work"),
+    (None, True, "work"), (None, False, None), ({"call_type": "career"}, False, None), ({"call_type": "career"}, True, "work"),
+    ({"call_type": 3}, False, None), ({"card_lines": 2}, False, None), ("broken", False, None),
+])
+def test_an_unprepared_call_is_work_and_a_prepared_one_is_never_work_by_itself(tmp_path, raw, unprepared, want):
+    if raw is not None:
+        (tmp_path / "call.json").write_text(json.dumps(raw) if raw != "broken" else "{no", encoding="utf-8")
+    assert resolve_call_type(tmp_path, unprepared) == want
+
+
+# ---------------------------------------------------------------- the live requests
+@pytest.mark.parametrize("call_type, unprepared, career, wishes, work, bank", [
+    ("interview", False, True, True, False, True), ("interview", True, True, True, False, True),
+    ("work", False, False, False, True, True), ("work", True, False, False, True, False), (None, True, False, False, True, False),
+    ("private", False, False, False, False, True), ("private", True, False, False, False, False),
+    (None, False, True, False, False, True),
+])
+def test_every_request_of_a_call_holds_only_what_its_type_may_read(tmp_path, profile, call_type, unprepared, career, wishes, work, bank):
+    sdir = session_dir(tmp_path, PACK, call_type=call_type)
+
+    async def go():
+        b, t, em = await ask_live(tmp_path, profile, sdir, mode="unprepared" if unprepared else "prepared")
+        await b.handle({"type": "control", "action": "card_now"})       # the only card of a private call
+        await settle(b)
+        return b, t, em
+
+    b, t, em = run(go())
+    assert [c for c in t.calls if c.route in ("F", "S")], "no request was built"
+    for c in t.calls:
+        text = bytes_of(c.request)
+        assert "Portuguese native" in text                                # the identity card is always there
+        assert bool(held(text, CAREER)) == career
+        assert (WORK_LINE in text) == work and "not for the model" not in text
+        assert ("Lantern goes live in March" in text) == bank
+        if not wishes:
+            assert held(text, WISHES) == [], (call_type, c.route)
+    if wishes:
+        assert held(bytes_of(t.calls[0].request), ("Porto", "61,000", "salary")) == ["Porto", "61,000", "salary"]
+    ready = em.of("status", state="ready")[0]
+    assert ready["call_type"] == ("work" if unprepared and call_type is None else call_type)
+    assert ready["work_notes"] is work and (ready["notes"] is not None) == bank
+
+
+def test_only_an_interview_searches_his_files(tmp_path, profile):
+    async def chunks(call_type, mode="prepared"):
+        b, _, _, _ = make(tmp_path)
+        await start(b, session_dir(tmp_path, PACK, call_type=call_type), me=me_spec(profile), mode=mode)
+        return [c.id for c in b.lib.layer.chunks] if b.lib is not None else []
+
+    assert run(chunks("interview")) == ["c1a0001", "c1a0002", "c1a0003"]
+    assert run(chunks(None)) == run(chunks("work")) == run(chunks("private")) == run(chunks(None, "unprepared")) == []
+
+
+def test_only_calls_that_read_the_career_profile_report_conflicts_with_it(tmp_path, profile):
+    pack = PACK + "## FACTS\n[f001] number | Harbor Ledger payments a month | 52000 | prep:L4\n"
+
+    async def go(call_type):
+        b, _, em, _ = make(tmp_path)
+        await start(b, session_dir(tmp_path, pack, call_type=call_type), me=me_spec(profile))
+        return em.of("notice", kind="me_conflicts")
+
+    assert run(go("interview")) and not run(go("work"))
+
+
+# ---------------------------------------------------------------- the type is chosen during the call
+def test_choosing_interview_in_an_unprepared_call_brings_the_profile_and_the_standing_prep(tmp_path, profile):
+    sdir = session_dir(tmp_path, call_type=None)
+
+    async def go():
+        b, t, em = await ask_live(tmp_path, profile, sdir, mode="unprepared")
+        before = len(t.calls)
+        (sdir / "pack.md").write_text(PACK, encoding="utf-8")          # the app copies the standing prep, then tells the brain
+        await b.handle(parse_line(json.dumps({"type": "control", "action": "call_type", "call_type": "interview"})))
+        await turn(b, "r2", "what would you like to do next in your career?", kind="question")
+        await settle(b)
+        await b.handle({"type": "control", "action": "call_type", "call_type": "work"})
+        n = len(t.calls)
+        await turn(b, "r3", "and who looks after the billing service today?", kind="question")
+        await settle(b)
+        return t.calls[:before], t.calls[before:n], t.calls[n:], em
+
+    work, interview, again, em = run(go())
+    assert all(held(bytes_of(c.request), (*CAREER, *WISHES)) == [] for c in [*work, *again])
+    assert interview and all("Porto" in bytes_of(c.request) and "Lantern goes live" in bytes_of(c.request) for c in interview)
+    assert again and all("Lantern goes live" not in bytes_of(c.request) and WORK_LINE in bytes_of(c.request) for c in again)
+    assert "how do you reconcile" in bytes_of(interview[0].request)      # the call itself goes on
+    told = em.of("metric", stage="call_type")
+    assert [m["call_type"] for m in told] == ["interview", "work"] and told[0]["notes"] == {"title": "", "answers": 0}
+
+
+def test_an_unknown_or_repeated_choice_changes_nothing(tmp_path, profile):
+    async def go():
+        b, _, em, _ = make(tmp_path)
+        await start(b, session_dir(tmp_path, PACK, call_type="work"), me=me_spec(profile))
+        for v in ("work", "career", None, 4):
+            await b.handle({"type": "control", "action": "call_type", "call_type": v})
+        return b, em
+
+    b, em = run(go())
+    assert b.call_type == "work" and em.of("metric", stage="call_type") == []
+
+
+# ---------------------------------------------------------------- no card by itself
+def test_a_private_call_answers_only_on_the_key(tmp_path, profile):
+    async def go():
+        b, t, em, _ = make(tmp_path)
+        await start(b, session_dir(tmp_path, bank=True, call_type="private"), me=me_spec(profile))
+        base = len(t.calls)
+        await partial(b, "r1", "can you tell me how Lantern handled bad invoices")
+        await asyncio.sleep(0.05)
+        await turn(b, "r1", "can you tell me how Lantern handled bad invoices?", kind="question")
+        await b.handle({"type": "bank_hit", "turn_id": "r1", "bank_id": "b001", "score": 1.0})
+        await turn(b, "r2", "we were all wondering about it at dinner", kind="statement")
+        await settle(b)
+        silent = len(t.calls) - base
+        await b.handle({"type": "control", "action": "card_now"})
+        await settle(b)
+        return silent, t, em, b
+
+    silent, t, em, b = run(go())
+    assert silent == 0
+    assert [c for c in t.calls if "dinner" in c.tail], "the key still answers"
+    assert [t.text for t in b.turns][0].startswith("can you tell me how Lantern")
+
+
+@pytest.mark.parametrize("lag, answered", [(None, True), (1.1, True), (5.0, True), (5.1, False), ("9", True)])
+def test_words_older_than_five_seconds_get_no_card_by_themselves(tmp_path, lag, answered):
+    async def go():
+        b, t, em, _ = make(tmp_path, embedder=False)
+        await start(b, FIX)
+        base = len(t.calls)
+        msg = {"type": "turn", "turn_id": "r1", "speaker": "remote", "text": "how did Lantern handle bad invoices?", "addressee": "me",
+               "kind": "question", "t_audio_end": 0.0, **({} if lag is None else {"lag_s": lag})}
+        await b.handle(msg)
+        await settle(b)
+        auto = len(t.calls) - base
+        await b.handle({"type": "control", "action": "card_now"})
+        await settle(b)
+        return auto, len(t.calls) - base
+
+    auto, total = run(go())
+    assert (auto > 0) == answered and total > auto
+
+
+# ---------------------------------------------------------------- questions after the call
+@pytest.mark.parametrize("name, call_type, career, wishes, work, prep", [
+    ("sample-first-interview", "interview", True, True, False, True), ("sample-standup", "work", False, False, True, True),
+    ("sample-old-session", None, True, False, False, True), ("sample-family", "private", False, False, False, True),
+    ("adhoc-20261005-1000-meeting", None, False, False, True, False), ("adhoc-20261005-1100-room", "interview", True, True, False, True),
+])
+def test_ask_this_meeting_reads_what_the_call_itself_could(tmp_path, profile, name, call_type, career, wishes, work, prep):
+    d = tmp_path / name
+    d.mkdir()
+    (d / "pack.md").write_text(PACK, encoding="utf-8")
+    if call_type:
+        (d / "call.json").write_text(json.dumps({"call_type": call_type}), encoding="utf-8")
+
+    async def go():
+        rt = AskRuntime(FakeAskClient(), ListEmitter())
+        await rt.handle({"type": "ask_start", "session_dir": str(d), "owner_name": "Alex Rivera", "title": "Sample", "date": "",
+                         "me": {"core": str(profile / "me.md")}, "transcript": [], "model": "sonnet"})
+        return bytes_of(rt.build_request("sonnet", "What did I promise?"))
+
+    text = run(go())
+    assert "Portuguese native" in text and "What did I promise?" in text
+    assert bool(held(text, CAREER)) == career and (WORK_LINE in text) == work and ("Lantern goes live" in text) == prep
+    assert bool(held(text, WISHES)) == wishes
+
+
+def test_the_memory_ask_never_reads_what_he_wants_next_or_earns(idx, tmp_path, profile):  # noqa: F811
+    async def go():
+        rt = MemoryAskRuntime(FakeAskClient(), ListEmitter(), no_embed=True)
+        await rt.handle({"type": "memory_ask_start", "db": str(idx[0]), "chat": str(tmp_path / "chat.jsonl"), "owner_name": "Alex Rivera",
+                         "me": {"core": str(profile / "me.md")}, "scope": {"kind": "all"}, "model": "sonnet"})
+        return bytes_of(rt.build_request("sonnet", "What did we decide?"))
+
+    text = run(go())
+    assert "Portuguese native" in text and "Harbor Ledger" in text and held(text, WISHES) == []
+
+
+# ---------------------------------------------------------------- the pieces
+def test_a_profile_without_an_identity_card_leaves_a_work_call_his_name_only():
+    core = "## WHO I AM\n[m001] Backend engineer who likes small services. | file:dana.md#L3\n"
+    assert identity_only(core).splitlines()[1:] == ["Name: Alex Rivera"]
+
+
+@pytest.mark.parametrize("line", ["Asked for 60K gross.", "Wants €70k.", "RAL 45.000", "Il preavviso è di un mese", "Maaş beklentisi var",
+                                  "It pays 400 euros a day", "Daily rate: 400", "Second interview at Quayside", "I am applying to Quayside"])
+def test_lines_about_pay_and_applications_are_recognised(line):
+    assert is_wish(line)
+
+
+@pytest.mark.parametrize("line", ["Payments service, 41,000 payments a month", "Raised $125K for a start-up", "The crawl cost 7.20 euros", "Cut latency from 130 ms to 80 ms",
+                                  "The application serves 12,000 monthly users", "Speaks Italian B1"])
+def test_ordinary_career_lines_stay(line):
+    assert not is_wish(line)
+
+
+def test_the_layer_without_a_work_file_and_with_a_long_one(tmp_path, profile):
+    assert "# Work notes" in load_me(me_spec(profile)).for_call("work").core
+    (profile / "work.md").unlink()
+    assert "WORK NOTES" not in load_me(me_spec(profile)).for_call("work").core
+    long = tmp_path / "long.md"
+    long.write_text("- one line of notes\n" * 1000, encoding="utf-8")
+    text = read_work_notes(long)
+    assert 7000 < len(text) <= 8000 and text.endswith("one line of notes")
+
+
+def test_only_an_interview_loads_wishes():
+    assert [k for k, v in LOADS.items() if v.wishes] == ["interview"]
+    assert "LOOKING FOR" not in without_wishes(CORE)

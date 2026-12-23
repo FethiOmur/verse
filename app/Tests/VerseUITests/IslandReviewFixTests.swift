@@ -116,39 +116,27 @@ final class IslandReviewFixTests: XCTestCase {
     // MARK: listening while the brain warms up
 
     /// Listening starts before the brain is ready (the runner's `status warming`): the startup panel says answers are still
-    /// warming up instead of "Ready", until the brain's `ready`. Both the start card and the plain panel.
+    /// warming up, until the brain's `ready`. Both the start card and the plain panel.
     func testStartupPanelSaysAnswersAreWarmingUntilTheBrainIsReady() {
         for route: AudioRoute? in [.meeting, nil] {
             var r = OverlayReducer()
             r.sessionStarting(lang: "en", session: "dana-reyes", app: "Comet", route: route)
             r.apply(.metric(obj(["type": "metric", "stage": "session_t0", "turn_id": ""])), now: 1)
             r.apply(.status(state: "warming", message: VerseRunner.warmingWhileListening), now: 1)
-            XCTAssertEqual(r.state.startup?.title, "Listening · answers warming up", "route \(String(describing: route))")
+            XCTAssertEqual(r.state.startup?.subtitle, "Answers warming up · Waiting for sound", "route \(String(describing: route))")
             r.apply(.level(remoteDbfs: -20, meDbfs: nil), now: 2)
             XCTAssertEqual(r.state.startup?.phase, .listening)
-            XCTAssertEqual(r.state.startup?.title, "Listening · answers warming up", "sound does not make answers ready")
+            XCTAssertEqual(r.state.startup?.readiness.answers, .warming, "sound does not make answers ready")
             r.apply(status("ready"), now: 3)
-            XCTAssertEqual(r.state.startup?.title, route == nil ? "Listening · dana-reyes" : "Listening")
+            XCTAssertEqual(r.state.startup?.title, "Listening · dana-reyes")
+            XCTAssertEqual(r.state.startup?.readiness.answers, .on)
         }
         // A brain that is ready before listening starts never shows the warming step.
         var r = OverlayReducer()
         r.sessionStarting(lang: "en", session: "dana-reyes", app: "Comet", route: .meeting)
         r.apply(status("ready"), now: 0)
         r.apply(.metric(obj(["type": "metric", "stage": "session_t0", "turn_id": ""])), now: 1)
-        XCTAssertEqual(r.state.startup?.title, "Ready")
-    }
-
-    /// The step is the startup panel's one-line title (15 pt semibold in the 480 pt panel): it fits in every language.
-    func testAnswersWarmingTitleFitsTheStartupPanel() {
-        let room = IslandWidth.startup - 2 * VT.islandCardInset
-        var failures: [String] = []
-        for code in ["en", "it", "tr"] {
-            let text = L10n.tr("Listening · answers warming up", locale: Locale(identifier: code))
-            if code != "en" { XCTAssertNotEqual(text, "Listening · answers warming up", "\(code) is not translated") }
-            let w = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 15, weight: .semibold)]).width
-            if w > room { failures.append("\(code) \"\(text)\": \(w) > \(room)") }
-        }
-        XCTAssertEqual(failures, [])
+        XCTAssertEqual(r.state.startup?.subtitle, "Answers on · Waiting for sound")
     }
 
     // MARK: V13

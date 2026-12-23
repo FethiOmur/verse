@@ -80,6 +80,7 @@ public extension SessionPickerModel {
         }
         let kept = Set(keep.map(\.session))
         return SessionPickerModel(nextMeetings: nextMeetings.filter { kept.contains($0.session) },
-                                  others: others.filter { kept.contains($0.session) }, notPrepared: notPrepared)
+                                  others: others.filter { kept.contains($0.session) }, notPrepared: notPrepared,
+                                  asksCallType: asksCallType)
     }
 }

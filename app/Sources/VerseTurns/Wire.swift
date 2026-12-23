@@ -303,6 +303,9 @@ public enum BrainCommand: Sendable, Equatable {
     /// (room route only) and `follow` (the user's setting, not yet gated by the route) are sent when the brain cannot know
     /// them from `start`: a call that began in the meeting never got `room_auto`, one that began in the room got `follow:false`.
     case setRoute(AudioRoute, roomAuto: RoomAuto? = nil, follow: Bool? = nil)
+    /// He chose or changed what kind of call this is (`control call_type`); its `call.json` already says it. The brain reads the session
+    /// folder again.
+    case setCallType(CallType)
     /// A restarted brain's transcript of the call so far (oldest first, bounded by `HistoryTurn.bounded`): the brain stores the
     /// turns and fires nothing for them.
     case history([HistoryTurn])
@@ -339,6 +342,7 @@ public enum BrainCommand: Sendable, Equatable {
             obj = ["type": "control", "action": "route", "route": route.rawValue]
             if let roomAuto { obj["room_auto"] = roomAuto.rawValue }
             if let follow { obj["follow"] = follow }
+        case .setCallType(let type): obj = ["type": "control", "action": "call_type", "call_type": type.rawValue]
         case .history(let turns):
             obj = ["type": "history", "turns": HistoryTurn.bounded(turns).map(\.object)]
         }
@@ -375,6 +379,34 @@ public enum BrainNotice: Sendable, Equatable {
         default:
             return nil
         }
+    }
+}
+
+/// What the call reads, from the brain's `ready` status or its answer to `control call_type` (nil for any other message, and from a brain
+/// too old to say).
+public struct CallNotes: Sendable, Equatable {
+    /// What he prepared; nil: nothing. An empty title is the standing prep.
+    public struct Prepared: Sendable, Equatable {
+        public var title: String
+        public var answers: Int
+        public init(title: String, answers: Int) { self.title = title; self.answers = answers }
+    }
+    public var prepared: Prepared?
+    /// His hand-written work notes (`profile/work.md`) are loaded.
+    public var work: Bool
+
+    public init(prepared: Prepared? = nil, work: Bool = false) {
+        self.prepared = prepared
+        self.work = work
+    }
+
+    public init?(brain o: [String: JSONValue]) {
+        guard (o.type == "status" && o[string: "state"] == "ready") || (o.type == "metric" && o[string: "stage"] == "call_type"),
+              let notes = o["notes"] else { return nil }
+        if case .object(let n) = notes {
+            prepared = Prepared(title: n[string: "title"] ?? "", answers: n["answers"]?.double.map { Int($0) } ?? 0)
+        }
+        work = o[bool: "work_notes"] ?? false
     }
 }
 

@@ -28,6 +28,7 @@ public final class OverlayModel: ObservableObject {
     private var reducer: OverlayReducer
     private let clock: () -> TimeInterval
     private var timer: Timer?
+    private var pointerRest: Task<Void, Never>?
     /// Fires when the key note on screen is due to change: the one-second clock would keep a 1.5 s note for up to 2.5 s.
     private var noteTimer: (timer: Timer, due: TimeInterval)?
     /// The order in which turn ids first appeared in this session (remote turns as sent to the brain, card-now turns on their
@@ -87,8 +88,9 @@ public final class OverlayModel: ObservableObject {
     }
 
     public func sessionStarting(lang: String, session: String = "", app: String? = nil, route: AudioRoute? = nil, unprepared: Bool = false,
-                                auto: Bool = false) {
-        reducer.sessionStarting(lang: lang, session: session, app: app, route: route, unprepared: unprepared, auto: auto)
+                                auto: Bool = false, callType: CallType? = nil, asksCallType: Bool = false) {
+        reducer.sessionStarting(lang: lang, session: session, app: app, route: route, unprepared: unprepared, auto: auto,
+                                callType: callType, asksCallType: asksCallType, now: clock())
         history.clear()
         turnOrder = [:]
         marks = CardMarks()
@@ -100,6 +102,29 @@ public final class OverlayModel: ObservableObject {
     public func listeningChanged(route: AudioRoute, lang: String, app: String? = nil, auto: Bool? = nil) {
         reducer.listeningChanged(route: route, lang: lang, app: app, auto: auto)
         publish()
+    }
+
+    /// He said what kind of call this is, or changed it.
+    public func callTypeChosen(_ type: CallType) {
+        reducer.callTypeChosen(type)
+        publish()
+    }
+
+    /// The pointer is over the island, or has left it. It has to rest there: one that only passes to the menu bar opens nothing.
+    public func pointer(over: Bool) {
+        pointerRest?.cancel()
+        pointerRest = nil
+        guard over else {
+            reducer.pointerOver(false, now: clock())
+            publish()
+            return
+        }
+        pointerRest = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, !Task.isCancelled else { return }
+            reducer.pointerOver(true, now: clock())
+            publish()
+        }
     }
 
     /// The stop question on or off. The wing asks it whatever the island shows. It is also a status, so that it has a panel when
@@ -443,9 +468,11 @@ extension OverlayState {
     }
 }
 
-/// The start card's chips (anytime calls, spec 2.1): the route chip changes the route. There is no language chip.
+/// The start panel's chips: the route chip changes the route, the kind-of-call chip (or the two answers to "Interview or work?") sets the
+/// kind of call. There is no language chip.
 public enum StartChipAction: Equatable, Sendable {
     case cycleRoute
+    case callType(CallType)
 }
 
 /// The sim panel's controls.

@@ -6,6 +6,8 @@ brain: that process is latency-critical. One process serves one session's panel.
 - Grounding: ONE cached user block, in this order: MEETING line, ABOUT <OWNER> (me.md, <OWNER>'S NOTES first; only when Swift sends
   `me`), MEETING PREP (pack.md without its STYLE GUIDE), SUMMARY, TRANSCRIPT. Rows come from Swift (`TranscriptDocument`); this module
   never recomputes stamps. The block is a pure function of its inputs, so every request of the chat shares its bytes.
+- What the block may hold of the profile and the pack follows the session's call type, as in the call itself (runtime/call.py `LOADS`):
+  LOOKING FOR and pay only for an interview, no career profile and no standing prep for a work call.
 - Prompt layout: frozen `system` -> messages[0] user = [grounding (cache_control)] + [question 1] -> answer 1 -> question 2 ... plus the
   top-level automatic `cache_control` (two breakpoints). History = the last `ASK_HISTORY_PAIRS` Q/A pairs after the last `reset` of
   `chat.jsonl`; older pairs drop from the front, which only invalidates the history after the grounding block. A request that
@@ -42,6 +44,7 @@ from ..prep.keychain import read_api_key
 from ..models import rounded, spend_usd
 from ..prep.model import Usage
 from ..prep.voice import strip_voice
+from .call import is_unprepared, reads_pack, resolve_call_type
 from .me import load_me, priorities_first
 from .protocol import ASK_MODELS, Emitter
 from .settings import ASK_CONTEXT_MAX_TOKENS, ASK_EXCERPT_TOKENS, ASK_HISTORY_PAIRS, ask_input_budget, ask_params
@@ -637,12 +640,18 @@ class AskRuntime:
         self.rows = parse_rows(msg.get("transcript"))
         self.stamps = frozenset(r.stamp for r in self.rows)
         self.emitter.status("warming", "building the meeting context")
-        pack = strip_voice(self._read("pack.md"))
+        try:
+            stored = json.loads(self._read("meta.json"))
+        except ValueError:
+            stored = {}
+        unprepared = is_unprepared(self.session_dir.name, stored if isinstance(stored, dict) else {})
+        call_type = resolve_call_type(self.session_dir, unprepared)
+        pack = strip_voice(self._read("pack.md")) if reads_pack(call_type, unprepared) else ""
         summary = self._read("summary.md")
         about = None
         me = load_me(msg.get("me")) if msg.get("me") else None
         if me is not None:
-            about = priorities_first(me.core)
+            about = priorities_first(me.for_call(call_type).core)
         meta = dict(owner=self.owner, title=str(msg.get("title") or ""), date=str(msg.get("date") or ""),
                     about=about, pack=pack, summary=summary, rows=self.rows)
         full = render_grounding(**meta)

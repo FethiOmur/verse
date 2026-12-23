@@ -1,10 +1,12 @@
 """Per-session live-call directives: `call.json` in the session folder (optional).
 
-A session without the file runs exactly as before: no request byte changes. With it, the directives below are appended to the
+`call_type` says what kind of call it is and decides what of the owner's profile the call may read (`LOADS`); the app and the note
+import write it. The other keys are directives. Without them no request byte changes; with them, they are appended to the
 frozen system prompt of the session (one text block, so the cache layout and the breakpoints stay as they are) and a matched
 bank entry is named in the uncached tail. Unknown keys and bad values are ignored; an unreadable file is the same as no file.
 
     {
+      "call_type": "work",             # interview | work | private; missing or unknown: `resolve_call_type`
       "card_lines": 2,                 # whole card at most N short lines: the SAY line and N-1 "- " lines (N from 1 to 3)
       "prefer_bank": true,             # a prepared bank entry that fits the question is the card, in its own words
       "numbers": "sources",            # "sources": numbers only from the session sources
@@ -19,17 +21,80 @@ bank entry is named in the uncached tail. Unknown keys and bad values are ignore
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..owner import OWNER
+from .answer_prompt import CALL_TYPES
 from .protocol import LANGS
+
+if TYPE_CHECKING:
+    from .protocol import Session
+
+log = logging.getLogger("verse.runtime.call")
 
 CALL_FILE = "call.json"
 MAX_CARD_LINES = 3
 MAX_TONE_CHARS = 200
 NUMBERS_MODES = ("sources", "sources_n")
 _LANG_NAME = {"en": "English", "it": "Italian", "tr": "Turkish"}
+
+
+# ---------------------------------------------------------------- what a call may read
+@dataclass(frozen=True)
+class Loads:
+    """What a request may hold besides the identity card (always there) and the session's own prep."""
+    career: bool = False         # the career profile (me.md without LOOKING FOR and pay)
+    wishes: bool = False         # LOOKING FOR, pay, other applications; so also the search in his files, which hold all of these
+    work: bool = False           # work.md, the owner's hand-written work notes
+    standing_prep: bool = False  # the persona or general prep, in an unprepared call
+    auto_cards: bool = True
+
+
+# None: a prepared session whose type nobody has chosen yet. It may be an interview, so the career profile is there; it may be a call
+# with his employer, so nothing about what he wants next is. His files stay closed then too: no word list finds every note about
+# another application in them.
+LOADS: dict[str | None, Loads] = {
+    "interview": Loads(career=True, wishes=True, standing_prep=True),
+    "work": Loads(work=True),
+    "private": Loads(auto_cards=False),
+    None: Loads(career=True),
+}
+
+
+def _read_call(folder: Path) -> object:
+    try:
+        return json.loads((folder / CALL_FILE).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def resolve_call_type(folder: Path, unprepared: bool) -> str | None:
+    """The `call_type` of the session's `call.json`. Missing or unknown: "work" for an unprepared call, None ("not chosen yet") for a
+    prepared one, which never becomes a work call without being asked."""
+    raw = _read_call(folder)
+    value = raw.get("call_type") if isinstance(raw, dict) else None
+    if isinstance(value, str) and value in CALL_TYPES:
+        return value
+    if value is not None:
+        log.warning("unknown call_type in %s; taken as not given", CALL_FILE)
+    return "work" if unprepared else None
+
+
+def is_unprepared(name: str, meta: dict) -> bool:
+    """A stored session that ran without a prep of its own (its pack, if it has one, is a copy of the standing prep)."""
+    return name.startswith("adhoc-") or meta.get("kind") == "adhoc" or meta.get("mode") == "unprepared"
+
+
+def reads_pack(call_type: str | None, unprepared: bool) -> bool:
+    """The session's pack goes into its requests: always when he prepared it, the standing prep only in an interview."""
+    return LOADS[call_type].standing_prep or not unprepared
+
+
+def for_call(session: "Session", call_type: str | None, unprepared: bool) -> "Session":
+    return session if reads_pack(call_type, unprepared) else replace(session, pack="", bank={})
 
 
 @dataclass(frozen=True)
@@ -112,10 +177,7 @@ def parse_call(raw: object) -> CallDirectives | None:
 
 def load_call(folder: Path) -> CallDirectives | None:
     """`<folder>/call.json`, or None when there is none, it is unreadable or it holds no usable directive."""
-    try:
-        d = parse_call(json.loads((folder / CALL_FILE).read_text(encoding="utf-8")))
-    except (OSError, UnicodeDecodeError, ValueError):
-        return None
+    d = parse_call(_read_call(folder))
     return d if d is not None and d.active else None
 
 
