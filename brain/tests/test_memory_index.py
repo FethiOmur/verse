@@ -15,7 +15,7 @@ import pytest
 from verse_brain.memory import index as idx
 from verse_brain.memory.index import MemoryIndex, session_key
 from verse_brain.runtime.ask import Row, parse_rows
-from verse_brain.runtime.summary import write_run
+from verse_brain.runtime.summary import write_run, OLDER_NOTES
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "memory" / "sessions"
 
@@ -176,6 +176,14 @@ def test_the_earlier_runs_of_a_summary_are_found_as_such(tmp_path):
     newest, earlier = idx.summary_chunks((tmp_path / "summary.md").read_text())
     assert (newest.label, newest.text) == ("Summary", "Goodbyes.")
     assert earlier.label.startswith("Earlier run, 20") and "The crane fits." in earlier.text and "- Marta — order the crane" in earlier.text
+
+
+def test_older_notes_stay_out_of_the_memory_also_as_an_earlier_run(tmp_path):
+    old = f"# Meeting summary\n\n> DRAFT: no merge; {OLDER_NOTES}\n\n## Decisions\n\n- OLD decision\n"
+    write_run(tmp_path, "1767000000.250", old)
+    assert idx.build_chunks(tmp_path, []) == []
+    write_run(tmp_path, "1767007200.000", "# Meeting summary\n\n## Summary\n\nGoodbyes.\n")
+    assert "OLD decision" in (tmp_path / "summary.md").read_text() and idx.build_chunks(tmp_path, []) == []
 
 
 def test_prepared_session_has_prep_chunks_only(index):

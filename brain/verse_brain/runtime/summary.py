@@ -192,7 +192,8 @@ def assemble(folder: Path, run: str, md: str) -> str:
         stamp = _GENERATED.search(text) if before else None
         label = stamp[1] if stamp else time.strftime("%Y-%m-%d %H:%M", time.localtime(float(key)))
         labels[label] = labels.get(label, 0) + 1
-        out.append(f"{_EARLIER}{label}{f' ({labels[label]})' if labels[label] > 1 else ''}\n\n{body}\n")
+        mark = f"> DRAFT: {OLDER_NOTES}\n\n" if holds_older_notes(text) else ""
+        out.append(f"{_EARLIER}{label}{f' ({labels[label]})' if labels[label] > 1 else ''}\n\n{mark}{body}\n")
     return "\n".join(out)
 
 

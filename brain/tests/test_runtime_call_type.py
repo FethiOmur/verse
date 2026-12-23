@@ -450,6 +450,34 @@ def test_a_summary_written_under_a_type_that_read_more_is_written_again(tmp_path
         assert "NEW decision" in text and "OLD" not in text and not holds_older_notes(text)
 
 
+@pytest.mark.parametrize("fails, wait", [(False, 0.3), (True, 0.3), (True, 0.0)])
+def test_a_summary_cut_by_a_change_of_type_is_marked_however_it_ends(tmp_path, profile, fails, wait):
+    async def go():
+        gate = {}
+
+        def responder(info):
+            if info.tail.startswith("SUMMARIZE-INCREMENTAL"):
+                return lines_script("DECISION: OLD decision")
+            if info.tail.startswith("SUMMARIZE-FINAL"):
+                gate["asked"] = True
+                return Script(first_byte_delay=wait, chunks=[(0.0, "SUMMARY: OLD words.\nDECISION: OLD end\n")], error=BadRequest("no") if fails else None)
+            return default_responder(info)
+
+        async def merging(b, t, em):
+            await turn(b, "r1", ASKED, kind="question")
+            await turn(b, "m1", "with a small service", speaker="me")
+            await settle(b)
+            gate["task"] = asyncio.create_task(b.summarize())
+            await until(lambda: "asked" in gate)
+
+        b, *_ = await change(tmp_path, profile, "work", when=merging, responder=responder, summary_every_turns=2)
+        await gate["task"]
+        return (b.session.path / "summary.md").read_text(), b
+
+    text, b = run(go())
+    assert "OLD" in text and holds_older_notes(text) and not b._final_events
+
+
 def test_a_type_reads_more_only_when_the_other_misses_something():
     kinds = list(LOADS)
     more = {(a, b) for a in kinds for b in kinds if reads_more(a, b)}
@@ -571,14 +599,14 @@ def test_an_amount_is_left_out_under_every_identity_label(value):
 
 
 @pytest.mark.parametrize("label", ["Contract", "Current job"])
-@pytest.mark.parametrize("value", ["permanent, sixty-one thousand", "altmış bin", "sessantamila", "permanent, 2000", "permanent, 1950-2050", "permanent, 430", "up to 95", "9 an hour", "permanent, 5", "B2B, level 3",
+@pytest.mark.parametrize("value", ["permanent, sixty-one thousand", "altmış bin", "sessantamila", "duemilacinquecento al mese", "altmışbin", "sixty grand", "sixty-one a year", "quarantacinque lordi", "elli bin", "permanent, 2000", "permanent, 1950-2050", "permanent, 430", "up to 95", "9 an hour", "permanent, 5", "B2B, level 3",
                                    "since 2000 net", "since 1950 a month", "since 2000 al mese", "since 2018, 7 a day", "permanent since 04/2023",
                                    "from 2023-04-01", "since 2018-2020", "since 2000.50", "since 2000k", "1950 aylık", "2000 brüt, 2018'den beri"])
 def test_any_number_but_a_plain_year_in_the_contract_or_the_job_is_left_out(label, value):
     assert label not in identity_only(f"## WHO I AM\n[m002] {label}: {value} | alex-rivera:2026-10-16\n")
 
 
-@pytest.mark.parametrize("value", ["permanent since 2023", "since March 2023", "2023'ten beri", "2018'den beri", "dal 2019", ".NET engineer since 2018",
+@pytest.mark.parametrize("value", ["permanent since 2023", "since March 2023", "2023'ten beri", "2018'den beri", "dal 2019", ".NET engineer since 2018", "Robin Labs, permanent", "part-time contract", "University security team", "works on site", "tempo indeterminato", "süresiz sözleşme",
                                    "Engineer at Larkspur Health"])
 def test_a_plain_year_in_the_contract_or_the_job_stays(value):
     for label in ("Contract", "Current job"):

@@ -226,6 +226,12 @@ _MONEY = re.compile(rf"{_AMOUNT}|{_CURRENCY}|\d{{3,}}\s*(?:{_PERIOD})\b|\b(?:{_P
                     r"|\b(?:günlük|saatlik|haftada)\s+\d|\d\s*(?:p\.\s?a\.|(?:hour|dai|week|month|year)ly\b|orari[oae]?\b|a settimana\b)", re.IGNORECASE)
 # Contract and Current job are where pay gets written, so there every digit counts, except those of a year that is written as one ("since 2018").
 _PAY_LABELS = frozenset({"contract", "current job"})
+# Numbers in words count too, and so does a rate without a number.
+_ANY_NUMBER = re.compile(
+    r"\d|\b(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|grand|million|yirmi|otuz|k[ıi]rk|elli|altm[ıi]ş|yetmiş|seksen|doksan)\b|\w*(?:mila|mille|cento|milione)\b"
+    r"|\w*(?:venti|trenta|quaranta|cinquanta|sessanta|settanta|ottanta|novanta)\w*"
+    r"|\b(?:(?:on|yirmi|otuz|k[ıi]rk|elli|altm[ıi]ş|yetmiş|seksen|doksan|bir|iki|üç|dört|beş|altı|yedi|sekiz|dokuz|yüz)*(?:bin|yüz))(?:e|i|den|lik)?\b"
+    rf"|\b(?:{_PERIOD}|a month|a year|per (?:month|year|hour|day)|p\.\s?a\.|gross|(?<!\.)net|lord[oi]|nett[oi]|brüt)(?!\w)", re.IGNORECASE)
 _YEAR = re.compile(r"\b(?:since|until|dal)\s+(?:[^\W\d_]+\s+)?(?:19|20)\d\d(?![\w./-]*\d)|(?<![\w./-])(?:19|20)\d\d['’]?[^\W\d_]*\s+beri\b", re.IGNORECASE)
 
 
@@ -237,7 +243,7 @@ def is_private(line: str) -> bool:
     name = label.strip().casefold()
     if is_wish(line) or (name in _IDENTITY_NAMES and _MONEY.search(value)):
         return True
-    return name in _PAY_LABELS and re.search(r"\d|\b(?:thousand|hundred|bin|yüz)\b|\w*mila\b", _YEAR.sub(" ", value), re.IGNORECASE) is not None
+    return name in _PAY_LABELS and _ANY_NUMBER.search(_YEAR.sub(" ", value)) is not None
 
 
 def without_wishes(core: str) -> str:

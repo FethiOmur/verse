@@ -24,6 +24,7 @@ from urllib.parse import quote
 from ..prep.voice import strip_voice
 from ..runtime.ask import Row, est_tokens, fold, load_history
 from ..runtime.settings import MEMORY_CHUNK_CHARS, MEMORY_CHUNK_ROWS
+from ..runtime.summary import holds_older_notes
 
 log = logging.getLogger("verse.memory.index")
 
@@ -254,7 +255,7 @@ def _read_text(p: Path) -> str | None:
 def build_chunks(folder: Path, rows: list[Row]) -> list[NewChunk]:
     out = turn_chunks(rows)
     summary = _read_text(folder / "summary.md")
-    if summary:
+    if summary and not holds_older_notes(summary):
         out += summary_chunks(summary)
     pack = _read_text(folder / "pack.md")
     if pack:

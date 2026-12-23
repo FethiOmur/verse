@@ -889,6 +889,7 @@ class Brain:
         self._final_task: asyncio.Task | None = None
         self._final_n = -1
         self._final_events: list[dict] = []
+        self._summary_written = False      # this process has put notes of the call on disk
         # follow my answer
         self.follow: FollowMachine | None = None
         self.follow_on = False
@@ -1497,7 +1498,9 @@ class Brain:
             self._follow_apply()
             self.follow.forget()
         self._kept, self.running = self._kept.plus(self.running), Running()
-        self._final_n, self._final_events = -1, []       # a finished summary came from more too: it is written again at the end
+        self._final_n, self._final_events = -1, []
+        if self._summary_written and not self._kept.is_empty():      # a finished summary came from more too: it is written again at the end
+            self._write_summary(self._kept, note=f"to be written again; {OLDER_NOTES}", n=len(self.turns))
 
     @staticmethod
     def _line_out(st: TurnState) -> bool:
@@ -3804,6 +3807,7 @@ class Brain:
                                                    "model": model_of("rolling" if note is not None else "final_single" if self.single else "final"),
                                                    "follow": dict(self.follow_counts) if self.follow_on else None},
                              note=note)
+        self._summary_written = True
         try:
             return write_run(self.session.path, self._run(), md)
         except OSError as e:
@@ -3858,13 +3862,14 @@ class Brain:
                         final = mine.plus(Running(kept.decisions, kept.actions, kept.open))
                     if self._kept is not kept:             # the call type changed since: this was written from more
                         self._kept = self._kept.plus(final)
-                        reason, older = "the call type changed", f"; {OLDER_NOTES}"
                     else:
                         self.running = mine.copy()
                         if final is got:
                             self._kept = Running()
                         elif older:                        # cut off, so the older notes were added back
                             reason = "cut off"
+        if self._kept is not kept and not self._kept.is_empty():     # changed while it was written, however the request ended
+            reason, older = reason or "the call type changed", f"; {OLDER_NOTES}"
         note = None if reason is None else f"final merge unavailable ({reason}); rolling notes only{older}"
         path = self._write_summary(final, note=note, n=n)
         ev = {"type": "summary", **final.lists(), "final": reason is None, "conflicts": list(final.conflicts),
