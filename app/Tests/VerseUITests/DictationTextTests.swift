@@ -313,6 +313,7 @@ extension DictationTests {
                                             formatting: DictationInsertFormatting(language: "en"))
         XCTAssertEqual(outcome, .pasted)
         XCTAssertEqual(pasted, " market today.")
+        await inserter.rewrite?.value
         XCTAssertEqual(pb.string, "Market today.", "the text as spoken stays, not the previous clipboard")
     }
 
@@ -352,6 +353,7 @@ extension DictationTests {
                                               focus: focus, keepOnClipboard: true, sleep: { _ in }, log: { _ in })
         keys.onPost = { pb.externalCopy("newer") }
         _ = await inserter.insert("Hello", mayPromptForPermission: false, formatting: nil)
+        await inserter.rewrite?.value
         XCTAssertEqual(pb.string, "newer")
     }
 

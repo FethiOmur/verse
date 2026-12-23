@@ -20,8 +20,12 @@ Dictation stays off while Verse listens to a meeting or another run, whichever e
    `DictationAudioRecorder`. It converts each chunk to 16 kHz mono 16-bit as it arrives and keeps it
    in memory only, never on disk. It stops at 5 minutes (9.6 MB as WAV). Groq's free tier accepts
    25 MB.
-3. When the dictation stops, after the release tail, the Apple engine finishes first. Then the audio
-   is encoded as WAV and sent to Groq. The island shows "finishing" the whole time.
+3. When the dictation stops, after the release tail, the audio is encoded as WAV and sent to Groq
+   while the Apple engine finishes. The island shows "finishing" until the text is there. Once Groq
+   has answered, the Apple text gets at most 300 ms more (`GroqWhisper.appleWait`), because it is
+   then only needed to look for a missing passage. If it is late, that check is skipped. The take
+   waits for the Apple text as long as needed when Groq failed, when the answer is empty or far too
+   short, and when the recording is longer than 40 s.
 4. Groq's text then goes through the usual chain, the same as Apple text: corrections, smart
    insertion, paste check, recent dictations.
 
@@ -95,6 +99,11 @@ notice (the text is still Groq's):
   fewer dropped words is used, and a passage that is still missing is put in from the Apple text.
   The log shows `dropped_words=`, and `filled_words=` with `path=first+apple` when Apple words
   were put in (`outcome=filled`).
+
+Without the Apple text (see step 3 above) the second check is skipped and the log has
+`gapfill=skipped`. `apple_wait_ms=` is the time the take waited for that text after Groq was done; it
+is not part of `ms=`. `late_audio_ms=` appears when the microphone still delivered audio after the
+upload's copy was taken.
 
 Esc during the upload cancels the request. Nothing is inserted. Esc marks the engine cancelled at
 once, so an upload that was about to start does not start.

@@ -216,7 +216,8 @@ extension DictationTests {
                 }
             }
         }
-        XCTAssertEqual(DictationReturnAfterInsert.delay, .milliseconds(50))
+        XCTAssertEqual(DictationReturnAfterInsert.delay, PasteboardTextInserter.defaultRestoreDelay,
+                       "as long as an app gets to read the paste: the insertion itself no longer waits for that")
     }
 
     func testReturnIsPressedAfterADeliveredDictationOnlyWithTheSettingOn() async {

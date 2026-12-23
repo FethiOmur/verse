@@ -58,6 +58,13 @@ public enum GroqWhisper {
     /// on a keychain prompt must not hold the dictation in "finishing".
     public static let keyReadTimeout: TimeInterval = 3
 
+    /// How long a finished Groq answer waits for the Apple engine to settle. Its text only serves the missing-passage check
+    /// there, and with a Bluetooth microphone it can come seconds later.
+    public static let appleWait: Duration = .milliseconds(300)
+    /// A take longer than this waits for the Apple text however long it takes: Whisper drops passages from long takes
+    /// (`DictationGapFill`).
+    public static let fullAppleWaitSeconds: TimeInterval = 40
+
     /// How long the answer may take: 8 s for a short dictation, a little more for a long one, at most 20 s.
     public static func timeout(audioSeconds: TimeInterval) -> TimeInterval {
         min(20, 8 + max(0, audioSeconds) * 0.05)
@@ -293,10 +300,14 @@ public enum GroqDictationOutcome: String, Sendable, Equatable {
 }
 
 /// The "Groq Whisper" engine: the Apple transcriber (`inner`) runs exactly as with the Apple engine (live text, level,
-/// release tail, capture-closed report), while its capture also feeds `audio`. `finish` first lets the Apple engine finish,
-/// then sends the audio to Groq and returns Groq's text; on no key, too long a recording, an HTTP or network error, an
+/// release tail, capture-closed report), while its capture also feeds `audio`. `finish` sends the audio to Groq while the
+/// Apple engine finishes, and returns Groq's text; on no key, too long a recording, an HTTP or network error, an
 /// empty answer or no answer within `GroqWhisper.timeout`, it returns the Apple text and sets `finishNotice`. The controller
 /// shows the "finishing" state the whole time (its phase is `.finalising` until `finish` returns).
+///
+/// A good Groq answer waits for the Apple text at most `GroqWhisper.appleWait`; when that is late, the take goes without the
+/// missing-passage check, and the Apple engine closes by itself afterwards. Where the Apple text may be needed (an empty or
+/// suspiciously short answer, a take over `GroqWhisper.fullAppleWaitSeconds`, a failure), it is waited for.
 ///
 /// An answer far shorter than the take's voiced time predicts (`GroqShortAnswer`) is retried once, on the same audio
 /// without the vocabulary prompt, within what is left of the same timeout; the retry's text is used only when it is clearly
@@ -308,7 +319,8 @@ public enum GroqDictationOutcome: String, Sendable, Equatable {
 /// again without it.
 ///
 /// Each take logs one line (`record`): outcome, durations, input device, sample count, peak and RMS level, voiced share,
-/// how many vocabulary terms were sent, the character counts of the Groq answers and of the Apple text, and which text was used (`path=first|retry|apple`).
+/// how many vocabulary terms were sent, the character counts of the Groq answers and of the Apple text, how long the take
+/// waited for that text once Groq was done (`apple_wait_ms`, not part of `ms`), and which text was used (`path=first|retry|apple`).
 /// Never any transcript text.
 ///
 /// `cancel` (Esc, a run starting) cancels the request too; the controller drops whatever `finish` then returns.
@@ -333,7 +345,13 @@ final class GroqDictationTranscriber: DictationTranscribing {
         var samples: [Int16] = []
         var sampleCount = 0
         var stats: DictationTakeStats?
-        var appleChars = 0
+        /// nil when the take did not wait for the Apple text.
+        var appleChars: Int?
+        /// The wait for the Apple text after Groq's answer or failure; whether the missing-passage check went without it.
+        var appleWaitMs: Int?
+        var gapFillSkipped = false
+        /// Audio the microphone delivered after the upload's copy was taken: not in Groq's text.
+        var lateAudioMs = 0
         /// Vocabulary terms in the prompt, of all there are; whether Groq refused that prompt.
         var promptTerms: (sent: Int, total: Int)?
         var promptRejected = false
@@ -393,28 +411,31 @@ final class GroqDictationTranscriber: DictationTranscribing {
     }
 
     func finish(onCaptureClosed: @escaping @MainActor @Sendable () -> Void) async throws -> String {
-        let appleText = try await inner.finish(onCaptureClosed: onCaptureClosed)
-        guard !cancelled else { return appleText }
+        guard !cancelled else { return try await inner.finish(onCaptureClosed: onCaptureClosed) }
+        // The release tail is over: what the user said is recorded, so the upload does not wait for the Apple engine.
         let (samples, overflowed) = audio.snapshot
+        let inner = self.inner
+        let apple = Task { try await inner.finish(onCaptureClosed: onCaptureClosed) }
         let seconds = Double(samples.count) / DictationResampler.targetRate
         let audioMs = Int((seconds * 1000).rounded())
-        take = TakeLog(device: deviceName, samples: samples, sampleCount: samples.count,
-                       appleChars: appleText.trimmingCharacters(in: .whitespacesAndNewlines).count)
-        if overflowed { return fallback(.tooLong, appleText, audioMs: audioMs) }
+        take = TakeLog(device: deviceName, samples: samples, sampleCount: samples.count)
+        if overflowed {
+            let appleText = try await settled(apple).get()
+            guard !cancelled else { return appleText }
+            return fallback(.tooLong, appleText, audioMs: audioMs)
+        }
         if seconds < GroqWhisper.minimumSeconds {
             // Nothing to send: the Apple text (almost certainly empty) as it is, without a notice.
+            let appleText = try await settled(apple).get()
+            guard !cancelled else { return appleText }
             record(.tooShort, audioMs: audioMs)
             return appleText
         }
-        let key: String
-        switch await waitForKey() {
-        case .timedOut:
+        let keyAnswer = await waitForKey()
+        guard !cancelled, let key = keyAnswer ?? nil, !key.isEmpty else {
+            let appleText = try await settled(apple).get()
             guard !cancelled else { return appleText }
-            return fallback(.keyTimeout, appleText, audioMs: audioMs)
-        case .read(let k):
-            guard !cancelled else { return appleText }
-            guard let k, !k.isEmpty else { return fallback(.noKey, appleText, audioMs: audioMs) }
-            key = k
+            return fallback(keyAnswer == nil ? .keyTimeout : .noKey, appleText, audioMs: audioMs)
         }
         let wav = DictationWAV.encode(samples)
         let hints = GroqWhisper.prompt(terms: vocabulary)
@@ -422,7 +443,7 @@ final class GroqDictationTranscriber: DictationTranscribing {
         take?.promptTerms = (hints.terms.count, hints.total)
         let request = GroqTranscriptionRequest(audio: wav, language: lang, prompt: prompt, model: model)
         let timeout = GroqWhisper.timeout(audioSeconds: seconds)
-        let started = now()
+        var started = now()
         let task = startUpload(request, key: key, timeout: timeout)
         // Measured while the request is in flight, so a normal take waits no longer than before.
         let voicedSeconds = takeStats().voicedSeconds
@@ -434,7 +455,8 @@ final class GroqDictationTranscriber: DictationTranscribing {
             let remaining = timeout - (now() - started)
             guard case .http(400)? = error as? GroqTranscriptionError, prompt != nil, !cancelled,
                   remaining >= GroqShortAnswer.minimumRetrySeconds else {
-                return failed(error, appleText, audioMs: audioMs, ms: elapsedMs(since: started))
+                let ms = elapsedMs(since: started)
+                return failed(error, try await settled(apple).get(), audioMs: audioMs, ms: ms)
             }
             take?.promptRejected = true
             prompt = nil
@@ -443,22 +465,32 @@ final class GroqDictationTranscriber: DictationTranscribing {
                                              key: key, timeout: remaining).value
             } catch {
                 upload = nil
-                return failed(error, appleText, audioMs: audioMs, ms: elapsedMs(since: started))
+                let ms = elapsedMs(since: started)
+                return failed(error, try await settled(apple).get(), audioMs: audioMs, ms: ms)
             }
         }
         upload = nil
-        guard !cancelled else {
-            record(.cancelled, audioMs: audioMs, ms: elapsedMs(since: started))
-            return appleText
-        }
         var best = GroqWhisper.strippingArtifacts(text)
         take?.chars = best.count
         let short = GroqShortAnswer.isSuspicious(chars: best.count, voicedSeconds: voicedSeconds)
+        let answered = now()
+        let needsApple = best.isEmpty || short || seconds > GroqWhisper.fullAppleWaitSeconds
+        let settledApple = needsApple ? await settled(apple) : await settled(apple, within: GroqWhisper.appleWait)
+        started += now() - answered    // the time limit and `ms` are Groq's alone
+        // An Apple engine that failed is no reason to lose Groq's text.
+        let appleText = try? settledApple?.get()
+        guard !cancelled else {
+            record(.cancelled, audioMs: audioMs, ms: elapsedMs(since: started))
+            return appleText ?? ""
+        }
+        take?.gapFillSkipped = appleText == nil
         // Words the on-device text has, in one run, where this answer has none: a passage Whisper left out.
-        var dropped = DictationGapFill.droppedWords(cloud: best, device: appleText)
+        var dropped = appleText.map { DictationGapFill.droppedWords(cloud: best, device: $0) } ?? 0
         if dropped > 0 { take?.droppedWords = dropped }
         guard short || dropped > 0 else {
-            guard !best.isEmpty else { return fallback(.empty, appleText, audioMs: audioMs, ms: elapsedMs(since: started)) }
+            guard !best.isEmpty else {
+                return fallback(.empty, try settledApple?.get() ?? "", audioMs: audioMs, ms: elapsedMs(since: started))
+            }
             take?.path = "first"
             record(.ok, audioMs: audioMs, ms: elapsedMs(since: started))
             return best
@@ -480,7 +512,7 @@ final class GroqDictationTranscriber: DictationTranscribing {
                 let again = GroqWhisper.strippingArtifacts(try await second.value)
                 take?.retry = "ok"
                 take?.retryChars = again.count
-                let againDropped = DictationGapFill.droppedWords(cloud: again, device: appleText)
+                let againDropped = appleText.map { DictationGapFill.droppedWords(cloud: again, device: $0) } ?? 0
                 if GroqShortAnswer.clearlyLonger(again.count, than: best.count)
                     || (dropped > 0 && againDropped < dropped && again.count >= best.count) {
                     best = again
@@ -494,21 +526,45 @@ final class GroqDictationTranscriber: DictationTranscribing {
             take?.retryMs = elapsedMs(since: retryStarted)
             guard !cancelled else {
                 record(.cancelled, audioMs: audioMs, ms: elapsedMs(since: started))
-                return appleText
+                return appleText ?? ""
             }
         }
         // A passage that is still missing is put in from the on-device text: nothing he said is lost.
         var filled = false
-        if dropped > 0, let f = DictationGapFill.fill(cloud: best, from: appleText) {
+        if dropped > 0, let appleText, let f = DictationGapFill.fill(cloud: best, from: appleText) {
             best = f.text
             take?.filledWords = f.words
             filled = true
         }
         let ms = elapsedMs(since: started)
-        guard !best.isEmpty else { return fallback(.empty, appleText, audioMs: audioMs, ms: ms) }
+        guard !best.isEmpty else { return fallback(.empty, try settledApple?.get() ?? "", audioMs: audioMs, ms: ms) }
         take?.path = (retried ? "retry" : "first") + (filled ? "+apple" : "")
         record(filled ? .filled : retried ? .retried : .shortKept, audioMs: audioMs, ms: ms)
         return best
+    }
+
+    /// The Apple engine's transcript, or nil when it has not settled `within` that time (it then goes on by itself and its
+    /// text is dropped).
+    private func settled(_ apple: Task<String, any Error>, within limit: Duration) async -> Result<String, any Error>? {
+        let from = now()
+        let result = await Self.result(of: apple, within: limit, sleep: sleep)
+        noteApple(result, waitedMs: elapsedMs(since: from))
+        return result
+    }
+
+    /// The same, however long it takes.
+    private func settled(_ apple: Task<String, any Error>) async -> Result<String, any Error> {
+        let from = now()
+        let result = await apple.result
+        noteApple(result, waitedMs: elapsedMs(since: from))
+        return result
+    }
+
+    private func noteApple(_ result: Result<String, any Error>?, waitedMs: Int) {
+        take?.appleWaitMs = waitedMs
+        take?.appleChars = (try? result?.get())?.trimmingCharacters(in: .whitespacesAndNewlines).count
+        let late = Double(audio.snapshot.samples.count - (take?.sampleCount ?? 0)) / DictationResampler.targetRate
+        take?.lateAudioMs = Int((late * 1000).rounded())
     }
 
     /// One request under `GroqWhisper`'s deadline, kept in `upload` so `cancelPending` cancels it.
@@ -568,15 +624,13 @@ final class GroqDictationTranscriber: DictationTranscribing {
 
     // MARK: helpers
 
-    private enum KeyWait: Sendable { case read(String?), timedOut }
-
     /// Resumes a continuation once; later calls do nothing.
-    private final class ResumeOnce: @unchecked Sendable {
+    private final class ResumeOnce<T: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
-        private var continuation: CheckedContinuation<KeyWait, Never>?
-        init(_ c: CheckedContinuation<KeyWait, Never>) { continuation = c }
-        func resume(_ v: KeyWait) {
-            let c: CheckedContinuation<KeyWait, Never>? = lock.withLock {
+        private var continuation: CheckedContinuation<T, Never>?
+        init(_ c: CheckedContinuation<T, Never>) { continuation = c }
+        func resume(_ v: T) {
+            let c: CheckedContinuation<T, Never>? = lock.withLock {
                 defer { continuation = nil }
                 return continuation
             }
@@ -584,24 +638,30 @@ final class GroqDictationTranscriber: DictationTranscribing {
         }
     }
 
-    /// The key from the read started at `begin`, or `.timedOut` after `GroqWhisper.keyReadTimeout`. Does not wait for a
-    /// stuck read to end (the `security` subprocess cannot be interrupted from here; its late result is dropped).
-    private func waitForKey() async -> KeyWait {
-        guard let keyRead else { return .read(nil) }
-        let keySleep = self.keySleep
-        let ms = Int((GroqWhisper.keyReadTimeout * 1000).rounded())
-        return await withCheckedContinuation { (c: CheckedContinuation<KeyWait, Never>) in
+    /// What `task` ends with, or nil once `limit` has passed. The task is not cancelled and not waited for then (a task group
+    /// would wait for it).
+    nonisolated private static func result<T: Sendable, E: Error>(of task: Task<T, E>, within limit: Duration,
+                                                                  sleep: @escaping Sleep) async -> Result<T, E>? {
+        await withCheckedContinuation { (c: CheckedContinuation<Result<T, E>?, Never>) in
             let once = ResumeOnce(c)
             let timer = Task.detached {
-                do { try await keySleep(.milliseconds(ms)) } catch { return }
-                once.resume(.timedOut)
+                do { try await sleep(limit) } catch { return }
+                once.resume(nil)
             }
             Task.detached {
-                let k = await keyRead.value
-                once.resume(.read(k))
+                once.resume(await task.result)
                 timer.cancel()
             }
         }
+    }
+
+    /// The key from the read started at `begin` (`.some(nil)`: there is none), or nil after `GroqWhisper.keyReadTimeout`. Does
+    /// not wait for a stuck read to end (the `security` subprocess cannot be interrupted from here).
+    private func waitForKey() async -> String?? {
+        guard let keyRead else { return .some(nil) }
+        let limit = Duration.milliseconds(Int((GroqWhisper.keyReadTimeout * 1000).rounded()))
+        guard case .success(let key)? = await Self.result(of: keyRead, within: limit, sleep: keySleep) else { return nil }
+        return .some(key)
     }
 
     /// The Apple text, with the notice that says so. When the Apple text is empty too, the controller's "heard nothing"
@@ -633,7 +693,11 @@ final class GroqDictationTranscriber: DictationTranscribing {
             if let m = t.retryMs { line += " retry_ms=\(m)" }
             if let w = t.droppedWords { line += " dropped_words=\(w)" }
             if let w = t.filledWords { line += " filled_words=\(w)" }
-            line += " apple_chars=\(t.appleChars) path=\(o == .cancelled ? "none" : t.path)"
+            if let c = t.appleChars { line += " apple_chars=\(c)" }
+            if let m = t.appleWaitMs { line += " apple_wait_ms=\(m)" }
+            if t.gapFillSkipped { line += " gapfill=skipped" }
+            if t.lateAudioMs > 0 { line += " late_audio_ms=\(t.lateAudioMs)" }
+            line += " path=\(o == .cancelled ? "none" : t.path)"
         }
         if let status { line += " status=\(status)" }
         log(line)

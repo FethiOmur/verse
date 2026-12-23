@@ -103,7 +103,10 @@ public protocol PasteKeystroke: AnyObject {
 /// `keepOnClipboard` (what the app uses): after a delivered paste the previous contents are not put back; the dictated text
 /// as spoken (before smart insertion) stays as the last copied thing, kept by clipboard managers, so a paste that landed in
 /// the wrong place is one ⌘V away. Something copied during the paste is still newer and stays.
-/// Not after a paste into a password field: the previous contents come back there, as without the option.
+/// `insert` then returns right after the paste check, so the next dictation can start; the text is put there for clipboard
+/// managers once the target app had its time to read the paste (`rewrite`).
+/// Not after a paste into a password field: the previous contents come back there, as without the option, and `insert`
+/// waits for that.
 @MainActor
 public final class PasteboardTextInserter: DictationTextInserting {
     /// How long the target app gets to read the pasteboard before the previous contents come back.
@@ -117,6 +120,10 @@ public final class PasteboardTextInserter: DictationTextInserting {
     private let keepOnClipboard: Bool
     private let sleep: @Sendable (Duration) async -> Void
     private let log: (String) -> Void
+    /// The text still to be put on the clipboard after the last paste, and the change count that paste left.
+    private var owed: (text: String, count: Int)?
+    /// Puts it there after the restore delay (tests wait for it).
+    private(set) var rewrite: Task<Void, Never>?
 
     public init(accessibility: (any AccessibilityTrust)? = nil, pasteboard: (any DictationPasteboard)? = nil,
                 keystroke: (any PasteKeystroke)? = nil, focus: (any DictationFocusProbing)? = nil,
@@ -153,6 +160,8 @@ public final class PasteboardTextInserter: DictationTextInserting {
                                                   language: formatting.language, keepCase: formatting.keepCase)
             if text != raw { log("dictation: smart insertion adjusted the text") }
         }
+        rewrite?.cancel()
+        payOwed()    // so that the previous dictation, not its half-finished paste, counts as the clipboard's contents
         let saved = pasteboard.snapshot()
         let ours = pasteboard.write(text, transient: true)
         await keystroke.waitForModifierRelease()
@@ -184,17 +193,30 @@ public final class PasteboardTextInserter: DictationTextInserting {
             pasteboard.write(text, transient: false)
             return .notInserted
         }
-        if waited < restoreDelay { await sleep(restoreDelay - waited) }
-        // Something copied meanwhile (by the owner or another app) is newer than what was saved: it stays.
-        if pasteboard.changeCount == ours {
-            // A password field: what was dictated into it never stays on the clipboard (or in a clipboard manager).
-            // Judged on the focused element itself: the check's verdict names a web view or a terminal before it looks
-            // at the subrole, so a password field inside a browser would otherwise pass.
-            let secure = before.subrole == "AXSecureTextField" || verdict == .unverifiable(.secureField)
-            let keep = keepOnClipboard && !secure
-            if keep { pasteboard.write(raw, transient: false) } else { pasteboard.restore(saved) }
+        // A password field: what was dictated into it never stays on the clipboard (or in a clipboard manager).
+        // Judged on the focused element itself: the check's verdict names a web view or a terminal before it looks
+        // at the subrole, so a password field inside a browser would otherwise pass.
+        let secure = before.subrole == "AXSecureTextField" || verdict == .unverifiable(.secureField)
+        let rest = max(.zero, restoreDelay - waited)
+        if keepOnClipboard && !secure {
+            owed = (raw, ours)
+            rewrite = Task { [sleep] in
+                await sleep(rest)
+                if !Task.isCancelled { self.payOwed() }
+            }
+        } else {
+            if rest > .zero { await sleep(rest) }
+            // Something copied meanwhile (by the owner or another app) is newer than what was saved: it stays.
+            if pasteboard.changeCount == ours { pasteboard.restore(saved) }
         }
         return verdict == .unverifiable(.terminal) ? .pastedIntoTerminal : .pasted
+    }
+
+    /// Leaves the last pasted text on the clipboard as an ordinary copy, unless something newer was copied meanwhile.
+    private func payOwed() {
+        guard let (text, count) = owed else { return }
+        owed = nil
+        if pasteboard.changeCount == count { pasteboard.write(text, transient: false) }
     }
 }
 
@@ -208,8 +230,9 @@ public enum DictationInsertSource: Sendable, Equatable {
 
 /// Press Return after inserting (gap G9): the decision, and how long after the paste the Return goes out.
 public enum DictationReturnAfterInsert {
-    /// TypeWhisper posts its Return 50 ms after the insertion.
-    public static let delay: Duration = .milliseconds(50)
+    /// The insertion returns right after the paste check, which cannot see into a web page or an Electron app: the wait gives
+    /// a slow one time to take the paste, or the Return would send the message without the text.
+    public static let delay: Duration = .milliseconds(600)
 
     /// One Return only with the setting on, after a dictation (never "Paste last dictation") whose paste was delivered or
     /// could not be verified (`.pasted`). Never in a terminal (`.pastedIntoTerminal`), when the text ended on the clipboard

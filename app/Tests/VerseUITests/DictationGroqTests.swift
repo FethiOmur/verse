@@ -21,8 +21,10 @@ extension DictationTests {
         private var keys_: [String] = []
         private var timeouts_: [TimeInterval] = []
         private var sawCancel_ = false
-        init(_ reply: Reply) { self.replies = [reply] }
-        init(replies: [Reply]) { self.replies = replies }
+        /// Runs before every answer (it takes a while).
+        private let delay: (@Sendable () async throws -> Void)?
+        init(_ reply: Reply) { self.replies = [reply]; delay = nil }
+        init(replies: [Reply], delay: (@Sendable () async throws -> Void)? = nil) { self.replies = replies; self.delay = delay }
         var requests: [GroqTranscriptionRequest] { lock.withLock { requests_ } }
         var keys: [String] { lock.withLock { keys_ } }
         var timeouts: [TimeInterval] { lock.withLock { timeouts_ } }
@@ -34,6 +36,7 @@ extension DictationTests {
                 timeouts_.append(timeout)
                 return replies[min(requests_.count, replies.count) - 1]
             }
+            try await delay?()
             switch reply {
             case .text(let s): return s
             case .fail(let e): throw e
@@ -43,6 +46,43 @@ extension DictationTests {
                     throw CancellationError()
                 }
                 return ""
+            }
+        }
+    }
+
+    /// Time that passes only when a test says so: `sleep` returns once `advance` has reached its end.
+    final class HeldTime: @unchecked Sendable {
+        private let lock = NSLock()
+        private var now_: TimeInterval = 0
+        private var reads_ = 0
+        private var sleepers: [UUID: (until: TimeInterval, wake: CheckedContinuation<Void, any Error>)] = [:]
+        var now: TimeInterval { lock.withLock { reads_ += 1; return now_ } }
+        /// How often `now` was read since the last `advance`: the code under test has seen the new time.
+        var reads: Int { lock.withLock { reads_ } }
+        /// How long each sleep still has to go, shortest first, in milliseconds.
+        var pending: [Int] { lock.withLock { sleepers.values.map { Int((($0.until - now_) * 1000).rounded()) }.sorted() } }
+
+        func sleep(_ d: Duration) async throws {
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+                    lock.withLock {
+                        if Task.isCancelled { c.resume(throwing: CancellationError()) } else { sleepers[id] = (now_ + d / .seconds(1), c) }
+                    }
+                }
+            } onCancel: {
+                lock.withLock { sleepers.removeValue(forKey: id)?.wake.resume(throwing: CancellationError()) }
+            }
+        }
+
+        func advance(ms: Int) {
+            lock.withLock {
+                now_ += Double(ms) / 1000
+                reads_ = 0
+                for (id, s) in sleepers where s.until <= now_ + 1e-6 {
+                    sleepers[id] = nil
+                    s.wake.resume()
+                }
             }
         }
     }
@@ -272,7 +312,7 @@ extension DictationTests {
         XCTAssertEqual(req.audio.count, 44 + 16_000 * 2, "one second of 16 kHz 16-bit mono")
         XCTAssertEqual(g.client.keys, [Self.groqTestKey])
         XCTAssertEqual(g.client.timeouts, [GroqWhisper.timeout(audioSeconds: 1)])
-        XCTAssertEqual(g.inner.finishCalls, 1, "the Apple engine finished first, as always")
+        XCTAssertEqual(g.inner.finishCalls, 1, "the Apple engine is closed as always")
         XCTAssertTrue(g.logs.value.contains { $0.hasPrefix("dictation: groq outcome=ok audio_ms=1000 ms=") }, "\(g.logs.value)")
         assertNoSecretsOrText(g.logs.value, texts: ["Claude Code", "cloud kod"])
     }
@@ -570,6 +610,133 @@ extension DictationTests {
         await groqWait("retry cancelled") { g.client.sawCancel }
         XCTAssertTrue(g.logs.value.joined().contains("outcome=cancelled"), "\(g.logs.value)")
         XCTAssertTrue(g.logs.value.joined().contains("path=none"), "\(g.logs.value)")
+    }
+
+    // MARK: the upload does not wait for the Apple engine
+
+    /// A take whose Apple engine needs `appleMs` after the stop and whose Groq answers need `groqMs` each, on held time.
+    private func slowAppleRig(appleMs: Int, groqMs: Int, apple: String = "cloud kod", replies: [StubGroqClient.Reply],
+                              samples: [Float]) -> (GroqRig, HeldTime) {
+        let time = HeldTime()
+        let inner = FakeTranscriber()
+        inner.finishText = apple
+        inner.settle = { try? await time.sleep(.milliseconds(appleMs)) }
+        let audio = DictationAudioRecorder()
+        audio.record(samples, sampleRate: 16_000)
+        let client = StubGroqClient(replies: replies, delay: { try await time.sleep(.milliseconds(groqMs)) })
+        let logs = Box<[String]>([])
+        let t = GroqDictationTranscriber(inner: inner, audio: audio, apiKey: { DictationTests.groqTestKey }, client: client,
+                                         sleep: { try await time.sleep($0) }, now: { time.now }, inputDevice: { "Test Mic" },
+                                         log: { logs.value.append($0) })
+        return (GroqRig(transcriber: t, inner: inner, audio: audio, client: client, logs: logs), time)
+    }
+
+    func testGroqTextDoesNotWaitForASlowAppleEngine() async throws {
+        let (g, time) = slowAppleRig(appleMs: 4000, groqMs: 600, replies: [.text(longAnswer)], samples: voice(10))
+        let done = Box(false)
+        let finish = Task { defer { done.value = true }; return try await self.run(g) }
+        // The Apple engine, Groq's answer and its deadline: all three run from the stop.
+        await groqWait("upload beside the Apple engine") { time.pending == [600, 4000, 8500] }
+        time.advance(ms: 600)
+        await groqWait("short wait for the Apple text") { time.pending == [300, 3400] }
+        XCTAssertFalse(done.value)
+        time.advance(ms: 300)
+        await groqWait("text without the Apple engine") { done.value }
+        guard done.value else { time.advance(ms: 60_000); return }
+        let text = try await finish.value
+        XCTAssertEqual(text, longAnswer)
+        XCTAssertLessThan(time.now, 1, "seconds from the stop to the text")
+        XCTAssertEqual(time.pending, [3100], "the Apple engine is still at it")
+        XCTAssertEqual(g.transcriber.outcome, .ok)
+        XCTAssertNil(g.transcriber.finishNotice)
+        let line = g.logs.value.joined()
+        XCTAssertTrue(line.contains(" ms=600 ") && line.contains(" apple_wait_ms=300 gapfill=skipped path=first"), line)
+        XCTAssertFalse(line.contains("apple_chars"), line)
+        time.advance(ms: 3100)
+    }
+
+    func testGroqAnswerUsesAnAppleTextThatSettlesWithinTheShortWait() async throws {
+        let (g, time) = slowAppleRig(appleMs: 800, groqMs: 600, apple: gapDevice, replies: [.text(gapCloudHole)], samples: voice(20))
+        let finish = Task { try await self.run(g, vocabulary: []) }
+        await groqWait("upload") { time.pending == [600, 800, 9000] }
+        time.advance(ms: 600)
+        await groqWait("short wait") { time.pending == [200, 300] }
+        time.advance(ms: 200)
+        let text = try await finish.value
+        XCTAssertEqual(text, gapFilled, "the missing passage is still found and filled")
+        let line = g.logs.value.joined()
+        XCTAssertTrue(line.contains(" apple_wait_ms=200 path=first+apple"), line)
+    }
+
+    func testGroqWaitsForTheAppleTextWhereItMayBeNeeded() async throws {
+        let long = (0..<60).map { "kelime\($0)" }.joined(separator: " ")
+        // The last number: how often the clock is read between Groq's answer and the wait.
+        let cases: [(String, StubGroqClient.Reply, [Float], String, GroqDictationOutcome, Int)] = [
+            ("failure", .fail(.network), voice(2), "cloud kod", .network, 3),
+            ("empty answer", .text(""), voice(2), "cloud kod", .empty, 2),
+            ("short answer", .text("Yarın sabah."), voice(20), "Yarın sabah.", .shortKept, 2),
+            ("long take", .text(long), voice(8) + hush(33), long, .ok, 2),
+        ]
+        for (what, reply, samples, expected, outcome, reads) in cases {
+            let (g, time) = slowAppleRig(appleMs: 4000, groqMs: 600, replies: [reply], samples: samples)
+            let finish = Task { try await self.run(g, vocabulary: []) }
+            await groqWait("\(what): upload") { time.pending.count == 3 }
+            time.advance(ms: 600)
+            await groqWait("\(what): only the Apple engine is waited for") { time.pending == [3400] && time.reads == reads }
+            time.advance(ms: 3400)
+            let text = try await finish.value
+            XCTAssertEqual(text, expected, what)
+            XCTAssertEqual(g.transcriber.outcome, outcome, what)
+            let line = g.logs.value.joined()
+            XCTAssertTrue(line.contains(" ms=600 ") && line.contains(" apple_chars=9 apple_wait_ms=3400 path="), "\(what): \(line)")
+        }
+    }
+
+    func testGroqTheWaitForTheAppleTextDoesNotUseUpTheRetrysTime() async throws {
+        let (g, time) = slowAppleRig(appleMs: 12_000, groqMs: 600, replies: [.text("Yarın sabah."), .text(longAnswer)], samples: voice(20))
+        let finish = Task { try await self.run(g) }
+        await groqWait("upload") { time.pending == [600, 9000, 12_000] }
+        time.advance(ms: 600)
+        await groqWait("wait for the Apple text") { time.pending == [11_400] && time.reads == 2 }
+        time.advance(ms: 11_400)
+        await groqWait("retry with what Groq left of its time") { time.pending == [600, 8400] }
+        time.advance(ms: 600)
+        let text = try await finish.value
+        XCTAssertEqual(text, longAnswer)
+    }
+
+    func testGroqTextSurvivesAnAppleEngineThatFailsAtTheEnd() async throws {
+        let g = groqRig(.text("Claude Code çalışıyor"))
+        g.inner.finishError = Boom(description: "engine gone")
+        let text = try await run(g)
+        XCTAssertEqual(text, "Claude Code çalışıyor")
+        let f = groqRig(.fail(.network))
+        f.inner.finishError = Boom(description: "engine gone")
+        do {
+            _ = try await run(f)
+            XCTFail("neither engine has a text")
+        } catch { XCTAssertTrue(error is Boom) }
+    }
+
+    func testGroqEscBeforeTheAppleEngineHasSettledCancelsBoth() async throws {
+        let client = StubGroqClient(.hang)
+        let r = rig(lang: "tr", prepare: { $0.holdFinish = true }, wrap: { fake in
+            let audio = DictationAudioRecorder()
+            audio.record([Float](repeating: 0.1, count: 16_000), sampleRate: 16_000)
+            return GroqDictationTranscriber(inner: fake, audio: audio, apiKey: { DictationTests.groqTestKey }, client: client, log: { _ in })
+        })
+        await r.controller.press()
+        let stop = Task { await r.controller.press() }
+        await groqWait("both under way") { client.requests.count == 1 && r.last?.finishHeld == true }
+        XCTAssertEqual(r.sounds.played, [.start, .stop], "the stop cue does not wait for Groq or the engine")
+        r.controller.cancelByKey()
+        await r.controller.pendingRelease?.value
+        await groqWait("request cancelled") { client.sawCancel }
+        XCTAssertEqual(r.last?.cancelCalls, 1)
+        r.last?.releaseFinish()
+        await stop.value
+        XCTAssertTrue(r.inserter.calls.isEmpty)
+        XCTAssertEqual(r.notifier.notices, [.cancelled])
     }
 
     // MARK: through the controller

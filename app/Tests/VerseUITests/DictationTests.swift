@@ -98,10 +98,13 @@ final class DictationTests: XCTestCase {
         /// The capture closes at once (as `ListenSession.stop` stops the source first), then the engine settles.
         /// The capture-closed report arrives late (the real one is a main-queue hop): kept until the test calls it.
         var reportCaptureLate = false
+        /// What the engine does between the closed capture and its transcript (it takes a while).
+        var settle: (() async -> Void)?
         private(set) var lateCaptureReport: (@MainActor @Sendable () -> Void)?
         func finish(onCaptureClosed: @escaping @MainActor @Sendable () -> Void) async throws -> String {
             finishCalls += 1
             if reportCaptureLate { lateCaptureReport = onCaptureClosed } else { onCaptureClosed() }
+            await settle?()
             if holdFinish { await withCheckedContinuation { finishGate = $0 } }
             if let finishError { throw finishError }
             return finishText

@@ -214,6 +214,52 @@ extension DictationTests {
         XCTAssertEqual(logs.value, ["dictation: paste check missed (focusedTextUnchanged)"])
     }
 
+    func testAKeptTextEndsTheInsertionAtThePasteCheckAndIsPutOnTheClipboardLater() async throws {
+        let pb = FakePasteboard(), keys = FakeKeystroke(), time = HeldTime()
+        pb.externalCopy("old")
+        let inserter = PasteboardTextInserter(accessibility: FakeAccessibility(trusted: true), pasteboard: pb, keystroke: keys,
+                                              focus: FakeFocus(.unverifiableWeb), keepOnClipboard: true,
+                                              sleep: { try? await time.sleep($0) }, log: { _ in })
+        func settled(_ what: String, _ cond: () -> Bool) async {
+            for _ in 0..<20_000 where !cond() { await Task.yield() }
+            XCTAssertTrue(cond(), what)
+        }
+
+        // Time stands still: an insertion that waited would never return.
+        let returned = Box(false)
+        let first = Task { defer { returned.value = true }; return await inserter.insert("first", mayPromptForPermission: false) }
+        await settled("returns without the restore delay") { returned.value }
+        guard returned.value else { time.advance(ms: 60_000); return }
+        let outcome = await first.value
+        XCTAssertEqual(outcome, .pasted)
+        await settled("the rewrite waits") { time.pending == [600] }
+        XCTAssertEqual(pb.changeCount, 2, "the app may still be reading the paste")
+        time.advance(ms: 600)
+        await inserter.rewrite?.value
+        XCTAssertEqual(pb.string, "first")
+        XCTAssertEqual(pb.changeCount, 3, "written again, now kept by clipboard managers")
+        XCTAssertEqual(pb.transientWrites, 1)
+
+        // Something copied during the delay stays.
+        _ = await inserter.insert("second", mayPromptForPermission: false)
+        pb.externalCopy("newer")
+        await settled("the rewrite waits") { time.pending == [600] }
+        time.advance(ms: 600)
+        await inserter.rewrite?.value
+        XCTAssertEqual(pb.string, "newer")
+
+        // The next insertion does not wait for the last one's rewrite, and that one never writes over it.
+        _ = await inserter.insert("third", mayPromptForPermission: false)
+        let third = inserter.rewrite
+        _ = await inserter.insert("fourth", mayPromptForPermission: false)
+        await third?.value
+        XCTAssertEqual(pb.string, "fourth")
+        await settled("the last rewrite waits") { time.pending == [600] }
+        time.advance(ms: 600)
+        await inserter.rewrite?.value
+        XCTAssertEqual(pb.string, "fourth")
+    }
+
     // MARK: the controller
 
     func testANotInsertedPasteShowsTheClipboardNoticeAfterADictationAndForPasteLast() async {
