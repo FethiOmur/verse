@@ -60,6 +60,9 @@ Output contract towards Swift (in addition to the plan's event list):
 - History replay: a brain restarted mid-call by Swift's supervisor gets the call's finalized turns so far in `history` (after its
   `ready`, before any live line). They join the transcript and nothing is fired for them (`on_history`). Swift listens from the
   start of the call without waiting for `ready`, so the first brain gets the turns heard during its warm-up the same way.
+- Answer route (protocol/messages.json): everything above about S, F, D and C is the classic route. On `single` one request per turn writes
+  one card (runtime/answer_route.py): partials and bank hits launch nothing, no follow card is written, and the brain sends `card` messages.
+  The transcript, the profile, the room route, the rolling notes, the summary and the nudges are the same code on both.
 - Start (review L3): `start` loads the session at once and runs the pre-warm as a task; the input loop keeps reading. Every
   message that arrives before the pre-warm has ended is queued and handled, in order, right after its `ready` / `offline`
   status (dropped when the start halts on credit or the key). `control stop` is never queued: it ends the warm-up, adds the
@@ -78,7 +81,7 @@ from itertools import count
 from pathlib import Path
 from typing import Callable
 
-from ..models import ROLES, model_of, models_in_use, rounded, spend_usd
+from ..models import ROLES, SINGLE_ROLES, live_models, model_of, models_in_use, request_params, rounded, spend_usd
 from ..prep.model import Usage
 from .embed import (PREFIX, Embedder, EmbedPath, EmbedUnavailable, Job, MatchState, Result, Scores, gate_failed, gates_ok,
                     question_anchors, question_clause, question_heads, step)
@@ -88,6 +91,7 @@ from .lines import LineAssembler
 from .own import OwnSpeech
 from .me import LibraryPath, MeLayer, conflicts as me_conflicts, content_words, load_me, pack_snippet_refs, select_hits
 from .answer_prompt import CALL_TYPES
+from .answer_route import TIER as SINGLE_TIER, AnswerRoute
 from .call import LOADS, bank_hint, for_call, reads_more, resolve_call_type
 from .repeat import embed_all, filter_card, his_chunks
 from .size import FOLLOW_POINTS, card_size, points_cap
@@ -95,10 +99,10 @@ from .prompt import (WARMUP_TAIL, Turn, bank_check, build_request, card_now_tail
                      files_block, final_tail, follow_tail, nudge_tail, rolling_tail, statement_tail)
 from .nudges import Evaluation, NudgeTracker, load as load_nudges
 from .lang import DominantLanguage
-from .protocol import (LANGS, MARKS, PROTOCOL, RELEASE, REMOTE_SPEAKERS, Emitter, Session, history_turns, load_session, msg_lang, notes_title,
+from .protocol import (ANSWER_ROUTES, LANGS, MARKS, PROTOCOL, RELEASE, REMOTE_SPEAKERS, Emitter, Session, history_turns, load_session, msg_lang, notes_title,
                        shown_fields, turn_closed_by, turn_continues, turn_kind)
 from .ratelimit import ModelLimiter
-from .settings import Config, route_params, warm_route
+from .settings import Config, answer_path, route_params, warm_route
 from .summary import Running, parse_lines, render_markdown, write_run
 from .trace import CallTrace
 from .transport import (AuthFailed, BadRequest, CreditExhausted, Offline, Overloaded, RateLimited, Transport,
@@ -400,6 +404,8 @@ _seq = count(1)
 class Call:
     """One model call (S, F, D; R = rolling summary, A = final summary) with hedging, line parsing and
     buffered/live output."""
+
+    trace_extra: dict = {}      # more fields for its line in calls.jsonl
 
     def __init__(self, brain: "Brain", tier: str, turn_id: str, input_text: str, request: dict, *,
                  buffered: bool, route: str, probe: bool = False, size: str | None = None) -> None:
@@ -857,9 +863,12 @@ class Brain:
         self.halted: str | None = None
         self.offline = False
         self.pending_turn: str | None = None
-        self.models = models_in_use()
-        self.limiters = {m: ModelLimiter(self.config.bucket_fraction) for m in self.models}
-        self.last_call_mono = dict.fromkeys(self.models, 0.0)
+        self.can_single, self.answer_route = answer_path()       # "single" | "classic": who answers (`_use_route`)
+        self.writer = AnswerRoute(self)          # the single route; it has nothing to do while the classic one is in force
+        self.models = models_in_use()            # what the route in force pre-warms and keeps warm ...
+        self.ping_models = self.models           # ... and the models whose connections it keeps open
+        self.limiters = {m: ModelLimiter(self.config.bucket_fraction) for m in live_models()}
+        self.last_call_mono = dict.fromkeys(live_models(), 0.0)
         self.bg: list[asyncio.Task] = []
         self.tasks: set[asyncio.Task] = set()
         self.stopped = asyncio.Event()
@@ -950,6 +959,7 @@ class Brain:
             for c in self.calls:
                 if not c.done.is_set():
                     c.discard("halt")
+            self.writer.end_all("halt")
 
     @property
     def unprepared(self) -> bool:
@@ -994,8 +1004,11 @@ class Brain:
         notes = None
         if s is not None and s.pack.strip():
             notes = {"title": "" if self.mode == "unprepared" else notes_title(s.path), "answers": len(s.bank)}
+        state = getattr(self.transport, "route_state", None)
         return {"me": self.me.info() if self.me is not None else None, "call_type": self.call_type, "notes": notes,
-                "work_notes": bool(self.me is not None and self.me.work), "protocol": PROTOCOL, "release": RELEASE}
+                "work_notes": bool(self.me is not None and self.me.work), "protocol": PROTOCOL, "release": RELEASE,
+                "capabilities": ["card"] if self.can_single else [], "answer_route": self.answer_route,
+                **(state() if callable(state) else {})}
 
     # ------------------------------------------------------------------ dispatch
     async def handle(self, msg: dict) -> None:
@@ -1051,6 +1064,85 @@ class Brain:
                 self._set_route(msg)
             elif a == "call_type":
                 self._set_call_type(msg.get("call_type"))
+            elif a == "answer_route":
+                self._set_answer_route(msg.get("answer_route"))
+
+    # ------------------------------------------------------------------ the answer route
+    @property
+    def single(self) -> bool:
+        return self.answer_route == "single"
+
+    def _use_route(self, route: str) -> None:
+        """Puts an answer route in force: its models, its way to the API, what it reads and what listens along."""
+        self.answer_route = route
+        self.models = (model_of("answer_single"),) if self.single else models_in_use()
+        self.ping_models = tuple(model_of(r) for r in SINGLE_ROLES) if self.single else self.models
+        direct = getattr(self.transport, "set_direct", None)
+        if callable(direct):
+            direct(self.single)          # one account, one warm cache, and no switch in the middle of a call (docs/api-route.md)
+        self._bank_embed = self.lang in self.config.embed_langs and not self.single
+        self._load_snippet_refs()
+        if self.single:
+            self.writer.load()
+
+    def _load_snippet_refs(self) -> None:
+        """The chunks of his files that the pack in use already holds."""
+        assert self.session is not None
+        self._snippet_refs = pack_snippet_refs(self.session.whole if self.single else self.session.pack)
+
+    def _set_answer_route(self, value: object) -> None:
+        """`control answer_route`: he switched between the short card and the classic answers. The open card ends first; then the app gets the
+        route in force, also when the wish cannot be met. A question that was cut off is not asked again."""
+        if self.session is None or self.closing:
+            return
+        want = value if value in ANSWER_ROUTES and (value == "classic" or self.can_single) else "classic" if value == "single" else self.answer_route
+        if want != self.answer_route:
+            if self.single:
+                self.writer.end_all("answer_route")
+            else:
+                self._end_classic()
+            self._use_route(want)
+            self._follow_resync()
+            if self.embed is not None and self._bank_embed:
+                self.embed.start(self.session.bank, self.lang)
+            self._ev("answer_route", route=want)
+        self.emitter.emit({"type": "answer_route", "answer_route": self.answer_route})
+        self._start_rewarm()
+
+    def _end_classic(self) -> None:
+        """Nothing of the classic tiers reaches the screen any more; what is on it stays."""
+        self._drop_held("answer_route")
+        for st in self.ts.values():
+            for t in (st.d_timer, st.decider):
+                if t is not None and not t.done():
+                    t.cancel()
+        for c in self.calls:
+            if c.unseen and c.tier in ("S", "F", "V", "D", "C"):
+                c.discard("answer_route")
+        self._regen = self.pending_turn = None
+
+    # What the single route asks of the brain (runtime/answer_route.py).
+    def nearly_same(self, a: str, b: str) -> bool:
+        return edit_distance(tokens(a), tokens(b)) <= self.config.card_now_match_edit
+
+    def reads_the_card(self, st: TurnState) -> bool:
+        """Room route: the words are mostly the card he is reading aloud."""
+        hold, score = self._hold_reason(st, st.final_text, asked=True, strong=True)
+        return hold is not None and score >= self.config.own.own_drop
+
+    def on_answer_offline(self) -> None:
+        if not self.offline:
+            self.offline = True
+            self._status("offline", "no connection (network error)", reason=NO_CONNECTION)
+
+    def on_answer_refused(self, e: TransportError) -> None:
+        if isinstance(e, CreditExhausted):
+            self._halt("credit_exhausted", "Max API credit used up", reason=NO_CREDIT)
+        else:
+            self._halt("error", f"API key rejected ({e})", reason=INVALID_API_KEY)
+
+    def on_answer_over(self) -> None:
+        self._maybe_roll()
 
     # ------------------------------------------------------------------ start / warm transport
     def _prefix_request(self, route: str, max_tokens: int | None, tail: str, turns: list[Turn] | None = None) -> dict:
@@ -1087,8 +1179,8 @@ class Brain:
         return bank_hint(self._bank_rec(st)) if call is not None and call.prefer_bank else ""
 
     async def _warm(self, model: str, kind: str, lane: int = 0) -> None:
-        route = warm_route(model)
-        req = self._prefix_request(route, 0, WARMUP_TAIL)
+        route = SINGLE_TIER if self.single else warm_route(model)
+        req = self.writer.warm_request() if self.single else self._prefix_request(route, 0, WARMUP_TAIL)
         self.last_call_mono[model] = time.monotonic()
         t0 = time.time()
         usage, headers, stop = await self.transport.create(route, req, lane)
@@ -1138,11 +1230,14 @@ class Brain:
         attach = getattr(self.transport, "set_event_sink", None)
         if callable(attach):
             attach(self._ev)     # API route changes (apiroute.py): api_route_fallback / api_route_primary
-        self._ev("start", mode=self.mode, route=self.route_kind, lang=self.lang, room_auto=self.room_auto, call_type=self.call_type)
-        self._snippet_refs = pack_snippet_refs(self.session.pack)
+        self.can_single, route = answer_path()
+        if msg.get("answer_route") in ANSWER_ROUTES and self.can_single:
+            route = msg["answer_route"]            # his choice, for a brain that was restarted in the call
+        self._ev("start", mode=self.mode, route=self.route_kind, lang=self.lang, room_auto=self.room_auto, call_type=self.call_type,
+                 answer_route=route)
         self._me_spec = msg.get("me")
         self._load_me(self._me_spec)
-        self._bank_embed = self.lang in self.config.embed_langs
+        self._use_route(route)
         if self.embed is not None and (self._bank_embed or self.lib is not None):
             # on the embedding thread, while the pre-warm runs; the library alone starts it with an empty bank
             self.embed.start(self.session.bank if self._bank_embed else {}, self.lang)
@@ -1263,7 +1358,7 @@ class Brain:
             try:
                 await asyncio.wait_for(asyncio.gather(
                     *(self._warm(m, "prewarm", warm_lane) for m in self.models),
-                    *(self._ping_one(m, ping_lane) for m in self.models)),
+                    *(self._ping_one(m, ping_lane) for m in self.ping_models)),
                     timeout=cfg.prewarm_attempt_s)
                 return None
             except (Offline, asyncio.TimeoutError) as e:
@@ -1324,7 +1419,7 @@ class Brain:
         before, self.call_type = self.call_type, value
         cut = self._drop_older_type(before)
         self.session = for_call(session, value, self.mode == "unprepared")
-        self._snippet_refs = pack_snippet_refs(self.session.pack)
+        self._load_snippet_refs()
         self._load_me(self._me_spec)
         if self.embed is not None and (self._bank_embed or self.lib is not None):
             self.embed.start(self.session.bank if self._bank_embed else {}, self.lang)
@@ -1334,8 +1429,13 @@ class Brain:
             self._follow_pack = follow_pack_lines(self.session)
         self._ev("call_type", call_type=value, prev=before)
         self.emitter.metric("", "call_type", **self._ready_extra())
-        if cut is not None and (self.auto_cards or cut.card_now):
+        if self.single:
+            self.writer.on_call_type(before)
+        elif cut is not None and (self.auto_cards or cut.card_now):
             self._answer_cut(cut)
+        self._start_rewarm()
+
+    def _start_rewarm(self) -> None:
         if self._rewarm_task is not None:
             self._rewarm_task.cancel()
         if self.start_background and not self.halted:
@@ -1415,7 +1515,7 @@ class Brain:
             return
         self.lang = lang
         self.emitter.metric("", "lang_change", lang=lang)
-        want = lang in self.config.embed_langs
+        want = lang in self.config.embed_langs and not self.single
         if self.embed is not None and self.session is not None:
             if want:
                 self._bank_embed = True
@@ -1463,7 +1563,7 @@ class Brain:
         (English to English, a lang control that repeats the route) keeps the running machine and the card it follows."""
         if self.session is None:
             return
-        on = self._follow_want and self.lang in self.config.follow_langs
+        on = self._follow_want and self.lang in self.config.follow_langs and not self.single
         if on == self.follow_on and (self.follow is not None) == on:
             return
         self._follow_start({"follow": self._follow_want})
@@ -1474,6 +1574,8 @@ class Brain:
         t0 = time.time()
         if self.session is None or self.halted or self.closing:
             return
+        if self.single:
+            return self.writer.card_now()
         src: TurnState | None = None
         text, final = "", True
         open_st = self.ts.get(self.active_remote) if self.active_remote else None
@@ -1537,6 +1639,8 @@ class Brain:
         t0 = time.time()
         if self.session is None or self.halted or self.closing:
             return
+        if self.single:
+            return self.writer.regenerate(msg)
         of = msg.get("turn") if isinstance(msg.get("turn"), str) else ""
         if self._regen_in_flight():
             self.emitter.metric("", "regenerate_busy", of=of or None, by=self._regen)
@@ -1548,13 +1652,7 @@ class Brain:
             self.emitter.metric("", "regenerate_empty", of=of or None)
             return
         lang = msg.get("lang") if msg.get("lang") in LANGS else None
-        reset = msg.get("reset") is True and lang is not None and self.lang_auto
-        if reset:
-            before = self.dominant.lang
-            self.dominant.reset(lang)
-            self.emitter.metric("", "lang_dominant", lang=self.dominant.lang, prev=before, reason="regenerate",
-                                majority=self.dominant.majority)
-            self._ev("lang_dominant", lang=self.dominant.lang, prev=before, reason="regenerate")
+        reset = self.reset_lang(msg)
         src = self.ts.get(of) if of else None
         nid = f"now-{next(self._now_seq)}"
         st = self._ts(nid)
@@ -1579,6 +1677,18 @@ class Brain:
             self._regen = None
             self.emitter.metric(nid, "regenerate_done", id=None)
 
+    def reset_lang(self, msg: dict) -> bool:
+        """`regenerate` with `reset`: the call's dominant language becomes the one he asked for (AUTO only)."""
+        lang = msg.get("lang")
+        if msg.get("reset") is not True or lang not in LANGS or not self.lang_auto:
+            return False
+        before = self.dominant.lang
+        self.dominant.reset(lang)
+        self.emitter.metric("", "lang_dominant", lang=self.dominant.lang, prev=before, reason="regenerate",
+                            majority=self.dominant.majority)
+        self._ev("lang_dominant", lang=self.dominant.lang, prev=before, reason="regenerate")
+        return True
+
     def _card_mark(self, msg: dict) -> None:
         """`card_mark`: the owner marked the card on screen GOOD or BAD (or pressed the same mark again: `cleared`). Only written
         to events.jsonl for the after-call review (persona/rows.py `read_marks`); the card pipeline is not touched. The turn and
@@ -1587,7 +1697,7 @@ class Brain:
         if not isinstance(card, str) or not card.strip() or mark not in MARKS:
             return
         call = next((c for c in reversed(self.calls) if c.id == card), None)
-        turn = call.turn_id if call is not None else (msg.get("turn") if isinstance(msg.get("turn"), str) and msg["turn"] else None)
+        turn = call.turn_id if call is not None else self.writer.turn_of(card) or (msg.get("turn") if isinstance(msg.get("turn"), str) and msg["turn"] else None)
         question = self._turn_text(turn) if turn else ""
         if not question.strip() and isinstance(msg.get("question"), str):
             question = msg["question"]
@@ -1660,7 +1770,7 @@ class Brain:
             if self.halted:
                 continue
             try:
-                await asyncio.gather(*(self._ping_one(m, lane) for m in self.models for lane in (0, 1)))
+                await asyncio.gather(*(self._ping_one(m, lane) for m in self.ping_models for lane in (0, 1)))
             except Offline:
                 if not self.offline:
                     self.offline = True
@@ -1676,6 +1786,7 @@ class Brain:
                 for m in self.last_call_mono:
                     self.last_call_mono[m] = 0.0
                 self._retry_pending()
+                self.writer.back_online()
 
     async def _keepalive_loop(self) -> None:
         while not self.stopped.is_set():
@@ -1712,15 +1823,16 @@ class Brain:
         route = {"R": "S", "A": "D", "V": "F"}.get(tier, tier)
         max_tokens = {"R": self.config.summary_max_tokens, "A": self.config.final_max_tokens,
                       "V": self.config.verdict_check_max_tokens}.get(tier)
-        req = build_request(route, route_params(route, max_tokens=max_tokens), self.session.pack_for_model, turns, tail, self.about,
-                            self._directives(route))
+        # The summary of a call on the single route is written by that route's model. It keeps its own prompt: a card's says nothing about one.
+        params = request_params("final_single") if tier == "A" and self.single else route_params(route, max_tokens=max_tokens)
+        req = build_request(route, params, self.session.pack_for_model, turns, tail, self.about, self._directives(route))
         model = req["model"]
         est_in = (sum(len(b.get("text", "")) for b in req["messages"][0]["content"]) + len(self.about or "")) // 4
         if not self.limiters[model].try_acquire(est_in, req["max_tokens"]):
             self.emitter.metric(turn_id, "dropped_rate_bucket", tier=tier)
             self._ev("call_dropped", turn=turn_id, tier=tier, reason="rate_bucket", launched=False)
             if tier in ("D", "A"):
-                self._status("rate_limited", "client-side token bucket empty", turn_id=turn_id)
+                self._status("rate_limited", "client-side token bucket empty", **self._names(turn_id=turn_id))
             return None
         if st is not None and st.supersede_pending:
             self._supersede_pieces(st)     # the joined question is launched now: the earlier pieces' calls give way to it
@@ -1728,10 +1840,16 @@ class Brain:
         # tests and the metrics can tell the hidden verdict check from an answer call
         call = Call(self, tier, turn_id, text, req, buffered=buffered, route="V" if tier == "V" else route, probe=probe,
                     size=size)
+        if tier == "A" and self.single:
+            call.trace_extra = {"role": "final_single"}
         self.calls.append(call)
         self.last_call_mono[model] = time.monotonic()
         call.task = self._spawn(call.run())
         return call
+
+    def _names(self, **ids) -> dict:
+        """The turn and call a status is about. On the single route a status tells the state of the brain and names none."""
+        return {} if self.single else ids
 
     def _hedge_after(self, call: Call) -> float | None:
         if call.tier in ("R", "A", "K"):   # a duplicate summary or nudge check is pure cost: no hedging
@@ -1852,15 +1970,15 @@ class Brain:
                 self.pending_turn = call.turn_id
         elif isinstance(e, RateLimited):
             if call.tier in ("D", "A"):
-                self._status("rate_limited", "429 from the API", turn_id=call.turn_id, id=call.id)
+                self._status("rate_limited", "429 from the API", **self._names(turn_id=call.turn_id, id=call.id))
             # S/F: dropped silently (the metric records it)
         elif call.tier in ("R", "C"):
             pass   # a failed rolling pass or follow card is silent (the metric records it); the original card stays
         elif isinstance(e, BadRequest):
-            self._status("error", f"request rejected: {e}", turn_id=call.turn_id, id=call.id)
+            self._status("error", f"request rejected: {e}", **self._names(turn_id=call.turn_id, id=call.id))
         else:
             if call.tier in ("D", "A") or not call.buffered:
-                self._status("error", f"{e.kind}: {e}", turn_id=call.turn_id, id=call.id)
+                self._status("error", f"{e.kind}: {e}", **self._names(turn_id=call.turn_id, id=call.id))
 
     def on_call_done(self, call: Call) -> None:
         if call.usage:
@@ -1925,8 +2043,10 @@ class Brain:
         st.room = st.room or msg.get("speaker") == "room"
         st.lang = msg_lang(msg) or st.lang
         st.continues = turn_continues(msg) or st.continues
-        if not self.auto_cards:
+        if not self.auto_cards or self.single:
             st.partial = text                  # for card now
+            if self.auto_cards:
+                self._lib_partial(st)          # the answer does not wait for his files: it takes what is found by then
             return
         if text != st.partial:
             st.partial = text
@@ -2210,6 +2330,8 @@ class Brain:
 
     # ------------------------------------------------------------------ bank hits and verdicts
     def on_bank_hit(self, msg: dict) -> None:
+        if self.single:
+            return
         st = self._ts(msg["turn_id"])
         prev = st.bank_hit
         try:
@@ -2429,6 +2551,9 @@ class Brain:
             self._ev("turn", turn=tid, speaker=speaker, words=len(tokens(text)), t_audio_end=_num(msg.get("t_audio_end")),
                      closed_by=turn_closed_by(msg))
             self._follow_me(msg, final=True)
+            return
+        if self.single:
+            self.writer.on_turn(msg, speaker, text)
             return
         st = self._ts(tid)
         if st.finished:
@@ -2920,7 +3045,7 @@ class Brain:
     def _follow_start(self, msg: dict) -> None:
         cfg = self.config
         want = bool(msg.get("follow", cfg.follow_default))
-        self.follow_on = want and self.lang in cfg.follow_langs   # the room route has no `me` channel: its text told as his feeds follow mode (own.py)
+        self.follow_on = want and self.lang in cfg.follow_langs and not self.single   # the room route has no `me` channel: its text told as his feeds follow mode (own.py)
         self.emitter.metric("", "follow_state", on=self.follow_on, requested=want, lang=self.lang)
         if not self.follow_on or self.session is None:
             self.follow = None
@@ -2986,6 +3111,10 @@ class Brain:
 
     @_follow_safe
     def _follow_me(self, msg: dict, final: bool) -> None:
+        if self.single:
+            if not self.closing:
+                self.writer.on_me(msg, final)      # he covers points of the card
+            return
         if self.session is None or self.halted or self.closing or not self._follow_sync():
             return
         tid = msg.get("turn_id")
@@ -3581,7 +3710,7 @@ class Brain:
 
     def _turn_in_flight(self) -> bool:
         """A question is being spoken or answered: S/F/D own the connection, the rate bucket and the moment."""
-        if self._deciding > 0:
+        if self._deciding > 0 or self.writer.busy:
             return True
         if self.active_remote is not None and time.monotonic() - self._last_partial_t < self.config.summary_partial_stale_s:
             return True
@@ -3635,7 +3764,7 @@ class Brain:
     def _write_summary(self, r: Running, *, note: str | None, n: int) -> Path | None:
         assert self.session is not None
         md = render_markdown(r, text=r.text, meta={"session": self.session.meta.get("session_id"), "turns": n,
-                                                   "model": model_of("final" if note is None else "rolling"),
+                                                   "model": model_of("rolling" if note is not None else "final_single" if self.single else "final"),
                                                    "follow": dict(self.follow_counts) if self.follow_on else None},
                              note=note)
         try:
@@ -3710,6 +3839,7 @@ class Brain:
         await self._end_warm_for_stop()
         self.closing = True
         self._drop_held("stop")
+        self.writer.end_all("stop")
         for c in self.calls:
             if not c.done.is_set() and c.tier != "A":
                 c.discard()
@@ -3723,6 +3853,7 @@ class Brain:
         if self.stopped.is_set():
             return
         self.stopped.set()
+        self.writer.end_all("stop")
         self.events.close()
         if self._follow_task is not None:
             self._follow_task.cancel()

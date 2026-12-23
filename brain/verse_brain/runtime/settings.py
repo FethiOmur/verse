@@ -7,6 +7,7 @@ call, the pre-warm and the keep-alive. Only `max_tokens` differs: 0 on pre-warm/
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 
 from .embed import AcceptRule
@@ -29,6 +30,16 @@ ASK_CONTEXT_SAFETY_TOKENS = 4_000   # headroom for the token estimate of history
 ASK_CONTEXT_MAX_TOKENS = 180_000    # at or below: the whole transcript is cached (full mode); above: chunked mode
 ASK_EXCERPT_TOKENS = 60_000         # chunked mode: the excerpts of one question
 ASK_HISTORY_PAIRS = 12              # the last Q/A pairs after the last reset that are sent again
+
+
+ANSWER_PATH_ENV = "VERSE_ANSWER_PATH"
+
+
+def answer_path() -> tuple[bool, str]:
+    """(the single answer route can be used in this process, the route a call starts on when the app names none). Unset: a call starts on
+    the classic route and the app may ask for the other one. "single": it starts there. Anything else, "classic" for one: single is off."""
+    v = os.environ.get(ANSWER_PATH_ENV, "").strip().lower()
+    return v in ("", "single"), "single" if v == "single" else "classic"
 
 
 def ask_params(model: str) -> dict:
@@ -231,6 +242,10 @@ class Config:
     embed_head_words: int = 9
     embed_head_cap: int | None = 4
     embed_head_min_trail: int = 3      # words of the turn after a head: a head that is nearly the whole turn is a prefix of it
+    # The single answer route (runtime/answer_route.py). The delay was chosen on pairs of recorded requests: a best case, because two slow
+    # requests at the same moment may have the same cause. calls.jsonl has the real times (`hedged`).
+    answer_hedge_s: float = 1.1        # no SAY line after this: the same request once more, on the other connection
+    answer_limit_s: float = 5.0        # a request without a SAY line after this has failed; so has a card that gets no new text for so long
     lag_max_s: float = 5.0             # `turn.lag_s`: a turn whose last word is older than this gets no card by itself
     # The me layer (docs/specs/2026-10-16-verse-anytime-calls-design.md 2.2): retrieval of chunks of his files for a remote turn
     # (same partials as the bank matcher, on the same embedding thread), and the unprepared / room / card-now rules.

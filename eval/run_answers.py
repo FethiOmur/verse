@@ -7,6 +7,8 @@
     $PY eval/run_answers.py --config arms.json --out ~/private/run1 --judge --live --budget-usd 2
     $PY eval/run_answers.py --config arms.json --baseline                                # what the recorded call showed, no calls
 
+Requests come from the function the live route uses (answer_prompt.answer_request), so a call sends what was measured here.
+
 The config (paths are relative to the config file) names the arms:
 
     {"arms": [{"name": "opus", "session": "<session folder>", "pack": "<folder with pack.md and optionally about.md>",
@@ -51,9 +53,9 @@ for p in (str(HERE), str(BRAIN)):
 from verse_brain.owner import OWNER  # noqa: E402
 from verse_brain.prep import model as PM  # noqa: E402
 from verse_brain.runtime import answer_prompt as AP  # noqa: E402
+from verse_brain.runtime.answer_route import Said, Shown, cards_in_view  # noqa: E402
 from verse_brain.runtime.lines import is_meta  # noqa: E402
-from verse_brain.runtime.me import content_words  # noqa: E402
-from verse_brain.runtime.prompt import Turn, render_about_block, turn_block_text  # noqa: E402
+from verse_brain.runtime.prompt import WARMUP_TAIL, Turn, render_about_block, turn_block_text  # noqa: E402
 from verse_brain.runtime.replay import pct  # noqa: E402
 from verse_brain.runtime.settings import FALLBACK_BETA  # noqa: E402
 
@@ -63,15 +65,11 @@ SONNET = "claude-sonnet-5-6"
 # already uses are priced by prep/model.py.
 PRICES = {OPUS: (4.00, 20.00, 0.20), SONNET: (2.00, 10.00, 0.10)}
 
-FOLD_S = 30.0                 # a card leaves the screen after this long ...
-FOLD_TURNS = 2                # ... and this many finished turns of the other side
-USED_SHARE = 0.5              # share of a SAY line's content words he must have spoken for the card to count as used
 CONTEXT_TURNS = 12            # transcript lines stored with a record, for the judge
 CALL_TIMEOUT_S = 30.0
 STALL_S = 1.0                 # no new text for this long before the SAY line starts the hedge
 HEDGE_AT_S = (0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4)
 MAX_ERRORS_IN_A_ROW = 3
-MIN_WORDS = 3                 # a turn with fewer words needs a question cue
 CHARS_PER_TOKEN = 3.5         # output of a cancelled call, whose final usage never arrives
 JUDGE_BATCH = 8
 
@@ -151,10 +149,7 @@ def load_session(folder: Path) -> list[SessionTurn]:
 
 def filtered(t: SessionTurn) -> str | None:
     """Why a turn of the other side causes no call at all. Fragments pass: real questions arrive as fragments."""
-    w = _WORD.findall(t.text.lower())
-    if t.ack or all(x in _BACKCHANNEL for x in w):
-        return "ack"
-    return "short" if len(w) < MIN_WORDS and not t.cue else None
+    return AP.skip_reason(t.text, ack=t.ack or all(x in _BACKCHANNEL for x in _WORD.findall(t.text.lower())), cue=t.cue)
 
 
 def call_hours(turns: list[SessionTurn]) -> float:
@@ -378,7 +373,8 @@ _DEMO = ("SKIP", "ASK: a made-up request\nSAY: This is a dry run. [said]\n- No m
 
 def demo_script(request: dict, n: int) -> list[Ev]:
     """The same words get the same answer in every arm, so runs can be paired; only the speed varies."""
-    words = request["messages"][-1]["content"][-1]["text"].splitlines()[-1]
+    lines = request["messages"][-1]["content"][-1]["text"].splitlines()
+    words = lines[-2] if lines[-1] == AP.REPLY_AT_ONCE else lines[-1]
     return fake_events(_DEMO[zlib.crc32(words.encode()) % len(_DEMO)], first=(0.7, 0.9, 1.3, 2.6)[n % 4 if n % 3 else 0])
 
 
@@ -463,38 +459,14 @@ async def run_call(client, request: dict, call_type: str, cut_s: float | None) -
 
 
 # ------------------------------------------------------------------------------------------------ replaying a session
-def _card(rec: dict, now: float = math.inf) -> AP.Card:
-    """The card of a record, with the points that were complete at wall time `now`."""
-    points = [p for p, ms in zip(rec["points"], rec["points_ms"]) if rec["close"] + ms / 1000 <= now]
-    return AP.Card(verdict=rec["verdict"], ask=rec["ask"], say=rec["say"], points=points)
-
-
-def _card_at(rec: dict, now: float) -> bool:
-    return bool(rec["say"]) and rec["close"] + rec["ms"]["say"] / 1000 <= now
+def _card(rec: dict) -> AP.Card:
+    return AP.Card(verdict=rec["verdict"], ask=rec["ask"], say=rec["say"], points=list(rec["points"]))
 
 
 def _cards_in_view(calls: list[dict], turns: list[SessionTurn], i: int) -> tuple[list[str], list[str]]:
     """The card on screen when turn `i` closes, and the last other card he used, both as lines."""
-    now = turns[i].close
-    cards = [c for c in calls if _card_at(c, now)]
-    on_screen = None
-    if cards:
-        c = cards[-1]
-        shown = c["close"] + c["ms"]["say"] / 1000
-        later = sum(1 for t in turns[:i] if t.speaker != "me" and t.close > shown)
-        if now - shown <= FOLD_S or later < FOLD_TURNS:
-            on_screen = c
-    used = None
-    for c in reversed(cards):
-        if c is on_screen:
-            continue
-        shown = c["close"] + c["ms"]["say"] / 1000
-        want = content_words(c["say"])
-        said = content_words(" ".join(t.text for t in turns[:i] if t.speaker == "me" and t.close > shown))
-        if want and len(want & said) >= USED_SHARE * len(want):
-            used = c
-            break
-    return (_card(on_screen, now).lines() if on_screen else []), (_card(used).lines() if used else [])
+    shown = [Shown(_card(c), c["close"] + c["ms"]["say"] / 1000, [c["close"] + ms / 1000 for ms in c["points_ms"]]) for c in calls if c["say"]]
+    return cards_in_view(shown, [Said.of(t.speaker, t.close, t.text) for t in turns[:i]], turns[i].close)
 
 
 class Budget:
@@ -519,9 +491,7 @@ async def replay(arm: Arm, client, budget: Budget, sink=lambda rec: None, max_ca
     first = keys.index(arm.start) if arm.start else 0
     by_key = {t.key: t for t in turns}
 
-    def request(done: list[Turn], tail: str) -> dict:
-        return AP.build_request(arm.params(), arm.call_type, pack, done, tail, about=core, zero_thinking=arm.zero_thinking,
-                                ask_words=arm.ask_words, window=arm.window, template=template)
+    prompt = {"about": core, "zero_thinking": arm.zero_thinking, "ask_words": arm.ask_words, "window": arm.window, "template": template}
 
     transcript: list[Turn] = []
     out: list[dict] = []
@@ -535,7 +505,7 @@ async def replay(arm: Arm, client, budget: Budget, sink=lambda rec: None, max_ca
                     break
                 if not calls:
                     try:
-                        warm = await client.warm(request(transcript, "warmup"))
+                        warm = await client.warm(AP.build_request(arm.params(), arm.call_type, pack, transcript, WARMUP_TAIL, **prompt))
                     except CallFailed as e:
                         print(f"{arm.name}: not run, the warm-up failed ({e})", file=sys.stderr)
                         break
@@ -553,8 +523,8 @@ async def replay(arm: Arm, client, budget: Budget, sink=lambda rec: None, max_ca
                     k = by_key[k].continues
                 newer = next((n for n in turns[i + 1:] if n.root == t.root and n.speaker != "me" and filtered(n) is None), None)
                 on_screen, used = _cards_in_view(calls, turns, i)
-                tail = AP.answer_tail(pieces, t.lang, arm.call_type, on_screen=on_screen, last_used=used)
-                rec |= await run_call(client, request(transcript, tail), arm.call_type, newer.close - t.close if newer else None)
+                req = AP.answer_request(arm.params(), arm.call_type, pack, transcript, pieces, t.lang, on_screen=on_screen, last_used=used, **prompt)
+                rec |= await run_call(client, req, arm.call_type, newer.close - t.close if newer else None)
                 rec |= {"pieces": len(pieces), "question": " ".join(pieces), "on_screen": on_screen,
                         "context": [turn_block_text(x) for x in transcript[-CONTEXT_TURNS:]]}
                 if not rec["usage"] and rec["cancelled"] and calls:
@@ -770,7 +740,7 @@ def baseline(session: Path, labels: Labels) -> dict:
     """The same score for what the recorded call really showed (`card_done` events), without any model call."""
     turns = load_session(session)
     shown = {e.get("turn") for e in _rows(session / "events.jsonl") if e.get("ev") == "card_done" and (e.get("say") or e.get("points"))
-             and e.get("kind") != "ack" and e.get("tier") in ("S", "F", "D")}
+             and e.get("kind") != "ack" and e.get("tier") in ("S", "F", "D", "W")}
     recs = [{"turn": t.key, "root": t.root, "filtered": None, "cancelled": False, "verdict": "ask" if t.key in shown else "skip",
              "say": "shown" if t.key in shown else ""} for t in turns if t.speaker != "me"]
     return {"arm": "recorded", "session": session.name, "cards": sum(bool(r["say"]) for r in recs), "hours": call_hours(turns),

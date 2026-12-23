@@ -78,10 +78,11 @@ def test_stored_answers_lose_the_output_label():
 
 def test_tail_marks_the_newest_piece_and_ends_with_the_words():
     one = A.answer_tail(["Where do you  live"], "en", "work")
-    assert one.splitlines() == ["Language: English", "Call: work", "LATEST FROM THE OTHER SIDE:", "Where do you live"]
+    assert one.splitlines() == ["Language: English", "Call: work", "LATEST FROM THE OTHER SIDE:", "Where do you live", A.REPLY_AT_ONCE]
+    assert A.answer_tail(["Where do you  live"], "en", "work", zero_thinking=False).splitlines() == one.splitlines()[:-1]
     two = A.answer_tail(["So the kiosks", "how many"], "it", "interview", on_screen=["SAY: a"], last_used=["SAY: b"]).splitlines()
     assert two[0] == "Language: Italian"
-    assert two[-2:] == ["So the kiosks", "NEWEST PIECE OF THE SAME TURN: how many"]
+    assert two[-3:] == ["So the kiosks", "NEWEST PIECE OF THE SAME TURN: how many", A.REPLY_AT_ONCE]
     assert two.index("SAY: a") < two.index("THE LAST CARD HE USED:") < two.index("SAY: b")
 
 
@@ -121,12 +122,23 @@ def test_nofact_replaces_say():
     assert kinds == ["ask", "nofact", "dropped"] and c.nofact and not c.say and c.settled
 
 
+@pytest.mark.parametrize("text, ack, cue, why", [("I see what you mean", True, True, "ack"), ("Good point", False, False, "short"),
+                                                 ("And why?", False, True, None), ("and the thing you", False, False, None), ("", False, False, "short")])
+def test_only_acknowledgements_and_very_short_turns_cause_no_request(text, ack, cue, why):
+    assert A.skip_reason(text, ack=ack, cue=cue) == why
+
+
+def test_a_key_press_and_the_answer_it_replaces_are_named_before_the_words():
+    lines = A.answer_tail(["Where do you live"], "en", "private", key=True, avoid="In Utrecht.").splitlines()
+    assert lines[2:] == [A.KEY_PRESSED, A.ANOTHER_ANSWER, "SAY: In Utrecht.", "LATEST FROM THE OTHER SIDE:", "Where do you live", A.REPLY_AT_ONCE]
+
+
 def test_answer_without_a_decision_is_shown_without_a_header():
     c, _ = read("SAY: Seven run today.")
     assert (c.verdict, c.ask, c.say) == ("ask", "", "Seven run today.")
 
 
-@pytest.mark.parametrize("text", ["Here is a card", "ASK:", "- a point first", "ADD: a date"])
+@pytest.mark.parametrize("text", ["Here is a card", "ASK:", "- a point first", "ADD: a date", "NOFACT"])
 def test_malformed_first_line(text):
     c, kinds = read(text + "\nSAY: Seven.")
     assert c.malformed and c.verdict is None and kinds == ["malformed"] and not c.say

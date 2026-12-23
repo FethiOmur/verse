@@ -9,6 +9,25 @@ proxy; the proxy gets its own key from the optional item `verse-anthropic-proxy`
 The code is `brain/verse_brain/apiroute.py`; the clients that use it are the live transport (`runtime/transport.py`), the ask/memory/
 brief/persona client (`runtime/ask.py`) and the prep models (`prep/model.py` and its subclasses).
 
+## Short answers go direct
+
+A call has two answer routes (`protocol/messages.json`). On `single`, the short card, the meeting brain leaves the proxy out: answers,
+pre-warm, keep-alive, rolling notes and the summary all go to `api.anthropic.com` (`AnthropicTransport.set_direct`). One account means one
+warm prompt cache, and there is no race, no cool-off and no switch in the middle of a call; what is left is the route's own second request
+(`runtime/answer_route.py`). The price: every request of such a call is paid. On `classic` nothing changes, and everything outside a call
+(ask, prep, persona) keeps using the proxy. He can switch in the call; the next request follows.
+
+`status ready` says where live requests go: `api_route` (`direct` or `proxy`) and, when a proxy is set up and not used, `route_reason`:
+
+| `route_reason` | Meaning |
+|---|---|
+| `by_choice` | the short card is on |
+| `proxy_auth` | the proxy is signed out or rejects its key |
+| `proxy_failed` | anything else: refused, stalled, 5xx |
+
+`VERSE_ANSWER_PATH` chooses the route a call starts on when the app names none: unset is `classic` with `single` on offer, `single` starts
+there, anything else takes `single` away.
+
 ## Configuration
 
 ### Base URL
@@ -59,7 +78,7 @@ longer read.
 Fails over to the direct API:
 
 - connection refused or reset, connect or read timeout (`offline`, `timeout`)
-- HTTP 401 / 403 (`auth`), 429 (`rate_limited`), 5xx and `overloaded_error` (`overloaded`), 402 / billing errors (`credit`: the
+- HTTP 401 / 403 (`auth`), and a 5xx whose text says `auth_unavailable` (also `auth`: a proxy that is signed out, not a busy one), 429 (`rate_limited`), 5xx and `overloaded_error` (`overloaded`), 402 / billing errors (`credit`: the
   proxy's account, not your Anthropic key's)
 - a stream that breaks before the message is complete: a transport error mid-stream, or a stream that ends without a stop reason
   (`stream_broken`)

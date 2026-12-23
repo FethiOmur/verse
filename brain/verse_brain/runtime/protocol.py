@@ -61,6 +61,10 @@ _NAME = re.compile(r"[\w.:-]{1,40}")
 IN_TYPES |= {"card_mark"}
 MARKS = {"good", "bad", "cleared"}
 LANGS = {"en", "it", "tr"}
+# The two answer routes. protocol/messages.json describes every message that depends on them: `card` and `answer_route` (brain -> Swift),
+# `start.answer_route` and `control{action:"answer_route",answer_route}` (Swift -> brain), `capabilities`, `answer_route`, `api_route` and
+# `route_reason` on `ready`. On "single" (runtime/answer_route.py) no `delta`, `select`, `covered`, `follow` or `opener_status` is sent.
+ANSWER_ROUTES = ("single", "classic")
 REMOTE_SPEAKERS = ("remote", "room")     # the room route's one mic is treated like the remote channel
 NOTICE_KINDS = {"me_conflicts", "me_missing"}
 # Interview simulation (plan S2, Shared contracts), additive: Swift -> brain `sim_start{session_dir,mode,voice}`,
@@ -340,6 +344,14 @@ class Session:
     meta: dict = field(default_factory=dict)
     brief: str = ""          # brief.md (memory/brief.py): "PAST MEETINGS WITH <name> ..." for the live model; empty when there is none
     call: "CallDirectives | None" = None   # call.json (runtime/call.py CallDirectives): per-session live-call directives; None when there is none
+    # pack.md, all of the prepared note, which the single answer route reads. `pack` is what everything else reads: the shorter
+    # pack-classic.md when the prep wrote one, else the same text.
+    whole: str = ""
+
+    @property
+    def whole_for_model(self) -> str:
+        """The whole pack as the single answer route sends it, with the brief when there is one."""
+        return self.whole if not self.brief else self.whole.rstrip() + "\n\n" + self.brief
 
     @property
     def pack_for_model(self) -> str:
@@ -351,7 +363,9 @@ class Session:
 def load_session(session_dir: str | Path) -> Session:
     """Reads the P1-1 session folder contract. Tolerates P1-1's extra meta keys and 1-3 points per entry."""
     p = Path(session_dir).expanduser()
-    pack = (p / "pack.md").read_text(encoding="utf-8")
+    whole = (p / "pack.md").read_text(encoding="utf-8")
+    classic = p / "pack-classic.md"
+    pack = classic.read_text(encoding="utf-8") if classic.is_file() else whole
     bank: dict[str, dict] = {}
     bank_file = p / "bank.jsonl"
     if bank_file.exists():
@@ -363,7 +377,7 @@ def load_session(session_dir: str | Path) -> Session:
     meta = json.loads(meta_file.read_text(encoding="utf-8")) if meta_file.exists() else {}
     from .call import load_call
 
-    return Session(p, pack, bank, meta, _read_brief(p), load_call(p))
+    return Session(p, pack, bank, meta, _read_brief(p), load_call(p), whole)
 
 
 def notes_title(folder: Path) -> str:

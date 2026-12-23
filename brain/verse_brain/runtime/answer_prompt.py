@@ -1,6 +1,7 @@
 """The answer prompt of the single-writer route: one model call per remote turn that first decides whether the owner is being
-asked anything, then writes one short card. This module is text, layout and parsing only; it opens no connection and nothing in
-the live route imports it yet (eval/run_answers.py replays calls with it).
+asked anything, then writes one short card. This module is text, layout and parsing only; it opens no connection. The live route
+(runtime/answer_route.py) and the replay (eval/run_answers.py) both build their requests with `answer_request`, so what was measured is
+what a call sends.
 
 What the model writes, line by line:
 
@@ -9,7 +10,7 @@ What the model writes, line by line:
     ASK: <the request>        the card's header, then either
       SAY: <the answer>         followed by up to two "- " points (three for "tell me about ...") and an optional
       ADD: <what is missing>    cue for a detail only the owner knows, or
-      NOFACT                    a personal fact that no source holds
+      NOFACT                    a personal fact that no source holds (never without the ASK line: there would be no header to show)
 
 The system text depends on the call type alone, so it stays one byte string for the whole call. What changes per turn (language, file
 excerpts, the card on screen, the words to answer) is in the uncached tail. The layout of pack and transcript is prompt.py's.
@@ -36,9 +37,11 @@ MAX_POINTS_WIDE = 3          # "tell me about ...", "walk me through ..."
 
 # Claude Opus 5.6 and Sonnet 5.6 have no setting that turns thinking off. This is the documented text for a route that cannot
 # afford it; it works only as the last thing in the system prompt.
-ZERO_THINKING = ("Use zero thinking. Go on instinct and reply immediately. Even one line of thinking is too slow. The one exception is "
-                 "arithmetic that takes several steps: always work that out in your thinking, using only numbers. Your reply should "
-                 "still be complete. If you're missing information, look it up before you reply.")
+# Without its sentences about arithmetic and looking things up, and with REPLY_AT_ONCE under every question, the share of requests that
+# think all the same fell from 22 % to between 3 and 15 %; those are the late cards.
+ZERO_THINKING = ("Use zero thinking. Go on instinct and reply immediately. Even one line of thinking is too slow. The first line is the "
+                 "decision: write it at once, and write the rest straight after it.")
+REPLY_AT_ONCE = "(Reply at once, without thinking.)"
 
 _MAYBE_RULE = ("MAYBE: <what they may want, at most {MAYBE_WORDS} words> - probably no question, but he could be expected to say "
                "something. Write nothing after it.\n")
@@ -135,10 +138,26 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
+MIN_WORDS = 3                # a turn with fewer words needs a question cue
+
+
+def skip_reason(text: str, *, ack: bool, cue: bool) -> str | None:
+    """Why a turn of the other side causes no request at all: an acknowledgement ("ack"), or too short to ask anything ("short"). Fragments
+    pass, because real questions arrive as fragments."""
+    if ack:
+        return "ack"
+    return "short" if len(re.findall(r"[\w']+", text)) < MIN_WORDS and not cue else None
+
+
+KEY_PRESSED = "HE PRESSED THE KEY FOR AN ANSWER: he is being asked. Start with ASK, never with SKIP or MAYBE."
+ANOTHER_ANSWER = "HE WANTS ANOTHER ANSWER THAN THIS ONE, do not repeat it:"
+
+
 def answer_tail(pieces: list[str], lang: str, call_type: str, *, files: str = "", on_screen: list[str] | None = None,
-                last_used: list[str] | None = None) -> str:
+                last_used: list[str] | None = None, key: bool = False, avoid: str = "", zero_thinking: bool = True) -> str:
     """The uncached end of a request. `pieces`: the utterance so far as speech recognition closed it, oldest first; `on_screen` and
-    `last_used`: cards as lines (`Card.lines`); `files`: prompt.files_block."""
+    `last_used`: cards as lines (`Card.lines`); `files`: prompt.files_block; `key`: he asked for this answer himself; `avoid`: the SAY line
+    of the card it replaces."""
     out = [f"Language: {LANG_NAME.get(lang, lang)}", f"Call: {call_type}"]
     if files:
         out.append(files)
@@ -146,11 +165,17 @@ def answer_tail(pieces: list[str], lang: str, call_type: str, *, files: str = ""
         out += ["THE CARD ON HIS SCREEN:", *on_screen]
     if last_used:
         out += ["THE LAST CARD HE USED:", *last_used]
+    if key:
+        out.append(KEY_PRESSED)
+    if avoid:
+        out += [ANOTHER_ANSWER, f"SAY: {avoid}"]
     out.append("LATEST FROM THE OTHER SIDE:")
     if len(pieces) > 1:
         out += [_flat(" ".join(pieces[:-1])), f"NEWEST PIECE OF THE SAME TURN: {_flat(pieces[-1])}"]
     else:
         out.append(_flat(pieces[0]))
+    if zero_thinking:
+        out.append(REPLY_AT_ONCE)
     return "\n".join(out)
 
 
@@ -161,6 +186,18 @@ def build_request(params: dict, call_type: str, pack: str, turns: list[Turn], ta
     req["system"] = system_blocks(call_type, about=about, zero_thinking=zero_thinking, ask_words=ask_words, template=template)
     req["messages"] = build_messages(answer_pack(pack), turns[window_start(len(turns), window):], tail)
     return req
+
+
+def answer_request(params: dict, call_type: str, pack: str, turns: list[Turn], pieces: list[str], lang: str, *, about: str | None = None,
+                   files: str = "", on_screen: list[str] | None = None, last_used: list[str] | None = None, key: bool = False,
+                   avoid: str = "", zero_thinking: bool = True, ask_words: int = ASK_WORDS, window: int | None = None,
+                   template: str = SYSTEM) -> dict:
+    """The request that answers one turn, live and in a replay. `turns` holds everything finalized before the newest piece, the earlier pieces
+    of the same utterance too."""
+    tail = answer_tail(pieces, lang, call_type, files=files, on_screen=on_screen, last_used=last_used, key=key, avoid=avoid,
+                       zero_thinking=zero_thinking)
+    return build_request(params, call_type, pack, turns, tail, about=about, zero_thinking=zero_thinking, ask_words=ask_words, window=window,
+                         template=template)
 
 
 # ------------------------------------------------------------------------------------------------ reading the answer
@@ -247,7 +284,7 @@ class AnswerReader:
             if kind == "ask" and text:
                 c.verdict, c.ask = "ask", text
                 return "ask"
-            if kind not in ("say", "nofact") or (kind == "say" and not text):
+            if kind != "say" or not text:
                 c.malformed = self.finished = True
                 c.dropped.append(ln)
                 return "malformed"

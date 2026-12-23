@@ -100,7 +100,7 @@ def reads_pack(call_type: str | None, unprepared: bool) -> bool:
 
 
 def for_call(session: "Session", call_type: str | None, unprepared: bool) -> "Session":
-    return session if reads_pack(call_type, unprepared) else replace(session, pack="", bank={})
+    return session if reads_pack(call_type, unprepared) else replace(session, pack="", whole="", bank={})
 
 
 @dataclass(frozen=True)

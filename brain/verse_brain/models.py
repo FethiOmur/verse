@@ -86,6 +86,11 @@ ROLES: dict[str, Role] = {
     "judge": Role(rides="answer", max_tokens=100),
     "final": Role(rides="answer", max_tokens=1_500),        # a whole summary; the card's 600 would cut it
     "grade": Role(rides="answer", max_tokens=8_000),        # a practice interview's report
+    # The single answer route (runtime/answer_route.py), as it was measured: these rows are the request settings of the measurement. The
+    # second one answers when the first model fails. Its final summary has the time to think.
+    "answer_single": Role(OPUS_5_6, 800, "low", fallback=True),
+    "answer_backup": Role(SONNET_5_6, 800, "low", fallback=True),
+    "final_single": Role(OPUS_5_6, 8_000, "medium", fallback=True),
     # Questions about past calls, one role per choice in the picker. The caps of the 5.6 models include their thinking.
     "ask_haiku": Role(HAIKU, 1_500, "medium", "disabled"),
     "ask": Role(SONNET_5_6, 6_000, "medium", fallback=True),
@@ -98,6 +103,7 @@ ROLES: dict[str, Role] = {
     "research": Role(SONNET_5_6, 16_000, "medium"),
 }
 LIVE_ROLES = ("answer_fast", "answer")      # every other live job rides one of these
+SINGLE_ROLES = ("answer_single", "answer_backup")
 
 
 def role_settings(name: str) -> Role:
@@ -121,8 +127,13 @@ def model_of(role: str) -> str:
 
 
 def models_in_use() -> tuple[str, ...]:
-    """The models of a live call, each once: what gets connections, a rate limiter, a pre-warm and a keep-alive."""
+    """The models of a live call on the classic route, each once: what gets a pre-warm and a keep-alive there."""
     return tuple(dict.fromkeys(model_of(r) for r in LIVE_ROLES))
+
+
+def live_models() -> tuple[str, ...]:
+    """Every model a live call may need, on either answer route (he can switch in the call): what gets connections and a rate limiter."""
+    return tuple(dict.fromkeys(model_of(r) for r in (*LIVE_ROLES, *SINGLE_ROLES)))
 
 
 def request_params(role: str, *, max_tokens: int | None = None, effort: str | None = None) -> dict:

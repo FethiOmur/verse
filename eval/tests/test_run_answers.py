@@ -78,7 +78,8 @@ def test_newer_piece_before_the_say_line_cancels_and_sends_the_joined_text(tmp_p
     client, calls, _ = go(arm(write_session(tmp_path / "s", PIECES)), [("ASK: the kiosks\nSAY: Too late to read.", 1.98), CARD])
     assert [c["cancelled"] for c in calls] == [True, False]
     assert calls[0]["say"] == "" and calls[0]["ms"]["end"] == 2000 and calls[0]["usage_estimated"] and calls[0]["cost_usd"] > 0
-    assert tail(client.requests[1]).endswith("So about the kiosks in town\nNEWEST PIECE OF THE SAME TURN: how many run today")
+    assert tail(client.requests[1]).splitlines()[-3:] == ["So about the kiosks in town", "NEWEST PIECE OF THE SAME TURN: how many run today",
+                                                          R.AP.REPLY_AT_ONCE]
 
 
 def test_newer_piece_after_the_say_line_sees_the_card(tmp_path):
@@ -151,7 +152,7 @@ def test_opus_request_ends_its_system_prompt_with_the_zero_thinking_text(tmp_pat
     for r in client.requests + client.warmed:
         assert r["system"][-1]["text"].endswith(R.AP.ZERO_THINKING) and "Speaks Dutch" in r["system"][-1]["text"]
     client, *_ = go(arm(f, zero_thinking=False), ["SKIP"])
-    assert R.AP.ZERO_THINKING not in json.dumps(client.requests[0])
+    assert R.AP.ZERO_THINKING not in json.dumps(client.requests[0]) and R.AP.REPLY_AT_ONCE not in tail(client.requests[0])
 
 
 # ---- failures and money

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from ..owner import OWNER
+from .answer_prompt import KEY_PRESSED
 from .transport import (AuthFailed, CreditExhausted, Ev, Offline, Overloaded, RateLimited, Transport, TransportError)
 
 
@@ -150,7 +151,18 @@ FOLLOW_CANNED = ("SAY: And that is where I keep the model on a short leash.\n"
 CARD_NOW_CANNED = "SAY: Here is what I can say right now.\n- First point.\n- Second point.\nBANK: none"
 
 
+ANSWER_CANNED = "ASK: What they asked\nSAY: Sure, here is the short answer. [f001]\n- First point. [f001]\n- Second point. [said]"
+
+
+def _single_answer(tail: str) -> Script:
+    """The single answer route: a card for a question or a key press, SKIP for the rest."""
+    *_, words, _last = ["", *tail.splitlines()]
+    return lines_script(ANSWER_CANNED if words.endswith("?") or KEY_PRESSED in tail else "SKIP")
+
+
 def default_responder(info: CallInfo) -> Script:
+    if info.route == "W":
+        return _single_answer(info.tail)
     if "FOLLOW MY ANSWER" in info.tail:
         return lines_script(FOLLOW_CANNED)
     if info.tail.startswith("SUMMARIZE-INCREMENTAL"):

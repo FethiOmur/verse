@@ -14,6 +14,7 @@ from test_runtime_helpers import make, run, session_copy, start
 from verse_brain import apiroute
 from verse_brain.apiroute import (DIRECT, DIRECT_API_URL, EV_FALLBACK, EV_PRIMARY, FALLBACK, PROXY, PROXY_PLACEHOLDER_KEY,
                                   Credentials, Router, RoutedStream, call_routed, failover_reason, load_credentials)
+from verse_brain.models import live_models
 from verse_brain.prep import keychain
 from verse_brain.prep.keychain import KeychainError
 from verse_brain.runtime import __main__ as entry
@@ -558,13 +559,13 @@ def test_transport_builds_one_client_set_per_route(monkeypatch):
     AnthropicTransport(Credentials(DIRECT_KEY, URL, PROXY_KEY))
     proxy = [b for b in built if b["api_key"] == PROXY_KEY]
     direct = [b for b in built if b["api_key"] == DIRECT_KEY]
-    assert len(proxy) == len(direct) == 4                    # (Haiku, Sonnet) x 2 lanes per route
+    assert len(proxy) == len(direct) == 2 * len(live_models()) == 8       # the models of both answer routes x 2 lanes per route
     assert all(b["base_url"] == URL and b["max_retries"] == 0 and b["timeout"].connect == 1.0 for b in proxy)
     assert all(b["base_url"] == "https://api.anthropic.com" and b["timeout"].connect == 10.0 for b in direct)
     built.clear()
     monkeypatch.setenv("VERSE_API_BASE_URL", "")
     AnthropicTransport(DIRECT_KEY)                           # a bare key, no base URL: the single direct set, as before
-    assert len(built) == 4 and all(b["base_url"] is None and b["api_key"] == DIRECT_KEY for b in built)
+    assert len(built) == 8 and all(b["base_url"] is None and b["api_key"] == DIRECT_KEY for b in built)
 
 
 def test_transport_bare_key_reads_the_proxy_item_only_with_a_base_url(monkeypatch):
@@ -588,10 +589,125 @@ def test_sdk_clients_ignore_the_auth_token_and_base_url_environment(monkeypatch)
     clients = [*AnthropicTransport(creds)._clients.items(),
                *(((t,), c) for t, c in AnthropicAskClient(creds)._clients.items()),
                *(((t,), c) for t, c in AnthropicPrepModel(creds)._clients.items())]
-    assert len(clients) == 8 + 2 + 2
+    assert len(clients) == 16 + 2 + 2
     for key, c in clients:
         assert c.auth_token is None
         assert str(c.base_url).rstrip("/") == (URL if key[0] == PROXY else DIRECT_API_URL)
+
+
+# ---------------------------------------------------------------- the single answer route leaves the proxy out
+class _Raw:
+    headers: dict = {}
+
+    def __init__(self, answer) -> None:
+        self._answer = answer
+
+    async def parse(self):
+        return self._answer
+
+
+class _Sdk:
+    """An SDK client that records which way a request went. `fault`: what the proxy answers with."""
+
+    def __init__(self, went: list, target: str, fault=None) -> None:
+        self.went, self.target, self.fault = went, target, fault
+        self.beta = self.messages = self.with_raw_response = self
+        self.beta = SimpleNamespace(messages=self)
+
+    async def create(self, **kw):
+        self.went.append(self.target)
+        if self.target == PROXY and self.fault is not None:
+            raise self.fault
+        if not kw.get("stream"):
+            return _Raw(SimpleNamespace(usage=None, stop_reason="max_tokens"))
+
+        async def events():
+            yield SimpleNamespace(type="content_block_start", content_block=SimpleNamespace(type="text"))
+            yield SimpleNamespace(type="content_block_delta", delta=SimpleNamespace(type="text_delta", text="SKIP"))
+            yield SimpleNamespace(type="message_delta", usage=None, delta=SimpleNamespace(stop_reason="end_turn"))
+        return _Raw(events())
+
+    async def count_tokens(self, **kw):
+        self.went.append(self.target)
+        return SimpleNamespace(headers={})
+
+
+def wired(fault=None) -> tuple[AnthropicTransport, list]:
+    t, went = AnthropicTransport(Credentials(DIRECT_KEY, URL, PROXY_KEY)), []
+    t._clients = {k: _Sdk(went, k[0], fault) for k in t._clients}
+    return t, went
+
+
+def signed_out():
+    import anthropic
+    import httpx2
+
+    req = httpx2.Request("POST", URL + "/v1/messages")
+    return anthropic.InternalServerError("Error code: 503", response=httpx2.Response(503, request=req),
+                                         body={"error": {"message": "auth_unavailable: no account"}})
+
+
+async def one_of_each(t) -> list[str]:
+    from verse_brain.models import request_params
+
+    req = {**request_params("answer_single"), "messages": [{"role": "user", "content": "x"}]}
+    kinds = [ev.kind async for ev in await t.open_stream("W", req, 0)]
+    _, headers, _ = await t.create("W", {**req, "max_tokens": 0}, 1)
+    await t.ping(req["model"], 0)
+    return [*kinds, headers["api_route"]]
+
+
+def test_no_live_request_of_the_single_route_reaches_the_proxy():
+    t, went = wired()
+    assert t.route_state() == {"api_route": "proxy"}
+    assert run(one_of_each(t)) == ["text", "stop", PROXY] and set(went) == {PROXY}
+    went.clear()
+    t.set_direct(True)
+    assert run(one_of_each(t)) == ["text", "stop", DIRECT] and went == [FALLBACK] * 3
+    assert t.route_state() == {"api_route": "direct", "route_reason": "by_choice"} and t.router.failovers == 0
+    went.clear()
+    t.set_direct(False)                                         # back on the classic route
+    run(one_of_each(t))
+    assert set(went) == {PROXY}
+
+
+def test_a_signed_out_proxy_is_told_from_a_busy_one():
+    from verse_brain.runtime.transport import map_sdk_error
+
+    assert isinstance(map_sdk_error(signed_out()), AuthFailed)
+    t, went = wired(signed_out())
+    assert run(one_of_each(t))[-1] == FALLBACK and went[:2] == [PROXY, FALLBACK]
+    assert t.route_state() == {"api_route": "direct", "route_reason": "proxy_auth"}
+    t, _ = wired(OSError("refused"))
+    t.router.failed_over("overloaded", 529)
+    assert t.route_state() == {"api_route": "direct", "route_reason": "proxy_failed"}
+    assert AnthropicTransport(Credentials(DIRECT_KEY)).route_state() == {"api_route": "direct"}
+
+
+def test_the_brain_sends_the_single_route_direct_and_the_classic_one_as_before(tmp_path):
+    class Told(FakeTransport):
+        def __init__(self) -> None:
+            super().__init__()
+            self.direct: list[bool] = []
+
+        def set_direct(self, on) -> None:
+            self.direct.append(on)
+
+        def route_state(self) -> dict:
+            return {"api_route": "direct", "route_reason": "by_choice"} if self.direct[-1] else {"api_route": "proxy"}
+
+    async def go():
+        t, em = Told(), ListEmitter()
+        b = Brain(t, em, Config())
+        b.start_background = False
+        await b.handle({"type": "start", "session_dir": str(session_copy(tmp_path)), "lang": "en", "answer_route": "single"})
+        await b.warmed()
+        await b.handle({"type": "control", "action": "answer_route", "answer_route": "classic"})
+        return t, em
+
+    t, em = run(go())
+    ready = em.of("status", state="ready")[0]
+    assert (ready["api_route"], ready["route_reason"]) == ("direct", "by_choice") and t.direct == [True, False]
 
 
 def test_bad_request_text_from_a_proxy_is_scrubbed(monkeypatch):

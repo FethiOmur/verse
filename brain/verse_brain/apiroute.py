@@ -294,6 +294,7 @@ class Router:
         self.first_byte_s = env_seconds(PREP_FIRST_BYTE_ENV, PREP_FIRST_BYTE_S) if first_byte_s is _ENV else first_byte_s
         self.sleep = sleep or asyncio.sleep
         self.on_fallback = False
+        self.last_reason: str | None = None     # why the last request left the proxy
         self.failovers = 0          # route switches to the fallback in this process (cool-off renewals not counted)
         self.fallback_calls = 0     # requests answered by the fallback
         self._until = 0.0
@@ -337,6 +338,7 @@ class Router:
             return
         now = self.clock()
         self._until = now + self.cool_off_s
+        self.last_reason = reason
         if self.on_fallback:
             return                      # a probe after the cool-off failed again: same route, no event
         self.on_fallback = True

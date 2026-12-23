@@ -16,8 +16,8 @@ import time
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Protocol
 
-from ..apiroute import CONTENT
-from ..models import model_of, models_in_use
+from ..apiroute import AUTH, CONTENT, DIRECT, FALLBACK
+from ..models import live_models, model_of
 
 
 class TransportError(Exception):
@@ -131,6 +131,9 @@ def _safe_message(msg: str) -> str:
     return _TOKENISH.sub("[redacted-key]", redact(msg[:400]))[:200]
 
 
+SIGNED_OUT = "auth_unavailable"      # a proxy without a sign-in answers 503 with this: not a busy service, one that will never answer
+
+
 def map_sdk_error(e: BaseException) -> TransportError:
     import anthropic
     import httpx2
@@ -142,6 +145,8 @@ def map_sdk_error(e: BaseException) -> TransportError:
     if isinstance(e, anthropic.APIStatusError):
         etype = getattr(e, "type", None) or ""
         msg = (getattr(e, "message", "") or "").lower()
+        if SIGNED_OUT in msg or SIGNED_OUT in str(getattr(e, "body", "") or "").lower():
+            return AuthFailed(f"{e.status_code} {SIGNED_OUT}", status=e.status_code)
         if e.status_code == 402 or etype == "billing_error" or "credit balance" in msg:
             return CreditExhausted(f"{e.status_code} {etype}", status=e.status_code)
         if e.status_code >= 500 or etype == "overloaded_error":
@@ -301,13 +306,14 @@ class AnthropicTransport:
 
         creds = credentials_for(api_key)
         self.router = creds.router()
+        self._live_direct = False             # `set_direct`
         self._racing: dict[int, set] = {}      # id(request) -> its RoutedStreams whose open is under way
         self._anthropic = anthropic
         self._http: dict[tuple[str, str, int], object] = {}
         self._clients: dict[tuple[str, str, int], object] = {}
         for target, (key, url) in creds.targets().items():
             connect = PROXY_CONNECT_TIMEOUT_S if target == PROXY and creds.has_fallback else 10.0
-            for model in models_in_use():
+            for model in live_models():
                 for lane in range(lanes):
                     http = anthropic.DefaultAsyncHttpxClient(
                         http2=True,
@@ -322,6 +328,27 @@ class AnthropicTransport:
     def set_event_sink(self, sink) -> None:
         """Route changes go to `sink(ev, **fields)` (the live runtime's events.jsonl)."""
         self.router.sink = sink
+
+    def set_direct(self, on: bool) -> None:
+        """Leave the configured proxy out from the next request on (the single answer route): no race, no switch, no cool-off."""
+        self._live_direct = on
+
+    @property
+    def _direct_target(self) -> str | None:
+        """The clients that go straight to the API, when every request does."""
+        if not self.router.base_url:
+            return self.router.primary
+        return FALLBACK if self._live_direct else None
+
+    def route_state(self) -> dict:
+        """`api_route` and `route_reason` of a `ready` status: where live requests go, and why not to a proxy that is set up."""
+        if not self.router.base_url:
+            return {"api_route": "direct"}
+        if self._live_direct:
+            return {"api_route": "direct", "route_reason": "by_choice"}
+        if self.router.on_fallback:
+            return {"api_route": "direct", "route_reason": "proxy_auth" if self.router.last_reason == AUTH else "proxy_failed"}
+        return {"api_route": "proxy"}
 
     # -- connection tracking: lets the metrics prove that no connection is opened at t = 0
     def _conn_ids(self, target: str, model: str, lane: int) -> set[int]:
@@ -350,13 +377,13 @@ class AnthropicTransport:
         except Exception as e:  # noqa: BLE001
             raise map_sdk_error(e) from None
         # With a base URL every stream is read by apiroute.RoutedStream, which races on the first content: mark it.
-        return _SdkStream(raw, sdk_stream, new, tap=target == PROXY, marks=bool(self.router.base_url))
+        return _SdkStream(raw, sdk_stream, new, tap=target == PROXY, marks=self._direct_target is None)
 
     async def open_stream(self, route: str, request: dict, lane: int) -> CallStream:
         from ..apiroute import RoutedStream
 
-        if not self.router.base_url:
-            return await self._open(self.router.primary, route, request, lane)   # no base URL: the direct path, unwrapped
+        if (direct := self._direct_target) is not None:
+            return await self._open(direct, route, request, lane)   # no base URL, or left out: the direct path, unwrapped
         rs = RoutedStream(self.router, lambda target: self._open(target, route, request, lane), key=request.get("model"))
         # Keyed by id(request): the engine passes the very same `call.request` object to both lanes, which is what lets
         # `route_racing` see lane 0's race from lane 1's decision. A copy of the request per lane would silently disable the
@@ -386,6 +413,9 @@ class AnthropicTransport:
     async def create(self, route: str, request: dict, lane: int) -> tuple[dict, dict, str | None]:
         from ..apiroute import call_routed
 
+        if (direct := self._direct_target) is not None:
+            usage, headers, stop = await self._create(direct, route, request, lane)
+            return usage, {**headers, "api_route": DIRECT}, stop
         return await call_routed(self.router, lambda target: self._create(target, route, request, lane),
                                  hedge_s=self.router.call_hedge_s, key=request.get("model"))
 
@@ -401,6 +431,8 @@ class AnthropicTransport:
     async def ping(self, model: str, lane: int) -> dict:
         from ..apiroute import call_routed
 
+        if (direct := self._direct_target) is not None:
+            return await self._ping(direct, model, lane)
         return await call_routed(self.router, lambda target: self._ping(target, model, lane), hedge_s=self.router.call_hedge_s,
                                  key=model)
 

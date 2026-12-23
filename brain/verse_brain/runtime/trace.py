@@ -14,6 +14,8 @@ lines add up to the cost of the call.
   usage            input, output, cache_read, cache_write tokens as far as the stream got; `cost_usd` is their gross list price
   stop_reason, error, dropped_reason
   prompt_hash      equal for two requests with the same settings, system prompt and prepared notes
+  hedged           single route only: this request was the duplicate of a slow one. `request` names its part (first, hedge, backup, retry) and
+                   `card_id` the card; `usage_estimated`: it was closed early, so its usage is an estimate
   tail, output     the whole question block and the whole answer, so that a bad card can be asked again
 
 The transcript part of the request is not here: transcript.jsonl has it. The file is as private as the transcript, never copy it out of the
@@ -35,6 +37,7 @@ from ..prep.model import Usage
 from .events import JsonLog
 
 if TYPE_CHECKING:
+    from .answer_route import Request
     from .engine import Call
 
 FILE = "calls.jsonl"
@@ -70,7 +73,7 @@ class CallTrace(JsonLog):
         else:
             self.append({"run": self.run, **rec})
 
-    def call(self, c: "Call", pack: str) -> None:
+    def call(self, c: "Call | Request", pack: str) -> None:
         u = c.usage
         self._add({"t": round(c.t0, 3), "call_id": c.id, "turn_id": c.turn_id, "tier": c.tier, "role": TIER_ROLES.get(c.tier, c.tier),
                    "model": c.served, "route": c.api_route, "ms_first_text": _ms(c.t.get("first_delta"), c.t0), "ms_done": _ms(c.t_end, c.t0),
@@ -79,7 +82,7 @@ class CallTrace(JsonLog):
                                   cache_write=u.get("cache_creation_input_tokens") or 0).as_dict(),
                    "cost_usd": rounded(c.cost()), "stop_reason": c.stop_reason, "error": c.error.kind if c.error else None,
                    "dropped_reason": c.dropped_reason, "prompt_hash": prompt_hash(c.request, pack),
-                   "tail": c.request["messages"][-1]["content"][-1]["text"], "output": "".join(c.output)})
+                   "tail": c.request["messages"][-1]["content"][-1]["text"], "output": "".join(c.output), **c.trace_extra})
 
     def warm(self, kind: str, t0: float, t_end: float, *, model: str, route: str | None, usage: Usage, stop_reason: str | None,
              cost: float | None) -> None:
