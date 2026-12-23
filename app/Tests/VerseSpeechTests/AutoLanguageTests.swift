@@ -164,6 +164,36 @@ final class AutoLanguageTests: XCTestCase {
         }
     }
 
+    /// An unprepared call starts in English and everybody speaks Turkish: the English recognizer writes real English words. The shadow takes
+    /// turns, so the other candidate hears a sentence in between.
+    func testACallThatStartedInALanguageNobodySpeaksGetsOut() {
+        for confidence in [0.35, nil] {
+            var d = AutoLanguageDetector(current: "en", auto: true)
+            d.shadowActive = true
+            var switched: Int?
+            for (i, shadow) in ["tr", "tr", "it", "tr", "tr"].enumerated() {
+                let s = Double(i) * 6
+                let hint = d.note(fin([Self.en1, Self.en2, Self.en3][i % 3], s, s + 4, lang: "en", confidence: confidence))
+                if i > 0 { XCTAssertEqual(hint, "tr", "the shadow stays with the language in doubt") }
+                d.note(fin(shadow == "tr" ? Self.tr1 : Self.garbledIt, s, s + 4, lang: shadow, confidence: shadow == "tr" ? 0.9 : 0.3, shadow: true))
+                if let x = d.advance(to: s + 5.6) { switched = i; XCTAssertEqual(x.to, "tr"); break }
+            }
+            XCTAssertEqual(switched, 4, "the fourth sure sentence")
+        }
+    }
+
+    /// An accent now and then: the Italian shadow is sure of one sentence in two, for a long time.
+    func testDoubtsThatAreNotInARowNeverSwitch() {
+        var d = AutoLanguageDetector(current: "en", auto: true)
+        d.shadowActive = true
+        for i in 0..<30 {
+            let s = Double(i) * 6
+            d.note(fin([Self.en1, Self.en2, Self.en3][i % 3], s, s + 5, lang: "en", confidence: 0.45))
+            d.note(fin(i % 4 == 3 ? Self.garbledIt : Self.it1, s, s + 5, lang: "it", confidence: i % 4 == 3 ? 0.4 : 0.9, shadow: true))
+            XCTAssertNil(d.advance(to: s + 6.6), "final \(i + 1)")
+        }
+    }
+
     func testTurkishIsRecognizedAsAThirdLanguage() {
         var d = AutoLanguageDetector(current: "en", auto: true)
         let x = feed(&d, [fin(Self.tr1, 0, 3), fin(Self.tr1, 4, 7)])

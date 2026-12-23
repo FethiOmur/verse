@@ -20,6 +20,14 @@ public struct AutoLangConfig: Sendable, Equatable {
     /// dominant language (brain runtime/lang.py `SUBSTANTIVE_WORDS`), so the recognizers never switch on less evidence than
     /// the answer language needs (owner decision 8): a recognizer in the wrong language tags the other side's words wrongly.
     public var minVoteWords = 6
+    /// Clear text in the current language can still be a wrong recognizer's own invention (English words made of Turkish speech). A
+    /// shadow that is this sure of the same speech raises a doubt ...
+    public var doubtScore = 0.8
+    /// ... and this many such finals in a row, with this much speech, switch the call. More than an accent brings together.
+    public var doubtFinals = 4
+    public var doubtSpeechSeconds = 12.5
+    /// A doubt nobody renewed for this long is forgotten.
+    public var doubtKeepSeconds = 60.0
     /// A shadow recognizer's text must beat the main recognizer's own text by this much to outvote it.
     public var margin = 0.1
     /// How long a main final waits for the shadow's final of the same speech before it is judged: past the Apple recognizers'
@@ -106,6 +114,7 @@ public struct AutoLangDecision: Sendable, Equatable {
 /// - a shadow final alone votes only where the main recognizer heard nothing: while the main one is still writing the same speech
 ///   (`hear`), the shadow waits for its final. The same speech never counts twice.
 /// The language switches when the run of votes for one other language has `minConsecutive` finals and `minSpeechSeconds`,
+/// or the longer run of doubts (`doubtFinals`) for a call that started in a language nobody speaks,
 /// not within `minDwell` of the last switch, and only while `auto` is on.
 public struct AutoLanguageDetector: Sendable {
     public var config: AutoLangConfig
@@ -122,6 +131,8 @@ public struct AutoLanguageDetector: Sendable {
     private var open: (start: TimeInterval, end: TimeInterval)?
     private var votes: [AutoLangVote] = []
     private var run: Run?
+    /// Finals in a row in which a shadow was sure of another language, also where the main text looked clear (`doubtScore`).
+    private var doubt: Run?
     private var units: [LangFinal] = []         // main finals waiting for their shadow
     private var shadows: [(f: LangFinal, used: Bool)] = []
     /// Remote main finals already judged, with their text's best language and score: a shadow final of the same speech
@@ -149,6 +160,7 @@ public struct AutoLanguageDetector: Sendable {
         guard on != auto else { return }
         auto = on
         run = nil
+        doubt = nil
         units = []
         shadows = []
         judged = []
@@ -161,6 +173,7 @@ public struct AutoLanguageDetector: Sendable {
         current = lang
         lastSwitchAt = t
         run = nil
+        doubt = nil
         units = []
         shadows = []
         judged = []
@@ -172,6 +185,7 @@ public struct AutoLanguageDetector: Sendable {
         current = lang
         lastSwitchAt = previous
         run = nil
+        doubt = nil
     }
 
     /// Candidate languages for the shadow, most likely first: the language of the open run, then the ones voted for lately,
@@ -207,6 +221,7 @@ public struct AutoLanguageDetector: Sendable {
         }
         units.append(f)
         open = nil
+        if let doubt { return doubt.lang }       // the shadow keeps listening in the language in doubt
         if let top = LanguageID.hypotheses(f.text, allowed: config.allowed).first(where: { $0.lang != current }), top.confidence >= 0.25 {
             return top.lang
         }
@@ -241,13 +256,15 @@ public struct AutoLanguageDetector: Sendable {
         shadows.removeAll { $0.f.end < t - config.keepSeconds }
         judged.removeAll { $0.end < t - config.keepSeconds }
 
-        guard let r = run, r.lang != current, config.allowed.contains(r.lang),
-              r.finals >= config.minConsecutive, r.seconds >= config.minSpeechSeconds else { return nil }
+        let sure = run.flatMap { $0.finals >= config.minConsecutive && $0.seconds >= config.minSpeechSeconds ? $0 : nil }
+        let stuck = doubt.flatMap { $0.finals >= config.doubtFinals && $0.seconds >= config.doubtSpeechSeconds ? $0 : nil }
+        guard let r = sure ?? stuck, r.lang != current, config.allowed.contains(r.lang) else { return nil }
         if let last = lastSwitchAt, t - last < config.minDwell { return nil }
         let d = AutoLangDecision(from: current, to: r.lang, finals: r.finals, seconds: r.seconds, channel: r.channel)
         current = r.lang
         lastSwitchAt = t
         run = nil
+        doubt = nil
         units = []
         shadows = []
         judged = []
@@ -271,6 +288,27 @@ public struct AutoLanguageDetector: Sendable {
         guard words.count >= config.minVoteWords else { return false }
         for i in words.indices.dropFirst(2) where words[i] == words[i - 1] && words[i] == words[i - 2] { return false }
         return LanguageID.hypotheses(text, allowed: config.allowed).first.map { $0.lang == current && $0.confidence >= config.clearText } ?? false
+    }
+
+    /// A shadow at least as sure as the main recognizer is of its clear text raises the doubt, as does every vote for another language.
+    /// The doubt ends when the same shadow hears a sentence and is not sure, not when another candidate happened to listen.
+    private mutating func noteDoubt(_ voted: String?, main: LangFinal?, start: TimeInterval, end: TimeInterval, channel: Channel,
+                                    shadow: (lang: String, score: Double)?) {
+        if let d = doubt, start - d.end > config.doubtKeepSeconds { doubt = nil }
+        var lang = voted == current ? nil : voted
+        if lang == nil, let s = shadow, s.lang != current, s.score >= config.doubtScore, s.score >= main?.confidence ?? 0 { lang = s.lang }
+        guard let lang else {
+            if let d = doubt, let s = shadow, s.lang == d.lang { doubt = nil }
+            return
+        }
+        guard var d = doubt, d.lang == lang else {
+            doubt = Run(lang: lang, finals: 1, seconds: max(0, end - start), channel: channel, end: end)
+            return
+        }
+        if start >= d.end - 0.2 { d.finals += 1 }
+        d.seconds += max(0, end - max(start, d.end))
+        d.end = max(d.end, end)
+        doubt = d
     }
 
     private func side(_ f: LangFinal, as lang: String? = nil) -> AutoLangVote.Side {
@@ -323,6 +361,7 @@ public struct AutoLanguageDetector: Sendable {
             voted = s.lang
         }
 
+        noteDoubt(voted, main: main, start: start, end: end, channel: channel, shadow: shadowBest)
         guard let lang = voted else { return }     // abstained: neither starts nor ends a run
         recentVotes.append(lang)
         if recentVotes.count > 4 { recentVotes.removeFirst() }
