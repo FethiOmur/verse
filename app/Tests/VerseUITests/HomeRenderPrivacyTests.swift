@@ -96,6 +96,32 @@ final class HomeRenderPrivacyTests: XCTestCase {
         XCTAssertNotEqual(try status("/usr/bin/security", "help"), 0, "a render can ask for a key")
     }
 
+    /// `VERSE_RENDER_HOME` can be set by hand. A render deleted whatever folder it named.
+    func testARenderDeletesOnlyAScratchHomeOfItsOwn() throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory
+        let owner = temp.appendingPathComponent("verse-owner-\(UUID().uuidString)", isDirectory: true)
+        let scratch = temp.appendingPathComponent("verse-render-\(UUID().uuidString)", isDirectory: true)
+        let named = temp.appendingPathComponent("verse-render-notes-\(UUID().uuidString)", isDirectory: true)
+        let link = temp.appendingPathComponent("verse-render-\(UUID().uuidString)")
+        let elsewhere = owner.appendingPathComponent("verse-render-\(UUID().uuidString)", isDirectory: true)
+        defer { for url in [link, owner, scratch, named] { try? fm.removeItem(at: url) } }
+        for folder in [owner, scratch, named, elsewhere] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("keep".utf8).write(to: folder.appendingPathComponent("file.txt"))
+        }
+        try fm.createSymbolicLink(at: link, withDestinationURL: owner)
+
+        for (folder, what) in [(owner, "a folder of the owner"), (elsewhere, "a folder outside the temporary one"),
+                               (named, "a folder with another name"), (link, "the target of a link"),
+                               (scratch.appendingPathComponent("../\(owner.lastPathComponent)"), "a path through the scratch home")] {
+            HomeRenderProcess.removeScratchHome(folder)
+            XCTAssertTrue(fm.fileExists(atPath: folder.appendingPathComponent("file.txt").path), "\(what) was deleted")
+        }
+        HomeRenderProcess.removeScratchHome(scratch)
+        XCTAssertFalse(fm.fileExists(atPath: scratch.path), "the scratch home stays behind")
+    }
+
     func testARenderNeverTakesTheKeyboard() {
         let w = HomeRender.RenderWindow(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10), styleMask: [.borderless], backing: .buffered, defer: true)
         w.isReleasedWhenClosed = false

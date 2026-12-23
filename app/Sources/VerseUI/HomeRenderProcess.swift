@@ -64,7 +64,7 @@ public enum HomeRenderProcess {
             guard let home = environment[homeVariable] else { relaunch(request, arguments: arguments) }
             let scratch = URL(fileURLWithPath: home, isDirectory: true)
             guard isolated(in: home) else {
-                try? FileManager.default.removeItem(at: scratch)
+                removeScratchHome(scratch)
                 fail("this process could still reach the owner's files; nothing was rendered", code: 1)
             }
             run(request, home: scratch)
@@ -101,7 +101,7 @@ public enum HomeRenderProcess {
     /// app, so it cannot be changed in place.
     private static func relaunch(_ request: Request, arguments: [String]) -> Never {
         let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
-            .appendingPathComponent("verse-render-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent(scratchPrefix + UUID().uuidString, isDirectory: true)
         guard let executable = Bundle.main.executablePath, let owner = ownerHome else { fail("the app or the user was not found", code: 1) }
         do {
             try FileManager.default.createDirectory(at: home.appendingPathComponent("Library/Preferences", isDirectory: true), withIntermediateDirectories: true)
@@ -115,8 +115,21 @@ public enum HomeRenderProcess {
         var argv: [UnsafeMutablePointer<CChar>?] = command.map { strdup($0) } + [nil]
         execv(command[0], &argv)
         let reason = String(cString: strerror(errno))
-        try? FileManager.default.removeItem(at: home)
+        removeScratchHome(home)
         fail("the render process did not start: \(reason)", code: 1)
+    }
+
+    private static let scratchPrefix = "verse-render-"
+
+    /// Deletes the folder only if `relaunch` can have made it: directly in the temporary folder and with a name of that form. The variable
+    /// can be set by hand or inherited, and then it names a folder of the owner.
+    static func removeScratchHome(_ home: URL) {
+        guard let real = realPath(home.path), let temp = realPath(FileManager.default.temporaryDirectory.path) else { return }
+        let folder = URL(fileURLWithPath: real, isDirectory: true)
+        let name = folder.lastPathComponent
+        guard real == (temp as NSString).appendingPathComponent(name), name.hasPrefix(scratchPrefix),
+              UUID(uuidString: String(name.dropFirst(scratchPrefix.count))) != nil else { return }
+        try? FileManager.default.removeItem(at: folder)
     }
 
     /// Tries what must not work: the home folder has to be the scratch one, a write into his Library has to fail, and a setting must
@@ -154,7 +167,7 @@ public enum HomeRenderProcess {
                 let why = (error as? UsageError)?.message ?? error.localizedDescription
                 FileHandle.standardError.write(Data("render failed: \(why) (a sleeping display cannot be captured)\n".utf8))
             }
-            try? FileManager.default.removeItem(at: home)
+            removeScratchHome(home)
             exit(code)
         }
         app.run()
