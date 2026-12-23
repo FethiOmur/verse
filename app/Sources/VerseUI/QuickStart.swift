@@ -21,10 +21,12 @@ public enum QuickStart {
         }
     }
 
-    /// phone, then meeting, then room (spec 2.1 "Audio route").
-    public static func pickRoute(_ facts: RouteFacts) -> AudioRoute {
+    /// phone, then meeting, then room (spec 2.1 "Audio route"). A prepared session is a meeting also while no meeting app holds
+    /// the microphone yet: he starts Verse and then joins the call in the browser. Starting such a call on the room route lost the
+    /// other side's first sentences and paid for a second set of recognizers (`RoomOffer` is the way out for a talk in one room).
+    public static func pickRoute(_ facts: RouteFacts, prepared: Bool = false) -> AudioRoute {
         if facts.phoneCallActive { return .phone }
-        if facts.meetingAppHoldsMic { return .meeting }
+        if prepared || facts.meetingAppHoldsMic { return .meeting }
         return .room
     }
 
@@ -63,6 +65,30 @@ public enum QuickStart {
             guard autoPicked, !rehearsal, !attempted, route == .room, !switching else { return false }
             attempted = true
             return true
+        }
+    }
+
+    /// A prepared session starts on the meeting route without knowing that there is a call. When nothing shows one after `delay`
+    /// (no meeting app on the microphone, no sound from one), the island offers the room route: the talk may be in this room, and
+    /// on the meeting route the other person counts as him. Offered once and never switched by itself. One value per run.
+    public struct RoomOffer: Sendable, Equatable {
+        public static let delay: TimeInterval = 60
+
+        /// The question may still be asked, or is on screen.
+        public private(set) var open: Bool
+
+        /// `live`: real audio, not a test file or a rehearsal.
+        public init(route: AudioRoute, mode: SessionMode, autoPicked: Bool, live: Bool) {
+            open = route == .meeting && mode == .prepared && autoPicked && live
+        }
+
+        /// There is a call after all, he picked a route himself, or he answered.
+        public mutating func settle() { open = false }
+
+        /// `delay` is over. True: ask now.
+        public mutating func due(route: AudioRoute, facts: RouteFacts) -> Bool {
+            if route != .meeting || facts.meetingAppHoldsMic { open = false }
+            return open
         }
     }
 
@@ -144,11 +170,11 @@ public enum QuickStart {
     public static func plan(choice: SessionChoice, now: Date, facts: RouteFacts, lang: String, root: URL = SessionCatalog.root,
                             timeZone: TimeZone = .current, routeOverride: AudioRoute? = nil, useGeneralPrep: Bool = false) throws -> Plan {
         // A route picked by hand (the menu's Audio source submenu) beats the automatic pick.
-        let route = runnableRoute(routeOverride ?? pickRoute(facts))
         switch choice {
         case .prepared(let name):
-            return Plan(route: route, mode: .prepared, session: name, lang: lang)
+            return Plan(route: runnableRoute(routeOverride ?? pickRoute(facts, prepared: true)), mode: .prepared, session: name, lang: lang)
         case .adhoc:
+            let route = runnableRoute(routeOverride ?? pickRoute(facts))
             let name = try SessionCatalog.createAdhoc(now: now, route: route, lang: lang, root: root, timeZone: timeZone,
                                                        useGeneralPrep: useGeneralPrep)
             return Plan(route: route, mode: .unprepared, session: name, lang: lang)

@@ -120,7 +120,6 @@ final class AppleDictationTranscriber: DictationTranscribing {
         let kind = EngineFactory.defaultKind(for: lang)
         c.engineKind = kind
         c.statusSink = nil
-        c.releaseIdleModelsOnStop = false
         if vocabularyTakesEffect(kind) {
             c.contextualStrings = Array(vocabulary.prefix(DictationSettings.vocabularyCap))
         }

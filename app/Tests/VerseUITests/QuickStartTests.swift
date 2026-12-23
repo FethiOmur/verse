@@ -27,6 +27,38 @@ final class QuickStartTests: XCTestCase {
         XCTAssertEqual(QuickStart.pickRoute(.init(phoneCallActive: true, meetingAppHoldsMic: true)), .phone, "phone first")
         XCTAssertEqual(QuickStart.pickRoute(.init(phoneCallActive: false, meetingAppHoldsMic: true)), .meeting)
         XCTAssertEqual(QuickStart.pickRoute(.init()), .room, "neither: the microphone alone")
+        XCTAssertEqual(QuickStart.pickRoute(.init(), prepared: true), .meeting, "a prepared session is a meeting before he has joined it")
+        XCTAssertEqual(QuickStart.pickRoute(.init(phoneCallActive: true), prepared: true), .phone)
+    }
+
+    /// Start before joining the call in the browser. A route picked by hand still wins, and an unprepared call keeps its pick.
+    func testAPreparedSessionStartsOnTheMeetingRoute() throws {
+        func route(_ choice: QuickStart.SessionChoice, override: AudioRoute? = nil) throws -> AudioRoute {
+            try QuickStart.plan(choice: choice, now: now, facts: .init(), lang: "en", root: try tempRoot(), routeOverride: override).route
+        }
+        XCTAssertEqual(try route(.prepared("mara")), .meeting)
+        XCTAssertEqual(try route(.prepared("mara"), override: .room), .room)
+        XCTAssertEqual(try route(.adhoc), .room)
+        XCTAssertEqual(try route(.adhoc, override: .meeting), .meeting)
+    }
+
+    func testTheRoomIsOfferedOnlyToAnAutomaticPreparedCallWithoutAMeetingApp() {
+        func offer(_ route: AudioRoute = .meeting, _ mode: SessionMode = .prepared, auto: Bool = true, live: Bool = true) -> QuickStart.RoomOffer {
+            QuickStart.RoomOffer(route: route, mode: mode, autoPicked: auto, live: live)
+        }
+        var o = offer()
+        XCTAssertTrue(o.due(route: .meeting, facts: .init()))
+        o.settle()
+        XCTAssertFalse(o.due(route: .meeting, facts: .init()), "asked once")
+        var joined = offer()
+        XCTAssertFalse(joined.due(route: .meeting, facts: .init(meetingAppHoldsMic: true)))
+        XCTAssertFalse(joined.open, "there is a call: never asked later")
+        var moved = offer()
+        XCTAssertFalse(moved.due(route: .room, facts: .init()))
+        XCTAssertFalse(offer(auto: false).open, "he picked the route")
+        XCTAssertFalse(offer(.meeting, .unprepared).open)
+        XCTAssertFalse(offer(.room).open)
+        XCTAssertFalse(offer(live: false).open, "a rehearsal or a test file")
     }
 
     func testMeetingAppHoldingTheMicFromTheProcessList() {

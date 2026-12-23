@@ -65,6 +65,10 @@ final class MeetingRouteUpgradeTests: XCTestCase {
         var stopping = false
         var sessions: [String] = ["sample-call"]
         var detectedDuringRun: [String] = []
+        var preparedFor: [String?] = []
+        var roomAnswers: [PromptAction] = []
+        func prepareToListen(session: String?) { preparedFor.append(session) }
+        func answerRoomOffer(_ action: PromptAction) { roomAnswers.append(action) }
         func refreshSessions() {}
         func start() {}
         func startUnprepared() {}
@@ -92,6 +96,7 @@ final class MeetingRouteUpgradeTests: XCTestCase {
         host.running = true
         try await detect(host)
         XCTAssertEqual(host.detectedDuringRun, ["Zoom"])
+        XCTAssertEqual(host.preparedFor.count, 0, "the running call has its own")
         XCTAssertNil(host.overlay.state.meetingPrompt)
     }
 
@@ -100,6 +105,7 @@ final class MeetingRouteUpgradeTests: XCTestCase {
         try await detect(idle)
         XCTAssertEqual(idle.detectedDuringRun, [], "no call: the prompt is the answer")
         XCTAssertNotNil(idle.overlay.state.meetingPrompt)
+        XCTAssertEqual(idle.preparedFor.count, 1, "the recognizers load while the question is up")
 
         let stopping = RunHost()
         stopping.running = true
@@ -146,5 +152,95 @@ final class MeetingRouteUpgradeTests: XCTestCase {
         let (c, _) = try controller(meetingAppHoldsMic: false)
         c.meetingDetectedDuringRun(appName: "Zoom")
         XCTAssertFalse(c.routeUpgrade.attempted)
+    }
+
+    func testStartUsesTheRoutePickedInTheMenuOnce() throws {
+        let (c, launches) = try controller(meetingAppHoldsMic: false)
+        let dir = c.sessionsRoot.appendingPathComponent("sample-call")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data().write(to: dir.appendingPathComponent("pack.md"))
+        c.settings.sessionName = "sample-call"
+        c.chooseRoute(.room)
+        c.start()
+        c.start()
+        XCTAssertEqual(launches().map(\.route), [.room, .meeting])
+        XCTAssertEqual(launches().map(\.autoRoute), [false, true])
+    }
+
+    // MARK: the recognizers, ahead of the call
+
+    func testModelsAreLoadedAheadOnlyForACallThatStartsInEnglish() throws {
+        let (c, _) = try controller(meetingAppHoldsMic: false)
+        var loads: [Int] = []
+        c.loadRecognizers = { loads.append($0) }
+        let dir = c.sessionsRoot.appendingPathComponent("sample-call")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(#"{"languages": ["it"]}"#.utf8).write(to: dir.appendingPathComponent("meta.json"))
+        c.settings.defaultCallLanguage = "auto"
+        c.prepareToListen(session: "sample-call")
+        XCTAssertEqual(loads, [], "the Italian recognizer is Apple's")
+        c.prepareToListen(session: nil)
+        XCTAssertEqual(loads, [2])
+        c.settings.defaultCallLanguage = "tr"
+        c.prepareToListen(session: nil)
+        XCTAssertEqual(loads, [2])
+    }
+
+    // MARK: the room offer
+
+    private func waiting() throws -> VerseController {
+        let (c, _) = try controller(meetingAppHoldsMic: false)
+        c.setRunningForPreview(true)
+        c.overlay.sessionStarting(lang: "en", session: "sample-call")
+        c.roomOffer = QuickStart.RoomOffer(route: .meeting, mode: .prepared, autoPicked: true, live: true)
+        return c
+    }
+
+    func testAMinuteWithoutACallOffersTheRoom() throws {
+        let c = try waiting()
+        c.offerRoomRoute()
+        XCTAssertEqual(c.overlay.state.meetingPrompt?.kind, .roomRoute)
+        c.answerRoomOffer(.dismiss)
+        XCTAssertNil(c.overlay.state.meetingPrompt)
+        c.offerRoomRoute()
+        XCTAssertNil(c.overlay.state.meetingPrompt, "asked once")
+    }
+
+    func testTheOfferGoesWhenTheCallAppears() throws {
+        let c = try waiting()
+        c.offerRoomRoute()
+        c.meetingDetectedDuringRun(appName: "Zoom")
+        XCTAssertNil(c.overlay.state.meetingPrompt)
+        c.offerRoomRoute()
+        XCTAssertNil(c.overlay.state.meetingPrompt)
+    }
+
+    func testTheCoordinatorPassesTheAnswerOn() throws {
+        let host = RunHost()
+        host.running = true
+        let c = MeetingCoordinator(host: host, settings: meetingSettings(), calendar: CalendarSource(backend: NoCalendar()),
+                                   detector: MeetingDetector(table: MicTable()), upcoming: { _ in [] },
+                                   eventMap: EventSessionMap(url: try tempDir().appendingPathComponent("map.json")), now: { self.t0 })
+        host.overlay.showPrompt(.roomRoute)
+        c.promptAction(.accept)
+        c.promptAction(.dismiss)
+        XCTAssertEqual(host.roomAnswers, [.accept, .dismiss])
+    }
+
+    /// In a running call the question never takes the place of an answer, a cue or the teleprompter.
+    func testTheOfferWaitsBehindAnAnswer() {
+        var s = OverlayState()
+        s.running = true
+        s.meetingPrompt = .roomRoute
+        func shown(prompter: Bool = false) -> Bool { if case .prompt = IslandKind.resolve(s, prompterOpen: prompter) { return true }; return false }
+        XCTAssertTrue(shown())
+        XCTAssertFalse(shown(prompter: true))
+        s.nudge = OverlayNudge(id: "n", title: "", lines: ["Ask about the rollout"])
+        XCTAssertFalse(shown())
+        s.nudge = nil
+        s.card = OverlayCard(turnID: "r1", question: "What is the plan?")
+        XCTAssertFalse(shown())
+        s.meetingPrompt = .detected(appName: "Zoom", eventTitle: nil, plan: .unprepared)
+        XCTAssertTrue(shown(), "every other prompt comes first, as before")
     }
 }

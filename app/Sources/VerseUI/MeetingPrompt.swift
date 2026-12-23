@@ -19,6 +19,8 @@ public struct MeetingPrompt: Equatable, Sendable {
         case upcoming
         /// A session ended with a `summary.md`: "Save summary to vault?".
         case saveSummary
+        /// In a running prepared session without a sign of a call: "Talking in this room?" (`QuickStart.RoomOffer`).
+        case roomRoute
         /// The summary was written (information; the button closes it).
         case saved
     }
@@ -63,6 +65,14 @@ public struct MeetingPrompt: Equatable, Sendable {
         case unprepared
         /// No calendar event: Start uses the session chosen in the menu (nil: none is prepared yet).
         case selected(String?)
+
+        var sessionName: String? {
+            switch self {
+            case .prepared(let name): return name
+            case .selected(let name): return name
+            case .unprepared: return nil
+            }
+        }
     }
 
     /// "Meeting detected · Start Verse?" with the calendar event and the session it will use underneath.
@@ -107,6 +117,14 @@ public struct MeetingPrompt: Equatable, Sendable {
         case .selected(nil): tail = L10n.tr("no session prepared yet")
         }
         return head.isEmpty ? tail : head + "\n" + tail
+    }
+
+    // MARK: room route
+
+    public static var roomRoute: MeetingPrompt {
+        MeetingPrompt(kind: .roomRoute, title: L10n.tr("Talking in this room?"),
+                      subtitle: L10n.tr("No call found yet. Verse can listen through the microphone."),
+                      acceptLabel: L10n.tr("Listen here"), dismissLabel: L10n.tr("Not now"))
     }
 
     // MARK: summary prompts

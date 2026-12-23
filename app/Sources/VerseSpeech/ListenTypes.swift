@@ -55,9 +55,9 @@ public struct ListenConfig: Sendable {
     public var micAsRemote: Bool = false
     /// Bundle-ID tap first, PID-list tap as the fallback.
     public var tapRoute: TapRoutePreference = .auto
-    /// Review S5: `stop()` unloads the Nemotron models nobody holds any more, in the background (`NemotronModel.unloadIdle`).
-    /// Off keeps them pooled for the next session (a 16-21 s load saved, about 600 MB per model kept).
-    public var releaseIdleModelsOnStop: Bool = true
+    /// A channel more than `LagWatch.tooFar` seconds behind starts its recognizer again at the live position and skips what it
+    /// had not reached (a call: an old answer is worth less than a current one). Off: every word counts, however late (a dictation).
+    public var restartWhenBehind: Bool = false
     /// Off: voice processing ducks the meeting audio (>= 8 dB even at the minimum level, measured).
     public var voiceProcessing: Bool = false
     /// Silence appended after a file or memory clip so the recognizer settles, as it would in a live call.

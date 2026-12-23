@@ -13,7 +13,8 @@ import os
 ///   boundary); Nemotron starts on a fresh stream at the boundary and its results are shifted by the boundary time
 ///   so both engines share one audio timeline. No audio is fed to both, so no word is transcribed twice, and the
 ///   silence between them means none falls in the cut.
-/// - If the model is missing or fails to load, Apple simply keeps running (`engine_fallback` status).
+/// - If the model is missing or fails to load, Apple simply keeps running (`engine_fallback` status). It also keeps running
+///   while both models are in use (a route switch: the old pipeline still holds them); the switch follows when one is given back.
 final class SwitchingEngine: TranscriptionEngine, @unchecked Sendable {
     let lang: String
     /// Silence that makes a turn boundary.
@@ -36,6 +37,8 @@ final class SwitchingEngine: TranscriptionEngine, @unchecked Sendable {
     private var router: Task<Void, Never>?
     private var appleFlush: Task<Void, Never>?
     private var switched = false
+    /// Stream time at which the local engine's own stream began.
+    private var switchedAt: TimeInterval = 0
     private var failureHandler: (@Sendable (String) -> Void)?
 
     init(lang: String, apple: any TranscriptionEngine,
@@ -61,6 +64,10 @@ final class SwitchingEngine: TranscriptionEngine, @unchecked Sendable {
 
     var engineName: String { lock.withLockUnchecked { activeName } }
     var hasSwitched: Bool { lock.withLockUnchecked { switched } }
+    var processedSeconds: TimeInterval? {
+        let (e, shift) = lock.withLockUnchecked { (switched ? local : apple, switched ? switchedAt : 0) }
+        return e?.processedSeconds.map { $0 + shift }
+    }
 
     func attach(channel: Channel, status: @escaping @Sendable (ListenStatus) -> Void) {
         lock.withLockUnchecked {
@@ -93,7 +100,7 @@ final class SwitchingEngine: TranscriptionEngine, @unchecked Sendable {
         if let makeLocal {
             let clock = ContinuousClock()
             let t0 = clock.now
-            let task = Task.detached(priority: .utility) { [weak self] in
+            let task = Task.detached(priority: .userInitiated) { [weak self] in
                 do {
                     let e = try await makeLocal()
                     let d = clock.now - t0
@@ -107,9 +114,11 @@ final class SwitchingEngine: TranscriptionEngine, @unchecked Sendable {
                     }
                     if drop { await e.cancel() }
                 } catch {
-                    self?.lock.withLockUnchecked { self?.loadFailed = true }
-                    self?.report(ListenStatus(state: "engine_fallback", engine: self?.apple.engineName,
-                                              reason: "Nemotron failed to load: \(error)"))
+                    // Given up while it waited for a model: the session is over, nothing failed.
+                    guard let self, !self.lock.withLockUnchecked({ self.abandoned }) else { return }
+                    self.lock.withLockUnchecked { self.loadFailed = true }
+                    self.report(ListenStatus(state: "engine_fallback", engine: self.apple.engineName,
+                                             reason: "Nemotron failed to load: \(error)"))
                 }
             }
             lock.withLockUnchecked { loadTask = task }
@@ -185,6 +194,7 @@ final class SwitchingEngine: TranscriptionEngine, @unchecked Sendable {
             let from = lock.withLockUnchecked { () -> String in
                 appleFlush = flush
                 switched = true
+                switchedAt = boundary
                 let old = activeName
                 activeName = engine.engineName
                 return old
@@ -222,12 +232,13 @@ final class SwitchingEngine: TranscriptionEngine, @unchecked Sendable {
     /// The session is over without a switch: a local engine that is loaded (or still loading) is released, but the
     /// caller never waits for a load.
     private func abandonLoad() {
-        let e = lock.withLockUnchecked { () -> (any TranscriptionEngine)? in
+        let (e, load) = lock.withLockUnchecked { () -> ((any TranscriptionEngine)?, Task<Void, Never>?) in
             abandoned = true
             let e = switched ? nil : local
             if !switched { local = nil }
-            return e
+            return (e, loadTask)
         }
+        load?.cancel()      // stops waiting for a free model; a load under way runs on and the pool keeps it
         if let e { Task { await e.cancel() } }
     }
 }

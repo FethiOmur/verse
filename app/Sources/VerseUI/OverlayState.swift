@@ -88,6 +88,9 @@ public enum OverlayStatus: Equatable, Sendable {
     /// A capture or a recognizer stopped mid-call and came back by itself (`capture_recovered`, `speech_recovered`): a few
     /// seconds of transcript may be missing. Shown for `OverlayConfig.noticeDuration`, gives way to a card, no buttons.
     case reconnected(Set<Recovered>)
+    /// The recognizer is some seconds behind the call (`transcription_behind`): what the cards and the transcript know is old. In the
+    /// wing only, until it has caught up.
+    case transcriptBehind
 
     /// What came back, for `reconnected`.
     public enum Recovered: String, Sendable, Hashable {
@@ -119,6 +122,7 @@ public enum OverlayStatus: Equatable, Sendable {
         case .stopConfirm: return L10n.tr("Press ⌥⌘V again to stop")
         case .meMissing: return L10n.tr("Your profile was not found")
         case .reconnected(let parts): return Self.reconnectedTitle(parts)
+        case .transcriptBehind: return L10n.tr("Transcript is behind")
         }
     }
 
@@ -134,6 +138,7 @@ public enum OverlayStatus: Equatable, Sendable {
         case .stopConfirm: return L10n.tr("Stop?")
         case .meMissing: return L10n.tr("No profile")
         case .reconnected(let parts): return parts.subtracting([.transcription]).isEmpty ? L10n.tr("Restarted") : L10n.tr("Reconnected")
+        case .transcriptBehind: return title
         }
     }
 
@@ -473,6 +478,8 @@ public struct OverlayReducer: Sendable {
     private var failurePanel: OverlayStatus?
     /// When the "reconnected" notice on screen goes.
     private var noticeUntil: TimeInterval?
+    /// The runner's `transcription_behind` holds.
+    private var transcriptBehind = false
 
     /// The answer a key press waits for.
     private struct KeyWait: Sendable {
@@ -750,6 +757,7 @@ public struct OverlayReducer: Sendable {
         failures = []
         failurePanel = nil
         noticeUntil = nil
+        transcriptBehind = false
     }
 
     /// The teleprompter opened or closed. Opening it takes a nudge down (the prompter takes the island's body), and while it
@@ -798,6 +806,7 @@ public struct OverlayReducer: Sendable {
             // The runner's own `error` is one thing: it gave the brain up, no answers for the rest of the call.
             applyStatus(st, message: m, reason: st == "error" ? Self.answersOffReason : nil)
             if st == "error" || st == "restarting" { keyFailed(now: now) }
+            if st == "transcription_behind" || st == "transcription_current" { setTranscriptBehind(st == "transcription_behind") }
         case .issue(let code, let m, let channel):
             applyIssue(code, message: m, channel: channel, now: now)
         case .level(let remote, let me): applyLevel(remoteDbfs: remote, meDbfs: me, now: now)
@@ -822,6 +831,8 @@ public struct OverlayReducer: Sendable {
             state.meBars = [0, 0, 0]
             state.stopArmed = false
             clearKeyNotes()
+            setTranscriptBehind(false)
+            if state.meetingPrompt?.kind == .roomRoute { state.meetingPrompt = nil }
             if state.status?.isTransientNotice == true { state.status = nil; noticeUntil = nil }
             if code != 0, state.status == nil { state.status = Self.endStatus(code: code) }
             if code == 0, state.status == .restarting || state.status == .offline || state.status == .rateLimited { state.status = nil }
@@ -838,6 +849,7 @@ public struct OverlayReducer: Sendable {
             noticeUntil = nil
             if state.status?.isTransientNotice == true { state.status = nil }
         }
+        if transcriptBehind { setTranscriptBehind(true) }      // another status had its place
         if let w = keyWait, now - w.since >= config.keyAnswerWait { keyFailed(now: now) }
         if let f = keyFlash, now >= f.until {
             keyFlash = nil
@@ -1005,12 +1017,20 @@ public struct OverlayReducer: Sendable {
         }
     }
 
+    /// "Transcript is behind", where nothing else has to be said.
+    private mutating func setTranscriptBehind(_ on: Bool) {
+        transcriptBehind = on
+        if on, state.running, state.status == nil { state.status = .transcriptBehind }
+        if !on, state.status == .transcriptBehind { state.status = nil }
+    }
+
     /// The "reconnected" notice, in a running call, only where nothing else is showing (an error, a permission message, "No
     /// connection" stay) or another such notice is (the two merge and the time starts again).
     private mutating func showReconnected(_ part: OverlayStatus.Recovered, now: TimeInterval) {
         guard state.running else { return }
         switch state.status {
         case nil: state.status = .reconnected([part])
+        case .transcriptBehind?: state.status = .reconnected([part])
         case .reconnected(let parts)?: state.status = .reconnected(parts.union([part]))
         default: return
         }

@@ -11,13 +11,15 @@ public enum OutputFormat: String, Sendable {
 }
 
 /// A decoded JSON value, so runner events can cross actor boundaries and be compared in tests.
-public enum JSONValue: Sendable, Equatable, Codable, CustomStringConvertible {
+public enum JSONValue: Sendable, Equatable, Codable, CustomStringConvertible, ExpressibleByStringLiteral {
     case string(String)
     case number(Double)
     case bool(Bool)
     case null
     case array([JSONValue])
     case object([String: JSONValue])
+
+    public init(stringLiteral value: String) { self = .string(value) }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
@@ -38,6 +40,18 @@ public enum JSONValue: Sendable, Equatable, Codable, CustomStringConvertible {
         case .null: try c.encodeNil()
         case .array(let a): try c.encode(a)
         case .object(let o): try c.encode(o)
+        }
+    }
+
+    /// The value as `JSONSerialization` takes it.
+    var raw: Any {
+        switch self {
+        case .string(let s): return s
+        case .number(let d): return d
+        case .bool(let b): return b
+        case .null: return NSNull()
+        case .array(let a): return a.map(\.raw)
+        case .object(let o): return o.mapValues(\.raw)
         }
     }
 
@@ -84,7 +98,8 @@ public enum RunnerEvent: Sendable, Equatable {
     case metric([String: JSONValue])
     /// A status the runner makes itself: `restarting` and `error` (brain supervision), `warming` (listening already runs while the
     /// brain is still warming up), `permission_denied` (message = `audioCapture` | `microphone`, sink only), `listen_failed` (message =
-    /// the `ListenError.code`, or empty; sink only). The words for the owner are the front end's; the log has the details.
+    /// the `ListenError.code`, or empty; sink only), `transcription_behind` (the text belongs to speech some seconds old) and
+    /// `transcription_current` (no longer). The words for the owner are the front end's; the log has the details.
     case status(state: String, message: String)
     /// A problem the listen session reported while running (`{type:"issue", code, message, channel?}`). `channel` (`remote` | `me`)
     /// is set when the issue is about one channel, nil otherwise (and for a line from an older runner, which did not carry it).
@@ -255,8 +270,36 @@ public final class VerseRunner: @unchecked Sendable {
         case event(TranscriptEvent)
         /// A result of the shadow recognizer (times already moved by the leg's offset).
         case shadow(ShadowResult)
-        case tick(TimeInterval, Double?)
+        /// Time and the remote level are in the box.
+        case tick(TickBox)
         case ended(Int)
+    }
+
+    /// One pipeline's clock tick on its way to the run loop. There is never more than one in the queue: on a busy Mac they piled up
+    /// behind the recognizer's results, and each one is a pass through the turn engine. A tick that finds the last one still
+    /// waiting is left out, and its level (the loudest of them) goes with the next: the waiting one keeps its time, because the
+    /// results queued behind it are later.
+    final class TickBox: Sendable {
+        private struct State {
+            var waiting: (t: TimeInterval, db: Double?)?
+            var missed: Double?
+        }
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        /// True: put the box in the queue.
+        func offer(_ t: TimeInterval, _ db: Double?) -> Bool {
+            state.withLock { s in
+                let loudest = [s.missed, db].compactMap { $0 }.max()
+                guard s.waiting == nil else { s.missed = loudest; return false }
+                s.waiting = (t, loudest)
+                s.missed = nil
+                return true
+            }
+        }
+
+        func take() -> (t: TimeInterval, db: Double?)? {
+            state.withLock { s in defer { s.waiting = nil }; return s.waiting }
+        }
     }
 
     /// One listen pipeline of the run. The first one starts with the run; a route or language switch builds another and the
@@ -333,8 +376,8 @@ public final class VerseRunner: @unchecked Sendable {
         var pendingQuestion: OutboundEvent?
         /// The `lang` each question was sent with, for a re-send to a restarted brain.
         var questionLang: [String: String] = [:]
-        /// The assembly fields (`continues`, `closed_by`) each question was sent with, for the same re-send.
-        var questionFields: [String: [String: String]] = [:]
+        /// The extra fields (`continues`, `closed_by`, `lag_s`) each question was sent with, for the same re-send.
+        var questionFields: [String: [String: JSONValue]] = [:]
         /// Every finalized turn of the call (both speakers, in order, the newest `HistoryTurn.maxTurns`), for the `history` a
         /// restarted brain gets: it starts with an empty transcript otherwise.
         var history: [HistoryTurn] = []
@@ -362,6 +405,8 @@ public final class VerseRunner: @unchecked Sendable {
         var ending: Bool { stopRequested || limitReached || brainFatal }
         var listenFailed = false
         var swaps = 0
+        /// The listen session said `transcription_behind` and has not taken it back.
+        var transcriptBehind = false
         // interim AUTO language
         var autoLang = false
         /// An automatic switch is under way (the detector already counts the new language as current).
@@ -374,6 +419,8 @@ public final class VerseRunner: @unchecked Sendable {
 
     /// How often a `.level` event is sent to the sink.
     public static let levelPeriodMs = 100
+    /// How often the run loop looks at the clock and the remote level (endpoints come due between two results).
+    static let tickMs = 30
 
     public init(options: RunOptions, log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.options = options
@@ -657,7 +704,8 @@ public final class VerseRunner: @unchecked Sendable {
                               "audio_start": Text.ms(d.audioStart), "audio_end": Text.ms(d.audioEnd), "similarity": Text.ms(d.similarity),
                               "source": "verse-run"])
                 }
-            case .tick(let t, let db):
+            case .tick(let box):
+                guard let (t, db) = box.take() else { continue }
                 // Interim AUTO language: follow the pin/auto setting and the language the call is in, then judge what is due.
                 let (wantAuto, nowLang, switching, outcome) = state.withLock { s -> (Bool, String, Bool, (lang: String, applied: Bool)?) in
                     let r = (s.autoLang, s.lang, s.autoSwitching, s.autoOutcome)
@@ -778,13 +826,33 @@ public final class VerseRunner: @unchecked Sendable {
         cfg.micWithFile = o.micWithFile
         cfg.bleedGate = o.bleedGate
         cfg.contextualStrings = state.withLock { $0.vocabulary }
+        cfg.restartWhenBehind = true
+        cfg.statusSink = { [weak self] in self?.engineStatus($0) }
         return cfg
     }
 
-    /// Starts the tasks that carry one pipeline's output into the run loop: its events (times moved by `offset`), a 10 ms tick
+    /// What the recognizers say about themselves: into the log (for a front end; `verse-run` prints the lines on stderr, where the
+    /// replay tools read them), and to the front end when the transcript falls behind or has caught up.
+    private func engineStatus(_ s: ListenStatus) {
+        if options.sink == nil { ListenStatus.writeToStderr(s) } else { log("speech " + s.jsonLine) }
+        switch s.state {
+        case "transcription_behind": setTranscriptBehind(true)
+        case "transcription_current": setTranscriptBehind(false)
+        default: break
+        }
+    }
+
+    private func setTranscriptBehind(_ on: Bool) {
+        let changed = state.withLock { s in defer { s.transcriptBehind = on }; return s.transcriptBehind != on }
+        if changed { emitJSON(["type": "status", "state": on ? "transcription_behind" : "transcription_current", "message": ""]) }
+    }
+
+    /// Starts the tasks that carry one pipeline's output into the run loop: its events (times moved by `offset`), a 30 ms tick
     /// with the remote level, the overlay's level meter and its runtime issues.
     private func startLeg(_ leg: Leg, stream: AsyncStream<TranscriptEvent>, into cont: AsyncStream<Input>.Continuation) -> Leg {
         let session = leg.session, offset = leg.offset, gen = leg.gen
+        // A new pipeline starts at the live position, whatever the old one was behind.
+        setTranscriptBehind(false)
         // The pump ends by itself when the stream does; it is never cancelled, so the last results are delivered.
         Task {
             for await var e in stream {
@@ -795,12 +863,13 @@ public final class VerseRunner: @unchecked Sendable {
             }
             cont.yield(.ended(gen))
         }
+        let box = TickBox()
         let ticker = Task {
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(10))
+                try? await Task.sleep(for: .milliseconds(Self.tickMs))
                 let t = await session.now()
                 let level = await session.levels(window: 0.1)[.remote]
-                cont.yield(.tick(t + offset, level?.rmsDbfs))
+                if box.offer(t + offset, level?.rmsDbfs) { cont.yield(.tick(box)) }
             }
         }
         // Raw level for the overlay's "Listening" label (a front end only: nothing without a sink).
@@ -1098,7 +1167,7 @@ public final class VerseRunner: @unchecked Sendable {
     /// inside it, so a turn finalized from here on goes live and is not in the snapshot: none lost, none twice). A route or
     /// language switched since its `start` is told to it first.
     private func replayToBrain(from phase: BrainPhase, reason: String) {
-        let replay: (resend: OutboundEvent?, lang: String?, before: [HistoryTurn], after: [HistoryTurn], fields: [String: String])? = brainSendLock.withLock {
+        let replay: (resend: OutboundEvent?, lang: String?, before: [HistoryTurn], after: [HistoryTurn], fields: [String: JSONValue])? = brainSendLock.withLock {
             let taken: (OutboundEvent?, String?, [HistoryTurn], BrainProcess?, [BrainCommand])? = state.withLock { s in
                 guard s.phase == phase, !s.shuttingDown else { return nil }
                 s.phase = .running
@@ -1244,7 +1313,7 @@ public final class VerseRunner: @unchecked Sendable {
         }
     }
 
-    private func appendTranscript(_ ev: OutboundEvent, lang: String? = nil, fields: [String: String] = [:]) {
+    private func appendTranscript(_ ev: OutboundEvent, lang: String? = nil, fields: [String: JSONValue] = [:]) {
         guard let obj = Self.transcriptObject(ev, lang: lang, fields: fields, wall0: state.withLock { $0.wall0 }),
               let d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes]) else { return }
         transcript.withLockUnchecked { h in
@@ -1254,13 +1323,13 @@ public final class VerseRunner: @unchecked Sendable {
         }
     }
 
-    /// One `transcript.jsonl` line for a `turn` (nil for any other event), with its assembly `fields` (`continues`, `closed_by`).
-    static func transcriptObject(_ ev: OutboundEvent, lang: String?, fields: [String: String], wall0: Double) -> [String: Any]? {
+    /// One `transcript.jsonl` line for a `turn` (nil for any other event), with its extra `fields` (`continues`, `closed_by`, `lag_s`).
+    static func transcriptObject(_ ev: OutboundEvent, lang: String?, fields: [String: JSONValue], wall0: Double) -> [String: Any]? {
         guard case .turn(let id, let speaker, let text, let addressee, let audioEnd, let kind) = ev else { return nil }
         var obj: [String: Any] = ["turn_id": id, "speaker": speaker.rawValue, "text": text, "addressee": addressee.rawValue,
                                   "kind": kind.rawValue, "t_audio_end": Text.ms(audioEnd)]
         if let lang { obj["lang"] = lang }
-        for (k, v) in fields { obj[k] = v }
+        for (k, v) in fields { obj[k] = v.raw }
         if wall0 > 0 {
             obj["run_start"] = Text.ms(wall0)
             obj["t_wall"] = Text.ms(wall0 + audioEnd)
@@ -1278,7 +1347,7 @@ public final class VerseRunner: @unchecked Sendable {
     private func dispatch(_ timed: [TurnEngine.Timed]) {
         for t in timed {
             let ev = t.event
-            let fields = Self.turnFields(t)
+            let fields = Self.turnFields(t, now: Date().timeIntervalSince1970 - state.withLock { $0.wall0 })
             if case .turn = ev { appendTranscript(ev, lang: t.lang, fields: fields) }
             if ev.isForBrain {
                 let question = isAnswerableQuestion(ev)
@@ -1332,38 +1401,42 @@ public final class VerseRunner: @unchecked Sendable {
     /// The utterance-assembly fields of a `turn` (wire contract): `continues` when it goes on with an earlier remote turn,
     /// `closed_by` with why it closed. A `partial` carries the same `continues` as its turn will (never `closed_by`). Empty for
     /// every other event, which keeps their lines as they were.
-    static func turnFields(_ t: TurnEngine.Timed) -> [String: String] {
+    ///
+    /// With `now` (session time) a `turn` also gets `lag_s`: seconds from the end of its last word to this moment. The pause that
+    /// ends a turn is in it (about a second); several seconds mean that the recognizer is behind and the words are old.
+    static func turnFields(_ t: TurnEngine.Timed, now: TimeInterval? = nil) -> [String: JSONValue] {
         switch t.event {
         case .turn:
-            var f: [String: String] = [:]
-            if let c = t.continues { f["continues"] = c }
-            if let r = t.closedBy { f["closed_by"] = r.rawValue }
+            var f: [String: JSONValue] = [:]
+            if let c = t.continues { f["continues"] = .string(c) }
+            if let r = t.closedBy { f["closed_by"] = .string(r.rawValue) }
+            if let now, let end = t.wordsEnd { f["lag_s"] = .number(Text.ms(max(0, now - end))) }
             return f
         case .partial:
-            return t.continues.map { ["continues": $0] } ?? [:]
+            return t.continues.map { ["continues": .string($0)] } ?? [:]
         default:
             return [:]
         }
     }
 
-    /// The JSON line of `ev` (as `OutboundEvent.jsonLine(lang:cue:)` makes it) with `fields` added as string members.
-    static func wireLine(_ ev: OutboundEvent, lang: String?, cue: CueMatch? = nil, fields: [String: String]) -> String {
+    /// The JSON line of `ev` (as `OutboundEvent.jsonLine(lang:cue:)` makes it) with `fields` added.
+    static func wireLine(_ ev: OutboundEvent, lang: String?, cue: CueMatch? = nil, fields: [String: JSONValue]) -> String {
         let base = ev.jsonLine(lang: lang, cue: cue)
         guard !fields.isEmpty, base.hasSuffix("}"), base.count > 2 else { return base }
         let enc = JSONEncoder()
         enc.outputFormatting = [.withoutEscapingSlashes]
-        func quoted(_ s: String) -> String { String(decoding: (try? enc.encode(s)) ?? Data("\"\"".utf8), as: UTF8.self) }
-        let extra = fields.sorted { $0.key < $1.key }.map { "\(quoted($0.key)):\(quoted($0.value))" }.joined(separator: ",")
+        func json(_ v: JSONValue) -> String { String(decoding: (try? enc.encode(v)) ?? Data("null".utf8), as: UTF8.self) }
+        let extra = fields.sorted { $0.key < $1.key }.map { "\(json(.string($0.key))):\(json($0.value))" }.joined(separator: ",")
         return String(base.dropLast()) + "," + extra + "}"
     }
 
-    private func outboundObject(_ ev: OutboundEvent, lang: String? = nil, cue: CueMatch? = nil, fields: [String: String] = [:]) -> [String: JSONValue] {
+    private func outboundObject(_ ev: OutboundEvent, lang: String? = nil, cue: CueMatch? = nil, fields: [String: JSONValue] = [:]) -> [String: JSONValue] {
         var o = JSONValue.decodeObject(Self.wireLine(ev, lang: lang, cue: cue, fields: fields)) ?? [:]
         o["dir"] = .string("to_brain")
         return o
     }
 
-    private func echoOutbound(_ ev: OutboundEvent, lang: String? = nil, cue: CueMatch? = nil, fields: [String: String] = [:]) {
+    private func echoOutbound(_ ev: OutboundEvent, lang: String? = nil, cue: CueMatch? = nil, fields: [String: JSONValue] = [:]) {
         guard let d = try? JSONSerialization.jsonObject(with: Data(Self.wireLine(ev, lang: lang, cue: cue, fields: fields).utf8)) as? [String: Any] else { return }
         var o = d
         o["dir"] = "to_brain"

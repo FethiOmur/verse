@@ -35,6 +35,13 @@ final class IslandWingRender: XCTestCase {
             ("card-answers-off", with(card) { $0.status = OverlayReducer.errorStatus(reason: OverlayReducer.answersOffReason) }),
             ("capsule-answering", with(idle) { $0.keyNote = .answering }),
             ("capsule-no-answer", with(idle) { $0.keyNote = .noAnswer }),
+            ("card-behind", with(card) { $0.status = .transcriptBehind }),
+            ("capsule-behind", with(idle) { $0.status = .transcriptBehind }),
+            ("startup-behind", with(idle) {
+                $0.status = .transcriptBehind
+                $0.startup = StartupPanel(phase: .listening, session: "sample-call", app: "Comet", transcribing: true)
+            }),
+            ("prompt-room", with(idle) { $0.meetingPrompt = .roomRoute }),
             ("panel-answers-off", with(idle) { $0.status = OverlayReducer.errorStatus(reason: OverlayReducer.answersOffReason) }),
         ]
         var shots = states.map { ScreenRenderer.Shot(name: $0.0, state: $0.1) }

@@ -35,6 +35,9 @@ public protocol TranscriptionEngine: AnyObject, Sendable {
     func finish() async throws
     /// Stops at once, dropping pending results.
     func cancel() async
+    /// Audio seconds (from the first sample fed) the engine is done with; nil when it does not say. The Apple engines cannot: the
+    /// analyzer's volatile range ends at the audio it was given, also while its results are still far behind (measured).
+    var processedSeconds: TimeInterval? { get }
     /// Called once by the session before `prepare()`: where this engine reports status lines (`ListenStatus`)
     /// for the given channel. Engines with nothing to report ignore it.
     func attach(channel: Channel, status: @escaping @Sendable (ListenStatus) -> Void)
@@ -47,6 +50,7 @@ public protocol TranscriptionEngine: AnyObject, Sendable {
 public extension TranscriptionEngine {
     func attach(channel: Channel, status: @escaping @Sendable (ListenStatus) -> Void) {}
     func setFailureHandler(_ handler: @escaping @Sendable (String) -> Void) {}
+    var processedSeconds: TimeInterval? { nil }
 }
 
 public enum EngineKind: String, Sendable, Codable {

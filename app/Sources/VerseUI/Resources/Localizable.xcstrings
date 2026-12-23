@@ -17554,6 +17554,70 @@
           }
         }
       }
+    },
+    "Transcript is behind": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trascrizione in ritardo"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transkript geride kaldı"
+          }
+        }
+      }
+    },
+    "Talking in this room?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parlate in questa stanza?"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aynı odada mısınız?"
+          }
+        }
+      }
+    },
+    "No call found yet. Verse can listen through the microphone.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ancora nessuna chiamata. Verse può ascoltare dal microfono."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Henüz görüşme yok. Verse mikrofondan dinleyebilir."
+          }
+        }
+      }
+    },
+    "Listen here": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ascolta qui"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buradan dinle"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

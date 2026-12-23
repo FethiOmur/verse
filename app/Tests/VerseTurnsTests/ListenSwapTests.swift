@@ -62,6 +62,8 @@ final class SwapRig: @unchecked Sendable {
     /// What a real recognizer costs: loading a model, and flushing at the end of its input.
     var prepareDelay = 0.4
     var finishDelay = 0.15
+    /// Routes ("meeting", "room") whose recognizers never get past their first sample.
+    var stuck: Set<String> = []
 
     var built: [Built] { lock.withLockUnchecked { built_ } }
     var sources: [RecordingSource] { lock.withLockUnchecked { sources_ } }
@@ -111,7 +113,7 @@ final class SwapEngine: TranscriptionEngine, @unchecked Sendable {
 
     func prepare() async throws -> AVAudioFormat {
         try? await Task.sleep(for: .seconds(rig.prepareDelay))
-        return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+        return AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false)!
     }
 
     func start(input: AsyncStream<AnalyzerInput>, onResult: @escaping @Sendable (EngineResult) -> Void) async throws {
@@ -131,6 +133,8 @@ final class SwapEngine: TranscriptionEngine, @unchecked Sendable {
             if let v = lastVolatile { onResult(EngineResult(text: v.text, isFinal: true, start: v.start, end: v.end)) }
         }
     }
+
+    var processedSeconds: TimeInterval? { rig.stuck.contains(room ? "room" : "meeting") ? 0 : nil }
 
     func finish() async throws {
         await task?.value
@@ -487,6 +491,20 @@ final class ListenSwapTests: XCTestCase {
     }
 
     // MARK: not possible
+
+    /// The front end hears that the transcript is behind, and that it is not any more once a fresh pipeline listens. Every turn
+    /// says how old its words are.
+    func testTheFrontEndHearsThatTheTranscriptIsBehind() async throws {
+        let rig = SwapRig()
+        rig.stuck = ["meeting"]
+        rig.scripts["en|meeting"] = [.remote: SwapScenario.utterance("how did you test it before the release", from: 0.3)]
+        let o = try await SwapScenario.run(startRoute: .meeting, swapRoute: .room, rig: rig, swapAt: 6.5, stopAfter: 0.5)
+        let states = o.events.compactMap { if case .status(let s, _) = $0, s.hasPrefix("transcription_") { return s }; return nil }
+        XCTAssertEqual(states, ["transcription_behind", "transcription_current"])
+        let lag = try XCTUnwrap(o.turns.first?[double: "lag_s"])
+        XCTAssertGreaterThan(lag, 0.1)
+        XCTAssertLessThan(lag, 3)
+    }
 
     func testASwapThatChangesNothingOrComesOutOfTurnIsRefused() async throws {
         let session = try TempSession()

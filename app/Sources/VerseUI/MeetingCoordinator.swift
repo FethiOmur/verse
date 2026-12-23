@@ -26,12 +26,18 @@ public protocol MeetingHost: AnyObject {
     /// A meeting app took the microphone while a session runs (no prompt is shown then). The controller moves a call that the
     /// automatic pick started on the room route to the meeting route (`QuickStart.MeetingRouteUpgrade`); the default does nothing.
     func meetingDetectedDuringRun(appName: String)
+    /// A call is likely to start now with `session` (nil: unprepared): the controller loads the recognizers ahead of the Start.
+    func prepareToListen(session: String?)
+    /// The answer to the room question of a running session (`MeetingPrompt.Kind.roomRoute`).
+    func answerRoomOffer(_ action: PromptAction)
 }
 
 public extension MeetingHost {
     func sessionSidecars() -> [String: EventSidecar] { [:] }
     func manualSessionForStart() -> String? { nil }
     func meetingDetectedDuringRun(appName: String) {}
+    func prepareToListen(session: String?) {}
+    func answerRoomOffer(_ action: PromptAction) {}
 }
 
 /// A flag the detector's lookup closure (Sendable, off the main actor) can read.
@@ -232,6 +238,7 @@ public final class MeetingCoordinator: ObservableObject {
             let plan = startPlan(for: info.event, host: host)
             offer(StartOffer(event: info.event, appName: info.appName, plan: plan, key: key,
                              prompt: .detected(appName: info.appName, eventTitle: info.event?.title, plan: plan)))
+            host.prepareToListen(session: plan.sessionName)
             host.log("meeting detected in \(info.appName) event=\(info.event?.title ?? "none") plan=\(plan)")
         case .ended(let info):
             if answeredApps[info.appName] != nil { answeredApps[info.appName] = now() }
@@ -301,6 +308,8 @@ public final class MeetingCoordinator: ObservableObject {
             // A busy prompt answers only "Not now" (V4).
             if shown.busy && action == .accept { return }
             action == .accept ? accept(o) : dismissStart(o)
+        case .roomRoute:
+            host.answerRoomOffer(action)
         case .saveSummary:
             guard let s = saveOffer else { return }
             action == .accept ? save(s) : closePrompt()

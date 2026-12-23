@@ -207,4 +207,41 @@ final class ListenIssueOverlayTests: XCTestCase {
             }
         }
     }
+
+    // MARK: the transcript is behind
+
+    func testATranscriptBehindIsSaidInTheWingUntilItHasCaughtUp() {
+        var r = OverlayReducer(config: OverlayConfig())
+        r.sessionStarting(lang: "en")
+        r.apply(.status(state: "transcription_behind", message: ""), now: 0)
+        XCTAssertEqual(r.state.status, .transcriptBehind)
+        XCTAssertEqual(r.state.wing?.text, "Transcript is behind")
+        XCTAssertFalse(r.state.statusPanelShowing, "one line in the wing, never over what he reads")
+
+        r.apply(.brain(["type": .string("status"), "state": .string("offline")]), now: 1)
+        XCTAssertEqual(r.state.status, .offline)
+        r.apply(.brain(["type": .string("status"), "state": .string("ready")]), now: 2)
+        r.tick(now: 3)
+        XCTAssertEqual(r.state.status, .transcriptBehind, "still true once the other message is gone")
+
+        r.apply(.status(state: "transcription_current", message: ""), now: 4)
+        XCTAssertNil(r.state.status)
+        r.tick(now: 5)
+        XCTAssertNil(r.state.status)
+    }
+
+    /// The recognizer started again at the live position: that is the news, and it goes like any such notice.
+    func testARestartTakesThePlaceOfTheMessage() {
+        var r = OverlayReducer(config: OverlayConfig())
+        r.sessionStarting(lang: "en")
+        r.apply(.status(state: "transcription_behind", message: ""), now: 0)
+        r.apply(.issue(code: "speech_recovered", message: "", channel: .remote), now: 1)
+        XCTAssertEqual(r.state.status, .reconnected([.transcription]))
+        r.apply(.status(state: "transcription_current", message: ""), now: 2)
+        r.tick(now: 60)
+        XCTAssertNil(r.state.status)
+        r.apply(.status(state: "transcription_behind", message: ""), now: 61)
+        r.apply(.ended(exitCode: 0), now: 62)
+        XCTAssertNil(r.state.status)
+    }
 }

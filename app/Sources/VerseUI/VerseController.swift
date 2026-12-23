@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import VerseMeet
+import VerseSpeech
 import VerseTurns
 
 /// Testing switches from the command line (`open Verse.app --args --fake-brain --file q.wav`). They override Settings.
@@ -114,6 +115,11 @@ public final class VerseController: ObservableObject {
     /// Whether the running call may still move from an automatically picked room route to the meeting route when a meeting app
     /// takes the microphone (set by `launchSession`).
     private(set) var routeUpgrade = QuickStart.MeetingRouteUpgrade(autoPicked: false, rehearsal: false)
+    /// Whether this run may still be offered the room route (set by `launchSession`; tests set it), and the wait for it.
+    var roomOffer = QuickStart.RoomOffer(route: .room, mode: .unprepared, autoPicked: false, live: false)
+    private var roomOfferTask: Task<Void, Never>?
+    /// Loads this many local recognizers ahead of a call. Tests replace it.
+    var loadRecognizers: (Int) -> Void = { NemotronModel.preload(count: $0) }
     /// The clock the double-press stop uses; tests replace it.
     public var clock: () -> Date = { Date() }
     /// The calendar the pickers' "Today 14:00" labels are made in; tests pin the time zone.
@@ -460,7 +466,10 @@ public final class VerseController: ObservableObject {
             return
         }
         // Owner decision 7: every start path runs in Settings' call language, Auto by default (never the Meeting language).
-        launchSession(name: settings.sessionName, mode: .prepared, route: .meeting, lang: settings.defaultCallLanguage)
+        let picked = routeChoice
+        routeChoice = nil
+        launchSession(name: settings.sessionName, mode: .prepared, route: picked ?? .meeting, lang: settings.defaultCallLanguage,
+                      autoRoute: picked == nil)
     }
 
     // MARK: start anytime
@@ -579,6 +588,10 @@ public final class VerseController: ObservableObject {
         lastRunNote = nil
         self.route = route
         routeUpgrade = QuickStart.MeetingRouteUpgrade(autoPicked: autoRoute, rehearsal: rehearsalRun != nil)
+        let live = rehearsalRun == nil && testFile == nil
+        roomOffer = QuickStart.RoomOffer(route: route, mode: mode, autoPicked: autoRoute, live: live)
+        // The second model of a room call is for the meeting route, which only an automatic pick moves to.
+        if live, lang == "en" { loadRecognizers(route == .room && !autoRoute ? 1 : 2) }
         sessionMode = mode
         callLanguage = lang
         autoLanguage = auto
@@ -592,6 +605,10 @@ public final class VerseController: ObservableObject {
         hotKeys?.setSessionRunning(true)
         reportAnswerKeys()
         showPanel()
+        roomOfferTask = !roomOffer.open ? nil : Task { [weak self] in
+            try? await Task.sleep(for: .seconds(QuickStart.RoomOffer.delay))
+            if !Task.isCancelled { self?.offerRoomRoute() }
+        }
         runTask = Task.detached { [weak self] in
             let code = await r.run()
             await self?.runEnded(code)
@@ -798,6 +815,7 @@ public final class VerseController: ObservableObject {
             guard let r else { return }
             // A route he picks during the call is his: a meeting app joining later never changes it.
             routeUpgrade.routeChosenByHand()
+            settleRoomOffer()
             Task { await switchListening(route: r) }
         } else {
             routeChoice = r.map(QuickStart.runnableRoute)
@@ -856,9 +874,38 @@ public final class VerseController: ObservableObject {
     /// transcript (`switchListening`; the brain gets `control route`). See `QuickStart.MeetingRouteUpgrade` for what stays put.
     public func meetingDetectedDuringRun(appName: String) {
         guard running, !stopping else { return }
+        settleRoomOffer()
         guard routeUpgrade.meetingDetected(route: route, switching: switching) else { return }
         log("meeting detected in \(appName) while the call runs on the automatically picked room route: switching to the meeting route")
         Task { await switchListening(route: .meeting) }
+    }
+
+    /// The meeting prompt went up: the call may start in seconds, and the local model takes about 20 to load.
+    public func prepareToListen(session: String?) {
+        let prepared = session.flatMap { CallLanguage.prepared(sessionDir: SessionCatalog.url($0, root: sessionsRoot)) }
+        guard CallLanguage.start(requested: settings.defaultCallLanguage, prepared: prepared).engine == "en" else { return }
+        loadRecognizers(2)
+    }
+
+    /// A minute into a prepared call without a sign of one: asks whether the talk is in this room (`QuickStart.RoomOffer`).
+    func offerRoomRoute() {
+        guard running, !stopping, roomOffer.due(route: route, facts: routeFacts()) else { return }
+        log("no meeting app after \(Int(QuickStart.RoomOffer.delay)) s: offering the room route")
+        overlay.showPrompt(.roomRoute)
+        showPanel()
+    }
+
+    public func answerRoomOffer(_ action: PromptAction) {
+        log("room route offer: \(action == .accept ? "accepted" : "declined")")
+        settleRoomOffer()
+        if action == .accept { chooseRoute(.room) }
+    }
+
+    private func settleRoomOffer() {
+        roomOffer.settle()
+        roomOfferTask?.cancel()
+        roomOfferTask = nil
+        if overlay.state.meetingPrompt?.kind == .roomRoute { overlay.showPrompt(nil) }
     }
 
     /// ⌥⌘↩: answer the latest remote/room turn at once.
@@ -965,10 +1012,20 @@ public final class VerseController: ObservableObject {
             if !finished { NSLog("Verse: the run did not end in %.0f s; killing the brain", timeout) }
         }
         BrainProcess.killAll()
+        await freeRecognizers()
         hotKeys?.unregisterAll()
         hotKeys = nil
         panel?.close()
         panel = nil
+    }
+
+    /// Core ML finishes its cache file (100 MB) only when a model is freed; quitting with one loaded leaves a useless copy behind
+    /// each time. A model still loading is not waited for.
+    private func freeRecognizers() async {
+        var freed = false
+        let task = Task { await NemotronModel.unloadIdle(); freed = true }
+        for _ in 0..<40 where !freed { try? await Task.sleep(for: .milliseconds(50)) }
+        task.cancel()
     }
 
     /// Renders only: shows the running state without a runner.
@@ -978,6 +1035,7 @@ public final class VerseController: ObservableObject {
     }
 
     private func runEnded(_ code: Int32) {
+        settleRoomOffer()
         running = false
         stopping = false
         hotKeys?.setSessionRunning(false)
@@ -1056,6 +1114,8 @@ public final class VerseController: ObservableObject {
             answersOff = Date()
         }
         feedOverlay(e)
+        // Sound from the meeting app is a call, also when that app never opens the microphone (he only listens).
+        if roomOffer.open, overlay.state.remoteSpeaking { settleRoomOffer() }
         prompter.meetingCard(overlay.state.card)
         if case .brain(let o) = e, o.type == "metric", let c = o[double: "cost_usd"], c > 0 {
             sessionSpend += c

@@ -25,7 +25,7 @@ final class SpeechLifecycleTests: XCTestCase {
         }
         struct Boom: Error {}
         func prepare() async throws -> AVAudioFormat {
-            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+            AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false)!
         }
         func start(input: AsyncStream<AnalyzerInput>, onResult: @escaping @Sendable (EngineResult) -> Void) async throws {
             if failStart { throw Boom() }
@@ -61,7 +61,7 @@ final class SpeechLifecycleTests: XCTestCase {
 
     // MARK: S5
 
-    /// Unloading right after a release (what `ListenSession.stop()` does) drops that model too: `unloadIdle` waits for the
+    /// Unloading right after a release drops that model too: `unloadIdle` waits for the
     /// release in flight, here one whose load is still running. A model in use stays.
     func testUnloadIdleWaitsForAReleaseInFlight() async throws {
         let pool = NemotronModelPool(load: { _ in
@@ -69,8 +69,8 @@ final class SpeechLifecycleTests: XCTestCase {
             return StreamingNemotronAsrManager(requestedChunkSize: .ms560)
         })
         let dir = URL(fileURLWithPath: "/nonexistent/nemotron-test")
-        let inUse = await pool.acquire(dir: dir)
-        let released = await pool.acquire(dir: dir)
+        let first = await pool.acquire(dir: dir), second = await pool.acquire(dir: dir)
+        let inUse = try XCTUnwrap(first), released = try XCTUnwrap(second)
         _ = try await inUse.task.value
         let before = await pool.count
         XCTAssertEqual(before, 2)

@@ -24,6 +24,8 @@ final class ChannelPipeline: @unchecked Sendable {
     /// Chunks received so far (for the `--levels` readout).
     var chunksReceived: Int { lock.withLockUnchecked { chunkCount } }
     private var ended = false
+    /// Audio is still coming in: the source has neither ended nor been stopped.
+    var isFeeding: Bool { lock.withLockUnchecked { feedContinuation != nil } }
     private var shadow: ShadowRecognizer?
 
     /// Interim AUTO language: a recognizer for a candidate language that gets the same samples as the main one.

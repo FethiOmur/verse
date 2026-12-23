@@ -222,6 +222,9 @@ public actor TurnEngine {
         public var continues: String? = nil
         /// Why a `turn` closed (`closed_by` on the wire); nil for every other event.
         public var closedBy: TurnCloseReason? = nil
+        /// Session time of the end of a `turn`'s last recognized word, for `lag_s`. The event's `t_audio_end` is the end of the
+        /// sound where the audio level knows it, which looks current also when the words are half a minute old.
+        public var wordsEnd: TimeInterval? = nil
     }
 
     /// The language of one turn's text (spec 2.5, per-turn `lang`). In AUTO the speech engine can lag behind the language that is
@@ -726,7 +729,7 @@ public actor TurnEngine {
         ownerSpokeSinceRemote = false
         return [endHit].compactMap { $0 } + [Timed(at: t, event: .turn(turnID: turn.id, speaker: remoteSpeaker, text: turn.text, addressee: who, tAudioEnd: audioEnd,
                                           kind: remoteKind(turn, lang: turnLanguage, closedBy: reason)), lang: turnLanguage,
-                      cue: Cues.cueMatch(turn.text, lang: turnLanguage), continues: turn.continues, closedBy: reason)]
+                      cue: Cues.cueMatch(turn.text, lang: turnLanguage), continues: turn.continues, closedBy: reason, wordsEnd: turn.audioEnd)]
     }
 
     /// The remote turn a new one starting at audio time `start` goes on with: the last one sent, when it ended less than
@@ -908,7 +911,7 @@ public actor TurnEngine {
         let lang = turnLang(turn.text)
         return [Timed(at: t, event: .turn(turnID: turn.id, speaker: .me, text: turn.text, addressee: .unknown, tAudioEnd: turn.audioEnd,
                                           kind: Cues.kind(of: turn.text, lang: lang, minWords: config.minTurnWords, terms: terms)), lang: lang,
-                      closedBy: reason)]
+                      closedBy: reason, wordsEnd: turn.audioEnd)]
     }
 
     // MARK: addressee

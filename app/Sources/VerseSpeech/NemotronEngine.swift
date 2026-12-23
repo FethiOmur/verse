@@ -132,6 +132,9 @@ final class NemotronEngine: TranscriptionEngine, @unchecked Sendable {
 
     /// Seconds `prepare()` waited for the model (nil before it finished).
     var loadSeconds: Double? { lock.withLockUnchecked { _loadSeconds } }
+    /// Audio seconds of this stream the decoder is done with.
+    var processedSeconds: TimeInterval? { progress.withLock { $0 } }
+    private let progress = OSAllocatedUnfairLock<TimeInterval?>(initialState: nil)
     /// Decoding error that ended the run early, if any.
     var runError: String? { errorSlot.withLock { $0 } }
 
@@ -144,11 +147,12 @@ final class NemotronEngine: TranscriptionEngine, @unchecked Sendable {
     func beginLoading() async {
         let have = lock.withLockUnchecked { lease != nil }
         if have { return }
-        let l = await pool.acquire(dir: modelDir)
-        lock.withLockUnchecked {
-            if lease == nil { lease = l; loadStarted = ContinuousClock.now }
+        guard let l = await pool.acquire(dir: modelDir) else { return }
+        // Waiting for a model can take a while: another call may have got one, or the engine may be cancelled by now.
+        let extra = lock.withLockUnchecked { () -> Bool in
+            if lease == nil, !released { lease = l; loadStarted = ContinuousClock.now }
+            return lease?.id != l.id
         }
-        let extra = lock.withLockUnchecked { lease?.id != l.id }
         if extra { await pool.release(l) }
     }
 
@@ -174,7 +178,8 @@ final class NemotronEngine: TranscriptionEngine, @unchecked Sendable {
             await releaseLease()
             throw ListenError.speechUnavailable(lang: lang, reason: "Nemotron model failed to load: \(error.localizedDescription)")
         }
-        return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate, channels: 1, interleaved: false)!
+        // 16-bit: the system's `AnalyzerInput` traps on a Float32 buffer (macOS 27.2).
+        return AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Self.sampleRate, channels: 1, interleaved: false)!
     }
 
     static func unavailableReason(_ dir: URL) -> String? {
@@ -189,9 +194,12 @@ final class NemotronEngine: TranscriptionEngine, @unchecked Sendable {
         await manager.reset()
         let chunkSamples = await manager.config.chunkSamples
         let slot = errorSlot
+        let progress = self.progress
+        progress.withLock { $0 = 0 }
         let onFailure = lock.withLockUnchecked { failureHandler }
         let task = Task<Void, Never>.detached(priority: .userInitiated) {
-            await Self.run(manager: manager, chunkSamples: chunkSamples, input: input, onResult: onResult) { msg, midStream in
+            await Self.run(manager: manager, chunkSamples: chunkSamples, input: input, onResult: onResult,
+                           processed: { s in progress.withLock { $0 = s } }) { msg, midStream in
                 slot.withLock { $0 = msg }
                 // Review H8: a decode error while audio still comes in used to end the run silently.
                 if midStream { onFailure?("Nemotron decode failed: \(msg)") }
@@ -232,10 +240,11 @@ final class NemotronEngine: TranscriptionEngine, @unchecked Sendable {
     }
 
     private static func run(manager: StreamingNemotronAsrManager, chunkSamples: Int, input: AsyncStream<AnalyzerInput>,
-                            onResult: @Sendable (EngineResult) -> Void, fail: @Sendable (String, Bool) -> Void) async {
+                            onResult: @Sendable (EngineResult) -> Void, processed: @Sendable (TimeInterval) -> Void, fail: @Sendable (String, Bool) -> Void) async {
         var tracker = NemotronUtteranceTracker()
         var silence = SilenceTracker()
         var fed = 0                       // samples at 16 kHz handed to the decoder
+        var heard: TimeInterval = 0       // the same as seconds of the input as it came in
         var chunksSeen = 0
         let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)!
 
@@ -263,6 +272,8 @@ final class NemotronEngine: TranscriptionEngine, @unchecked Sendable {
                 fail("\(error)", true)
                 return
             }
+            heard += Double(raw.count) / rate
+            processed(heard)
             let chunks = fed / chunkSamples
             if chunks > chunksSeen {
                 chunksSeen = chunks

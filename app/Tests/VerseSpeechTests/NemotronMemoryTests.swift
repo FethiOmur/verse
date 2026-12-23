@@ -1,5 +1,7 @@
 import Darwin
+@preconcurrency import FluidAudio
 import Foundation
+import os
 import VerseAudio
 import XCTest
 @testable import VerseSpeech
@@ -23,11 +25,8 @@ final class NemotronMemoryTests: XCTestCase {
         return Double(ru.ru_maxrss) / 1_048_576          // bytes on macOS
     }
 
-    override func setUpWithError() throws {
-        try XCTSkipUnless(NemotronModel.isInstalled(), "Nemotron model not installed")
-    }
-
     private func run(channels: Int) async throws {
+        try XCTSkipUnless(NemotronModel.isInstalled(), "Nemotron model not installed")
         let remote = try SayFixture.clip(voice: "Samantha", text: "What is the main risk in the current release plan?")
         let me = try SayFixture.clip(voice: "Alex", text: "I think the migration is the biggest risk for us.")
         let pad = PCMClip(samples: [Float](repeating: 0, count: Int(0.3 * me.sampleRate)) + me.samples, sampleRate: me.sampleRate)
@@ -59,4 +58,101 @@ final class NemotronMemoryTests: XCTestCase {
 
     func testOneChannelFootprint() async throws { try await run(channels: 1) }
     func testTwoChannelsFootprint() async throws { try await run(channels: 2) }
+
+    // MARK: the pool, with a loader that loads nothing
+
+    private final class Loader: Sendable {
+        struct Broken: Error {}
+        private let state = OSAllocatedUnfairLock(initialState: (loads: 0, priorities: [TaskPriority]()))
+        var loads: Int { state.withLock { $0.loads } }
+        var priorities: [TaskPriority] { state.withLock { $0.priorities } }
+        func load(fail: Bool = false) async throws -> StreamingNemotronAsrManager {
+            state.withLock { $0.loads += 1; $0.priorities.append(Task.basePriority ?? .background) }
+            try await Task.sleep(for: .milliseconds(30))
+            if fail { throw Broken() }
+            return StreamingNemotronAsrManager(requestedChunkSize: .ms560)
+        }
+    }
+    private let dir = URL(fileURLWithPath: "/nonexistent/nemotron-test")
+
+    /// A route switch while both channels hold a model: the new pipeline gets the old one's, a third is never loaded.
+    func testAThirdModelIsNeverLoaded() async throws {
+        let loader = Loader(), dir = self.dir
+        let pool = NemotronModelPool(load: { _ in try await loader.load() })
+        let first = await pool.acquire(dir: dir), second = await pool.acquire(dir: dir)
+        let next = Task { await pool.acquire(dir: dir) }, afterNext = Task { await pool.acquire(dir: dir) }
+        try await Task.sleep(for: .milliseconds(100))
+        let whileWaiting = await pool.count
+        XCTAssertEqual(whileWaiting, 2)
+        await pool.release(try XCTUnwrap(first))
+        await pool.release(try XCTUnwrap(second))
+        let handed = [await next.value?.id, await afterNext.value?.id].compactMap { $0 }
+        XCTAssertEqual(Set(handed), Set([first?.id, second?.id].compactMap { $0 }), "the models given back are handed on")
+        XCTAssertEqual(loader.loads, 2)
+    }
+
+    func testGivingUpWhileWaitingForAModelLeavesNoTrace() async throws {
+        let loader = Loader(), dir = self.dir
+        let pool = NemotronModelPool(load: { _ in try await loader.load() })
+        let first = await pool.acquire(dir: dir)
+        _ = await pool.acquire(dir: dir)
+        let waiting = Task { await pool.acquire(dir: dir) }
+        try await Task.sleep(for: .milliseconds(50))
+        waiting.cancel()
+        let got = await waiting.value
+        XCTAssertNil(got)
+        await pool.release(try XCTUnwrap(first))
+        await pool.unloadIdle()
+        let left = await pool.count
+        XCTAssertEqual(left, 1, "the model given back went to nobody and was free to drop")
+    }
+
+    func testAModelLoadsAtUserInitiatedPriority() async throws {
+        let loader = Loader()
+        let pool = NemotronModelPool(load: { _ in try await loader.load() })
+        _ = try await pool.acquire(dir: dir)?.task.value
+        await pool.preload(dir: dir, count: 2)
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(loader.priorities, [.userInitiated, .userInitiated], "a busy Mac starves anything lower")
+    }
+
+    /// Meeting detected, then Start: the call's channels adopt the models that were loaded ahead.
+    func testPreloadedModelsAreAdopted() async throws {
+        let loader = Loader()
+        let pool = NemotronModelPool(load: { _ in try await loader.load() })
+        await pool.preload(dir: dir, count: 2)
+        await pool.preload(dir: dir, count: 2)
+        await pool.preload(dir: dir, count: 5)
+        let a = await pool.acquire(dir: dir), b = await pool.acquire(dir: dir)
+        _ = try await a?.task.value
+        _ = try await b?.task.value
+        XCTAssertNotEqual(a?.id, b?.id)
+        XCTAssertEqual(loader.loads, 2)
+    }
+
+    func testAFailedPreloadHoldsNoPlace() async throws {
+        let loader = Loader()
+        let pool = NemotronModelPool(load: { _ in try await loader.load(fail: true) })
+        await pool.preload(dir: dir, count: 2)
+        try await Task.sleep(for: .milliseconds(150))
+        let count = await pool.count
+        XCTAssertEqual(count, 0)
+    }
+
+    /// Kept between two calls, dropped when nobody came back; a model in use is never dropped.
+    func testAnIdleModelGoesAfterItsTimeAndOneInUseStays() async throws {
+        let loader = Loader()
+        let pool = NemotronModelPool(keepIdle: .milliseconds(250), load: { _ in try await loader.load() })
+        let used = await pool.acquire(dir: dir)
+        let idle = await pool.acquire(dir: dir)
+        _ = try await used?.task.value
+        await pool.release(try XCTUnwrap(idle))
+        try await Task.sleep(for: .milliseconds(120))
+        let soon = await pool.count
+        XCTAssertEqual(soon, 2, "still there for the next call")
+        try await Task.sleep(for: .milliseconds(400))
+        let later = await pool.count
+        XCTAssertEqual(later, 1)
+        XCTAssertEqual(NemotronModelPool.keepIdle, .seconds(900))
+    }
 }

@@ -358,6 +358,40 @@ final class TurnAssemblyWireTests: XCTestCase {
         XCTAssertEqual(row?["closed_by"] as? String, "me_hold")
     }
 
+    /// `lag_s` counts from the last word, not from the end of the sound: a recognizer 40 s behind closes its turn on sound that is
+    /// current, and `t_audio_end` then looks current too.
+    func testATurnSaysHowOldItsWordsAre() async throws {
+        let engine = TurnEngine(config: TurnConfig(), bank: Bank(entries: []), facts: FactIndex(facts: [], glossary: []))
+        _ = await engine.ingestTimed(TranscriptEvent(channel: .remote, text: "what is your notice period", isFinal: true, audioStart: 3,
+                                                     audioEnd: 5, emittedAt: 45, lang: "en"))
+        _ = await engine.noteRemoteLevel(-20, at: 45.1)
+        var out: [TurnEngine.Timed] = []
+        for t in stride(from: 45.2, to: 50, by: 0.05) { out += await engine.noteRemoteLevel(nil, at: t) }
+        let turn = try XCTUnwrap(out.first { $0.event.typeName == "turn" })
+        guard case .turn(_, _, _, _, let soundEnd, _) = turn.event else { return XCTFail("no turn") }
+        XCTAssertGreaterThan(soundEnd, 44)
+        let fields = VerseRunner.turnFields(turn, now: 46.5)
+        XCTAssertEqual(object(VerseRunner.wireLine(turn.event, lang: "en", fields: fields))["lag_s"] as? Double, 41.5)
+        XCTAssertEqual(VerseRunner.transcriptObject(turn.event, lang: "en", fields: fields, wall0: 0)?["lag_s"] as? Double, 41.5)
+        XCTAssertEqual(VerseRunner.turnFields(turn, now: 4)["lag_s"], .number(0), "never negative")
+    }
+
+    /// One tick at a time waits for the run loop; what the others heard is not lost.
+    func testTicksDoNotPileUp() {
+        let box = VerseRunner.TickBox()
+        XCTAssertTrue(box.offer(1, -50))
+        XCTAssertFalse(box.offer(2, -20))
+        XCTAssertFalse(box.offer(3, nil))
+        XCTAssertEqual(box.take()?.t, 1, "the results queued behind it are later: it keeps its time")
+        XCTAssertNil(box.take())
+        XCTAssertTrue(box.offer(4, -60))
+        let next = box.take()
+        XCTAssertEqual(next?.t, 4)
+        XCTAssertEqual(next?.db, -20)
+        XCTAssertTrue(box.offer(5, nil))
+        XCTAssertNil(box.take()?.db)
+    }
+
     /// No fields: the line is exactly today's. A partial carries `continues` (never `closed_by`), and nothing without it.
     func testLinesWithoutFieldsAreUnchanged() {
         let ev = OutboundEvent.turn(turnID: "r1", speaker: .remote, text: "what is your notice period", addressee: .me, tAudioEnd: 2.0, kind: .question)

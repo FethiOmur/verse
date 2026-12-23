@@ -87,7 +87,8 @@ enum IslandKind {
     static func resolve(_ s: OverlayState, prompterOpen: Bool) -> IslandKind {
         // In a running call a status never covers an answer card: the wing says it.
         if let st = s.status, s.statusPanelShowing { return .statusPanel(st) }
-        if let p = s.meetingPrompt { return .prompt(p) }
+        // The question asked during a call waits behind whatever helps him talk.
+        if let p = s.meetingPrompt, p.kind != .roomRoute || (s.card == nil && s.nudge == nil && !prompterOpen) { return .prompt(p) }
         if let sim = s.sim { return .sim(sim) }
         if prompterOpen { return .prompter }
         if s.card == nil, let n = s.nudge { return .nudge(n) }

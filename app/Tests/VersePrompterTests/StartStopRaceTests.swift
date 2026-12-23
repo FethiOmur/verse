@@ -101,7 +101,7 @@ struct StartStopRaceTests {
         init(gate: Gate) { self.gate = gate }
         func prepare() async throws -> AVAudioFormat {
             await gate.wait()
-            return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+            return AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false)!
         }
         func start(input: AsyncStream<AnalyzerInput>, onResult: @escaping @Sendable (EngineResult) -> Void) async throws {
             task = Task.detached { for await _ in input {} }
@@ -119,7 +119,6 @@ struct StartStopRaceTests {
                                     makeMicSource: { _ in CountingSource(probe: probe) },
                                     makeEngine: { _ in SlowEngine(gate: gate) })
         var config = ListenConfig(lang: "en", remoteBundleIDs: [], micEnabled: true, source: .live)
-        config.releaseIdleModelsOnStop = false
         config.statusSink = nil
         let inputs = ListenSessionInputs(session: ListenSession(config: config, environment: env))
 

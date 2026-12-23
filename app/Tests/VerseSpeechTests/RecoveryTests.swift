@@ -35,7 +35,7 @@ final class RecoveryTests: XCTestCase {
         }
         func setFailureHandler(_ h: @escaping @Sendable (String) -> Void) { lock.withLockUnchecked { handler = h } }
         func prepare() async throws -> AVAudioFormat {
-            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)!
+            AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: false)!
         }
         func start(input: AsyncStream<AnalyzerInput>, onResult: @escaping @Sendable (EngineResult) -> Void) async throws {
             let h = lock.withLockUnchecked { handler }
@@ -57,7 +57,7 @@ final class RecoveryTests: XCTestCase {
     struct NoFallback: Error {}
 
     static func buffer(seconds: Double, rate: Double = 16000) -> AVAudioPCMBuffer {
-        let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)!
+        let fmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: false)!
         let b = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(seconds * rate))!
         b.frameLength = b.frameCapacity
         return b
@@ -153,7 +153,7 @@ final class RecoveryTests: XCTestCase {
             let lang = "en", engineName = "apple-fake"
             var handler: (@Sendable (String) -> Void)?
             func setFailureHandler(_ h: @escaping @Sendable (String) -> Void) { handler = h }
-            func prepare() async throws -> AVAudioFormat { AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)! }
+            func prepare() async throws -> AVAudioFormat { AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false)! }
             func start(input: AsyncStream<AnalyzerInput>, onResult: @escaping @Sendable (EngineResult) -> Void) async throws {
                 Task.detached { for await _ in input {} }
             }
@@ -267,5 +267,146 @@ final class RecoveryTests: XCTestCase {
         }
         XCTAssertEqual(engines.items.count, 2)
         XCTAssertEqual(engines.items.map { $0.cancelled.items.count }, [1, 1])
+    }
+
+    // MARK: too far behind
+
+    /// A recognizer that works through its audio only up to `stuckAt` (as one starved by a busy Mac does).
+    final class StuckEngine: TranscriptionEngine, @unchecked Sendable {
+        let lang = "en"
+        let engineName: String
+        let stuckAt: Double
+        let cancelled = Box<Bool>()
+        private let lock = OSAllocatedUnfairLock()
+        private var done = 0.0
+        private var say: (@Sendable (EngineResult) -> Void)?
+        private var task: Task<Void, Never>?
+        init(_ name: String, stuckAt: Double) { engineName = name; self.stuckAt = stuckAt }
+        var processedSeconds: TimeInterval? { lock.withLockUnchecked { done } }
+        /// A result the engine only now gets to.
+        func sayLate(_ text: String) {
+            lock.withLockUnchecked { say }?(EngineResult(text: text, isFinal: true, start: 0.1, end: 0.4))
+        }
+        func prepare() async throws -> AVAudioFormat {
+            AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false)!
+        }
+        func start(input: AsyncStream<AnalyzerInput>, onResult: @escaping @Sendable (EngineResult) -> Void) async throws {
+            lock.withLockUnchecked { say = onResult }
+            task = Task.detached { [weak self] in
+                for await item in input {
+                    guard let self else { return }
+                    self.lock.withLockUnchecked {
+                        self.done = min(self.stuckAt, self.done + Double(item.buffer.frameLength) / item.buffer.format.sampleRate)
+                    }
+                }
+            }
+        }
+        func finish() async throws { await task?.value }
+        func cancel() async { cancelled.add(true); task?.cancel() }
+    }
+
+    /// The channel goes on at the live position: the words of the new engine are at the right time, the audio in between is
+    /// named, and what the old one still says about the past is not heard.
+    func testARecognizerTooFarBehindStartsAgainAtTheLivePosition() async throws {
+        let old = StuckEngine("local", stuckAt: 0.5)
+        let fresh = FakeEngine("local again", sayAt: 0.5, text: "here and now")
+        let fallback = FakeEngine("apple")
+        let states = Box<ListenStatus>(), issues = Box<ListenError>(), results = Box<EngineResult>()
+        let e = RecoveringEngine(primary: old, channel: .remote, makeFallback: { fallback }, makePrimary: { fresh }, report: { issues.add($0) })
+        e.attach(channel: .remote) { states.add($0) }
+        _ = try await e.prepare()
+        let (input, cont) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .unbounded)
+        try await e.start(input: input) { results.add($0) }
+        func feed(_ n: Int) async {
+            for _ in 0..<n {
+                cont.yield(AnalyzerInput(buffer: Self.buffer(seconds: 0.1)))
+                try? await Task.sleep(for: .milliseconds(3))
+            }
+        }
+        await feed(30)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(try XCTUnwrap(e.processedSeconds), 0.5, accuracy: 0.01)
+        e.restartAtLivePosition()
+        await feed(10)
+        old.sayLate("long ago")
+        cont.finish()
+        try await e.finish()
+
+        XCTAssertEqual(results.items.map(\.text), ["here and now"])
+        XCTAssertEqual(try XCTUnwrap(results.items.first).end, 3.5, accuracy: 0.11)
+        XCTAssertEqual(old.cancelled.items.count, 1, "its model is given back")
+        let s = try XCTUnwrap(states.items.first { $0.state == "engine_restart" })
+        XCTAssertEqual(try XCTUnwrap(s.skippedSec), 2.5, accuracy: 0.11)
+        XCTAssertEqual(issues.items.map(\.code), ["speech_recovered"])
+        XCTAssertEqual(e.recoveries, 0, "not a failure: it uses up none of the replacements for one")
+    }
+
+    /// The second time the same kind of engine would only fall behind again: the fallback takes the rest of the call.
+    func testTheSecondRestartIsOnTheFallback() async throws {
+        let made = Box<String>()
+        let e = RecoveringEngine(primary: StuckEngine("local", stuckAt: 0), channel: .remote,
+                                 makeFallback: { made.add("fallback"); return StuckEngine("apple", stuckAt: 0) },
+                                 makePrimary: { made.add("primary"); return StuckEngine("local", stuckAt: 0) }, report: { _ in })
+        _ = try await e.prepare()
+        let (input, cont) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .unbounded)
+        try await e.start(input: input) { _ in }
+        for _ in 0..<2 {
+            e.restartAtLivePosition()
+            cont.yield(AnalyzerInput(buffer: Self.buffer(seconds: 0.1)))
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        XCTAssertEqual(made.items, ["primary", "fallback"])
+        XCTAssertEqual(e.engineName, "apple")
+        cont.finish()
+        try await e.finish()
+    }
+
+    /// A channel that stands still says so after 5 s, starts again at the live position after 10 s, and is current again.
+    func testASessionSaysItIsBehindAndCatchesUp() async throws {
+        let engines = Box<String>(), states = Box<ListenStatus>()
+        let clip = PCMClip(samples: [Float](repeating: 0.01, count: 16000 * 14), sampleRate: 16000)
+        var cfg = ListenConfig(lang: "en", micEnabled: false, source: .memory(remote: clip, me: nil))
+        cfg.clipTailSeconds = 0.1
+        cfg.restartWhenBehind = true
+        cfg.statusSink = { states.add($0) }
+        var env = ListenEnvironment.system
+        env.permissions = FixedPermissions()
+        env.makeEngine = { _ in
+            engines.add("engine")
+            return StuckEngine("e\(engines.items.count)", stuckAt: engines.items.count == 1 ? 0.5 : .infinity)
+        }
+        let s = ListenSession(config: cfg, environment: env)
+        for await _ in try await s.start() {}
+        XCTAssertEqual(states.items.map(\.state), ["transcription_behind", "engine_restart", "transcription_current"])
+        XCTAssertEqual(try XCTUnwrap(states.items.first?.lagSec), 5, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(states.items.dropFirst().first?.skippedSec), 10, accuracy: 1)
+        XCTAssertEqual(engines.items.count, 2)
+    }
+
+    /// The rule alone, on a made-up clock.
+    func testLagWatch() {
+        func run(_ lag: (Double) -> Double?, until end: Double) -> [String] {
+            var w = LagWatch()
+            return stride(from: 0, through: end, by: 0.25).flatMap { t in w.check(lag: lag(t), now: t).map { "\($0)@\(t)" } }
+        }
+        XCTAssertEqual(run({ _ in 1.2 }, until: 20), [], "the usual delay")
+        XCTAssertEqual(run({ $0 < 1.5 ? 6 : 1 }, until: 20), [], "a hiccup")
+        XCTAssertEqual(run({ _ in nil }, until: 20), [], "silence")
+        XCTAssertEqual(run({ $0 < 5 ? 6 : 1 }, until: 20), ["behind@2.0", "current@5.0"])
+        XCTAssertEqual(run({ $0 < 5 ? 6 : nil }, until: 20), ["behind@2.0", "current@9.75"], "no news for a while: not behind any more")
+        XCTAssertEqual(run({ _ in 12 }, until: 40), ["behind@2.0", "tooFar@2.0", "tooFar@32.0"])
+    }
+
+    /// An engine that does not say how far it is: only a stream of late results counts, not one, and not their absence.
+    func testLateResultsCountOnlyWhileTheyKeepComing() {
+        func result(at t: Double, lag: Double) -> TranscriptEvent {
+            TranscriptEvent(channel: .remote, text: "word", isFinal: false, audioStart: 0, audioEnd: t - lag, emittedAt: t, lang: "en")
+        }
+        let last = LastResult()
+        XCTAssertNil(last.lag(now: 1))
+        last.note(result(at: 10, lag: 7))
+        XCTAssertEqual(try XCTUnwrap(last.lag(now: 11)), 7, accuracy: 0.001)
+        XCTAssertNil(last.lag(now: 12))
+        XCTAssertLessThan(LastResult.fresh, LagWatch.hold)
     }
 }

@@ -102,7 +102,7 @@ public actor ListenSession {
                 var c = base
                 c.engineKind = EngineFactory.defaultKind(for: base.lang)
                 return try env.makeEngine(c)
-            }, report: { issueCont.yield($0) })
+            }, makePrimary: { try env.makeEngine(base) }, report: { issueCont.yield($0) })
             engine.attach(channel: channel, status: { sink?($0) })
             return engine
         }
@@ -148,13 +148,16 @@ public actor ListenSession {
         let roomRoute = config.micAsRemote
         let issueCont = issueContinuation
 
+        let heard = built.mapValues { _ in LastResult() }
         for (channel, p) in built {
             let micEnvelope = p.envelope
+            let last = heard[channel]
             do {
                 try await p.start(clock: clock, onIssue: { issueCont.yield($0) }) { r, origin in
                     let event = TranscriptEvent(channel: channel, text: r.text, isFinal: r.isFinal,
                                                 audioStart: origin + r.start, audioEnd: origin + r.end,
                                                 emittedAt: clock.now(), lang: lang, confidence: r.confidence)
+                    last?.note(event)
                     if channel == .me, let remoteEnvelope,
                        let f = gate.features(mic: micEnvelope, remote: remoteEnvelope, start: event.audioStart, end: event.audioEnd) {
                         let verdict = gate.verdict(f)
@@ -179,13 +182,34 @@ public actor ListenSession {
         }
 
         let pipelinesList = Array(built.values)
-        watchdog = Task.detached(priority: .utility) {
+        let sink = config.statusSink
+        let restartWhenBehind = config.restartWhenBehind
+        // Not `.utility`: it has to run when the Mac is busy, which is when a channel falls behind.
+        watchdog = Task.detached(priority: .userInitiated) {
+            var lags = pipelinesList.map { _ in LagWatch() }
+            var behind: Set<Channel> = []
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
                 if Task.isCancelled { break }
                 for p in pipelinesList where p.checkHealth(now: clock.now()) == .dead {
                     let kind: PermissionKind = p.channel == .remote && !roomRoute ? .audioCapture : .microphone
                     issueCont.yield(perms.status(kind) == .denied ? .permissionDenied(kind) : .deadStream(p.channel))
+                }
+                for (i, p) in pipelinesList.enumerated() where p.isFeeding {
+                    let now = clock.now()
+                    let lag = p.lag(now: now) ?? heard[p.channel]?.lag(now: now)
+                    for event in lags[i].check(lag: lag, now: now) {
+                        switch event {
+                        case .behind:
+                            behind.insert(p.channel)
+                            if behind.count == 1 { sink?(ListenStatus(state: "transcription_behind", channel: p.channel, engine: p.engine.engineName, lagSec: lag)) }
+                        case .current:
+                            behind.remove(p.channel)
+                            if behind.isEmpty { sink?(ListenStatus(state: "transcription_current", channel: p.channel, engine: p.engine.engineName)) }
+                        case .tooFar:
+                            if restartWhenBehind { (p.engine as? RecoveringEngine)?.restartAtLivePosition() }
+                        }
+                    }
                 }
             }
         }
@@ -229,11 +253,6 @@ public actor ListenSession {
         watchdog = nil
         eventContinuation?.finish()
         issueContinuation.finish()
-        // Review S5: this session's recognizers gave their models back above. In the background (stop() never waits on it):
-        // after a swap the new session holds its own, so only the old ones go; at the end of a call, all of them.
-        if config.releaseIdleModelsOnStop {
-            Task.detached(priority: .utility) { await NemotronModel.unloadIdle() }
-        }
     }
 
     /// Waits for finite sources (file, memory) to finish and the recognizers to flush.
@@ -241,6 +260,64 @@ public actor ListenSession {
         await lifecycle?.value
         watchdog?.cancel()
         issueContinuation.finish()
+    }
+}
+
+extension ChannelPipeline {
+    /// How old the audio is that this channel's recognizer works on now; nil when the engine does not say how far it is.
+    func lag(now: TimeInterval) -> TimeInterval? {
+        guard let origin = originTime, let done = engine.processedSeconds else { return nil }
+        return max(0, now - origin - done)
+    }
+}
+
+/// How late the newest result of a channel came, for the engines that do not say how far they are.
+final class LastResult: Sendable {
+    /// A result says nothing about the lag for longer than this: silence, music and noise bring no results and are no lag. Shorter
+    /// than `LagWatch.hold`, so a single late result never counts.
+    static let fresh: TimeInterval = 1.5
+    private let last = OSAllocatedUnfairLock<(at: TimeInterval, lag: TimeInterval)?>(initialState: nil)
+
+    func note(_ e: TranscriptEvent) { last.withLock { $0 = (e.emittedAt, max(0, e.emittedAt - e.audioEnd)) } }
+    func lag(now: TimeInterval) -> TimeInterval? {
+        last.withLock { l in l.flatMap { now - $0.at <= Self.fresh ? $0.lag : nil } }
+    }
+}
+
+/// Decides when a channel's transcript counts as behind, from its lag (nil: not known right now). Pure: time comes in.
+struct LagWatch: Sendable {
+    enum Event: Equatable, Sendable { case behind, current, tooFar }
+
+    /// A lag above this, for `hold` seconds, is worth saying.
+    static let behind: TimeInterval = 3
+    /// Above this the recognizer starts again at the live position ...
+    static let tooFar: TimeInterval = 10
+    static let hold: TimeInterval = 2
+    /// ... at most this often: the new one gets time to start.
+    static let restartSpacing: TimeInterval = 30
+    /// Without any news for this long nothing says the channel is still behind.
+    static let forget: TimeInterval = 5
+
+    private(set) var isBehind = false
+    private var lateSince: TimeInterval?
+    private var lastLate: TimeInterval = -.infinity
+    private var lastRestart: TimeInterval = -.infinity
+
+    mutating func check(lag: TimeInterval?, now: TimeInterval) -> [Event] {
+        guard let lag, lag > Self.behind else {
+            lateSince = nil
+            guard isBehind, lag != nil || now - lastLate >= Self.forget else { return [] }
+            isBehind = false
+            return [.current]
+        }
+        lastLate = now
+        let since = lateSince ?? now
+        lateSince = since
+        guard now - since >= Self.hold else { return [] }
+        var out: [Event] = []
+        if !isBehind { isBehind = true; out.append(.behind) }
+        if lag > Self.tooFar, now - lastRestart >= Self.restartSpacing { lastRestart = now; out.append(.tooFar) }
+        return out
     }
 }
 

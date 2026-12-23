@@ -632,7 +632,7 @@ final class DictationTests: XCTestCase {
             XCTAssertEqual(c.engineKind, kind, "never Nemotron: no model load, the meeting's pool untouched")
             XCTAssertTrue(c.micEnabled)
             XCTAssertTrue(c.remoteBundleIDs.isEmpty)
-            XCTAssertFalse(c.releaseIdleModelsOnStop)
+            XCTAssertFalse(c.restartWhenBehind, "every dictated word counts, however late")
             XCTAssertNil(c.statusSink)
             XCTAssertNil(try AppleDictationTranscriber.environment(meter: DictationInputMeter()).makeRemoteSource(c),
                          "no process tap, no system audio")
