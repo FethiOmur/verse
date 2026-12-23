@@ -32,6 +32,10 @@ public enum ScreenRenderer {
         var hover = false
         /// Whole words of the card's SAY line already said (the prompter-style card, mid-reading).
         var spokenWords = 0
+        /// The page of `sampleUpdate` that covers the card, from 0.
+        var updatePage: Int?
+        /// Taller than the scene's own height for an answer that would not fit there.
+        var canvasHeight: CGFloat = 440
         public init(name: String, state: OverlayState, width: Double = 600, prompter: PrompterModel? = nil) {
             self.name = name
             self.state = state
@@ -253,7 +257,7 @@ public enum ScreenRenderer {
             shot("island-a4-answer-reduce-motion", i4) { $0.a11y = IslandA11y(reduceMotion: true) },
         ]
 
-        return islandShots + [
+        return islandShots + readingShots(card: i4, idle: idle) + [
             Shot(name: "prompter-reading", state: idle, prompter: reading.reading),
             Shot(name: "prompter-lost", state: idle, prompter: reading.lost),
             Shot(name: "prompter-fallback", state: idle, prompter: reading.fallback),
@@ -284,6 +288,80 @@ public enum ScreenRenderer {
             Shot(name: "card-min-width", state: d, width: AppSettings.cardWidthRange.lowerBound),
             Shot(name: "card-max-width", state: d, width: AppSettings.cardWidthRange.upperBound),
         ]
+    }
+
+    /// His own update as a daily note has it: the first part is as long as one gets.
+    static let sampleUpdate = [
+        UpdatePage(part: .sinceLast, say: "The import tool now reads every file type, and the error messages say what to fix.",
+                   points: ["I moved the slow check behind the upload, so a big file no longer blocks the page",
+                            "Two testers ran it on their own files; one odd date format came up, and I fixed it the same day",
+                            "The review queue is empty again, and the old import page is switched off for new customers"]),
+        UpdatePage(part: .today, say: "Today I write the short guide for the pilot.", points: ["Then I look at the two open comments on the search page"]),
+        UpdatePage(part: .need, say: "I need one review from Dana before the pilot starts."),
+    ]
+
+    /// What the length of a text and the wing do to the card: a short and a long answer, the longer words of the other two languages, a
+    /// cue from the notes, every message in the wing, and the pages of his own update.
+    private static func readingShots(card i4: OverlayState, idle: OverlayState) -> [Shot] {
+        func answer(_ question: String, _ say: String, _ points: [String], deep: [String] = []) -> OverlayState {
+            var s = idle
+            s.addresseeTag = L10n.tr("for you")
+            s.card = OverlayCard(turnID: "r3", question: question)
+            s.card?.say = say
+            s.card?.bullets = points
+            s.card?.deepPoints = deep
+            return s
+        }
+        func with(_ s: OverlayState, _ change: (inout OverlayState) -> Void) -> OverlayState {
+            var s = s
+            change(&s)
+            return s
+        }
+        let nudge = OverlayNudge(id: "n1", title: "They ask for a start date", lines: ["Say the first of March, after the notice period."])
+        let short = answer("How did Lantern handle bad invoices?",
+                           "Bad invoices never blocked the batch; they went to a review queue that one person cleared twice a day.",
+                           ["One retry on a failed field, then an operator looked at it with the scan beside it",
+                            "Manual entry fell from 11 minutes to 2 per invoice"])
+        let long = answer("Can you walk me through how Lantern handled bad invoices?",
+                          "In Lantern, bad invoices never blocked the pipeline; they went to a review queue, and the rest of the batch moved on.",
+                          ["Every field was checked against a schema, with one retry when a field failed the check",
+                           "Fields with low confidence went to an operator and never straight into the accounting system",
+                           "Manual entry fell from 11 minutes to 2 per invoice within the first two months"],
+                          deep: ["For credit data the decision stays in code; the model only extracts the values and says how sure it is",
+                                 "Every retry is logged with the field and the reason, so anyone can audit the queue later",
+                                 "One person cleared the queue twice a day, about forty invoices at a time"])
+        let italian = answer("Come avete gestito le fatture sbagliate?",
+                             "Le fatture sbagliate non bloccavano mai il lotto: finivano in una coda di revisione controllata due volte al giorno.",
+                             ["Un solo nuovo tentativo per ogni campo non riconosciuto, poi decideva un operatore",
+                              "L’inserimento manuale è sceso da 11 minuti a 2 per fattura"])
+        let turkish = answer("Hatalı faturaları nasıl ele aldınız?",
+                             "Hatalı faturalar hiçbir zaman akışı durdurmadı; günde iki kez temizlenen bir inceleme kuyruğuna gittiler.",
+                             ["Okunamayan her alan bir kez daha denendi, sonra kararı bir çalışan verdi",
+                              "Elle giriş fatura başına 11 dakikadan 2 dakikaya indi"])
+        let wings: [(String, OverlayState)] = [
+            ("answering", with(i4) { $0.keyNote = .answering }), ("new-answer", with(i4) { $0.keyNote = .newAnswer }),
+            ("nothing-heard", with(i4) { $0.keyNote = .nothingHeard }), ("no-answer", with(i4) { $0.keyNote = .noAnswer }),
+            ("no-update", with(i4) { $0.keyNote = .noUpdate }), ("offline", with(i4) { $0.status = .offline }),
+            ("answers-off", with(i4) { $0.status = OverlayReducer.errorStatus(reason: OverlayReducer.answersOffReason) }),
+        ]
+        func tall(_ name: String, _ s: OverlayState, width: Double = 600) -> Shot {
+            var shot = Shot(name: name, state: s, width: width)
+            shot.canvasHeight = 640
+            return shot
+        }
+        func update(_ name: String, _ page: Int, _ s: OverlayState, width: Double = 600) -> Shot {
+            var shot = tall(name, s, width: width)
+            shot.updatePage = page
+            return shot
+        }
+        let narrow = AppSettings.cardWidthRange.lowerBound
+        var hovered = update("update-1-narrow-hover", 0, idle, width: narrow)
+        hovered.hover = true
+        return [tall("card-short", short), tall("card-long", long), tall("card-short-it", italian), tall("card-short-tr", turkish),
+                Shot(name: "nudge", state: with(idle) { $0.nudge = nudge }), tall("card-nudge", with(short) { $0.nudge = nudge })]
+            + wings.map { Shot(name: "card-wing-" + $0.0, state: $0.1) }
+            + [update("update-1", 0, idle), update("update-1-narrow", 0, idle, width: narrow), update("update-2-answer-waiting", 1, i4),
+               update("update-2-answer-waiting-narrow", 1, i4, width: narrow), update("update-3", 2, idle), hovered]
     }
 
     /// Shows the named sample states one after the other in the real notch panel (`--preview-overlay`), then closes
@@ -333,7 +411,8 @@ public enum ScreenRenderer {
                     let suffix = scales.count > 1 ? "-\(sc.rawValue)" : ""
                     let url = dir.appendingPathComponent("\(shot.name)-\(b.rawValue)\(suffix).png")
                     try await render(shot.state, settings: settings, backdrop: b, prompter: shot.prompter, a11y: shot.a11y,
-                                     practiceCapsule: shot.practiceCapsule, hover: shot.hover, spokenWords: shot.spokenWords, to: url)
+                                     practiceCapsule: shot.practiceCapsule, hover: shot.hover, spokenWords: shot.spokenWords,
+                                     updatePage: shot.updatePage, canvasHeight: shot.canvasHeight, to: url)
                     out.append(url)
                 }
             }
@@ -343,9 +422,11 @@ public enum ScreenRenderer {
 
     static func render(_ state: OverlayState, settings: AppSettings, backdrop: Backdrop, prompter: PrompterModel? = nil,
                               a11y: IslandA11y? = nil, practiceCapsule: Bool = false, hover: Bool = false, spokenWords: Int = 0,
-                              to url: URL) async throws {
+                              updatePage: Int? = nil, canvasHeight: CGFloat = canvas.height, to url: URL) async throws {
         let model = OverlayModel()
         model.show(state)
+        if let updatePage { model.showUpdateForPreview(sampleUpdate, page: updatePage) }
+        let canvas = CGSize(width: canvas.width, height: canvasHeight)
         let prompter = prompter ?? PrompterModel()
         if spokenWords > 0, let say = state.card?.say { prompter.cardReading.presentForPreview(say: say, spokenWords: spokenWords) }
         let metrics = NotchMetrics.macBookPro

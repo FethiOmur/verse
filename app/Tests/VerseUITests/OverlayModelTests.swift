@@ -45,6 +45,94 @@ final class OverlayModelTests: XCTestCase {
         return m
     }
 
+    // MARK: the log of what was on screen
+
+    private func shownModel(_ c: Clock) -> (OverlayModel, () -> [ShownCard]) {
+        let m = OverlayModel(bank: bank, clock: { c.t })
+        final class Box { var cards: [ShownCard] = [] }
+        let box = Box()
+        m.shownActions = { box.cards.append($0) }
+        m.sessionStarting(lang: "en")
+        m.apply(status("ready"))
+        m.apply(.metric(obj(["type": "metric", "stage": "session_t0", "turn_id": "", "t": 990.0])))   // turns end at 990 + 1
+        return (m, { defer { box.cards = [] }; return box.cards })
+    }
+
+    private func settle(_ m: OverlayModel, _ c: Clock) { c.t += 1; m.tick() }
+
+    func testEveryVisibleChangeGetsOneRecord() {
+        let c = Clock()
+        let (m, take) = shownModel(c)
+        m.bodyHeight = 60
+        m.apply(turn("r1", "What about the queue?"))
+        settle(m, c)
+        var got = take()
+        XCTAssertEqual(got.map(\.reason), [.new], "the question alone")
+        XCTAssertEqual([got[0].words, got[0].points, got[0].msSinceTurnEnd], [0, 0, 9000])
+
+        for e in stream("F1", "r1", "F", "SAY: One person clears it") { m.apply(e) }
+        m.apply(delta("F1", "r1", "F", "- twice a day", done: true))
+        m.bodyHeight = 200
+        settle(m, c)
+        got = take()
+        XCTAssertEqual(got.map(\.reason), [.new, .new], "its first words, and the card as it stands in the end: not one for every word")
+        XCTAssertEqual(got.map(\.words), [1, 7])
+        XCTAssertEqual([got[1].cardID, got[1].turnID], ["F1", "r1"])
+        XCTAssertEqual(got[1].points, 1)
+        XCTAssertEqual(got[1].bodyHeight, 200)
+        settle(m, c)
+        XCTAssertEqual(take(), [], "nothing changed")
+
+        m.collapse()
+        settle(m, c)
+        got = take()
+        XCTAssertEqual(got.map(\.reason), [.closed])
+        XCTAssertEqual([got[0].cardID, got[0].turnID], ["F1", "r1"])
+        XCTAssertEqual([got[0].words, Int(got[0].bodyHeight)], [0, 0])
+
+        m.showError("The transcript stopped.")
+        settle(m, c)
+        XCTAssertEqual(take().map(\.reason), [.status])
+    }
+
+    func testAReplacementSaysWhatHeWasReading() {
+        let c = Clock()
+        let (m, take) = shownModel(c)
+        m.apply(turn("r1", "One?"))
+        for e in stream("F1", "r1", "F", "SAY: One person clears it") { m.apply(e) }
+        settle(m, c)
+        _ = take()
+        m.readingNow = { ReadingProgress(say: "One person clears it", sayWordsSaid: 3, msSinceRead: 400, line: "say", meActive: true) }
+        m.apply(turn("r2", "Two?"))
+        settle(m, c)
+        let got = take()
+        XCTAssertEqual(got.map(\.turnID), ["r2"])
+        XCTAssertEqual([got[0].sayWordsSaid, got[0].msSinceRead], [3, 400])
+        XCTAssertEqual(got[0].readingLine, "say")
+        XCTAssertTrue(got[0].meActive)
+        for e in stream("F2", "r2", "F", "SAY: Another line") { m.apply(e) }
+        settle(m, c)
+        XCTAssertEqual(take().map(\.msSinceRead), [nil, nil], "the reading of another text is not his reading of this card")
+    }
+
+    func testAnAnswerThatWaitedBehindHisUpdateIsReleased() {
+        let c = Clock()
+        let (m, take) = shownModel(c)
+        m.setUpdate([UpdatePage(part: .today, say: "Today I write the guide.")])
+        m.stepUpdate()
+        settle(m, c)
+        XCTAssertEqual(take().map(\.cardID), ["update-1"])
+        m.apply(turn("r1", "One?"))
+        for e in stream("F1", "r1", "F", "SAY: One person clears it") { m.apply(e) }
+        settle(m, c)
+        XCTAssertEqual(take(), [], "nothing he sees has changed")
+        m.stepUpdate()
+        settle(m, c)
+        let got = take()
+        XCTAssertEqual(got.map(\.reason), [.released])
+        XCTAssertEqual(got.map(\.cardID), ["F1"])
+    }
+
     func testOverlayQuestionCard() {
         let c = Clock()
         let m = model(c)

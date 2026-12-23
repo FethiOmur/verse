@@ -292,9 +292,10 @@ public struct ShownCard: Sendable, Equatable {
     public var msSinceTurnEnd: Int?
     /// The owner is talking.
     public var meActive: Bool
-    /// How many words of the SAY line he has said.
+    /// The reading, as it stood right before the change (so on a replacement: his reading of the card that was replaced). How many words
+    /// of the SAY line he had said.
     public var sayWordsSaid: Int
-    /// Since his reading last moved, and the line it is on (`say`, `point1`, ...); nil: he has not read this card.
+    /// Since his reading last moved, and the line it is on (`say`, `point1`, ...); nil: he had not read that card.
     public var msSinceRead: Int?
     public var readingLine: String?
 

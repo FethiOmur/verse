@@ -287,14 +287,15 @@ public final class PrompterModel: ObservableObject {
         if isOpen, source.isMeetingCard { Task { @MainActor in await self.close() } }
     }
 
-    /// The overlay's current card changed. Queued, so quick changes apply in order.
-    public func meetingCard(_ card: OverlayCard?) {
-        cardReading.setSay(card?.say)   // the island card's spoken/unspoken split, whatever the prompter setting is
-        cardReading.setPoints((card?.bullets ?? []) + (card?.deepPoints ?? []))   // the reading can jump to a point too
+    /// The overlay's current card changed. Queued, so quick changes apply in order. `page`: a page of his own update covers the card, so
+    /// his reading follows the page, and a prompter open on a card makes room for it.
+    public func meetingCard(_ card: OverlayCard?, under page: UpdatePage? = nil) {
+        cardReading.setSay(page?.say ?? card?.say)   // the island card's spoken/unspoken split, whatever the prompter setting is
+        cardReading.setPoints(page?.points ?? ((card?.bullets ?? []) + (card?.deepPoints ?? [])))   // the reading can jump to a point too
         let previous = cardQueue
         cardQueue = Task { @MainActor [weak self] in
             await previous?.value
-            await self?.handleMeetingCard(card)
+            if page != nil { await self?.closeMeetingCardPrompter() } else { await self?.handleMeetingCard(card) }
         }
     }
 

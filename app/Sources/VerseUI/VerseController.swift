@@ -67,7 +67,7 @@ public final class VerseController: ObservableObject {
     @Published public private(set) var startHotKeyAvailable = false
     /// False when ⌥⇧⌘V (Start unprepared) is taken by another app.
     @Published public private(set) var startUnpreparedHotKeyAvailable = false
-    /// The answer keys (⌥⌘→, ⌥⌘R, ⌥⌘↓; Back has none) another app holds in the running session; empty otherwise.
+    /// The answer keys (⌥⌘→, ⌥⌘R, ⌥⌘↓, ⌥⌘↑; Back has none) another app holds in the running session; empty otherwise.
     @Published public private(set) var unavailableAnswerKeys: [String] = []
     /// The me layer, as the brain reported it for the running session: nil = no layer.
     @Published public private(set) var meLayer: MeLayerInfo?
@@ -361,6 +361,15 @@ public final class VerseController: ObservableObject {
         overlay.historyLog = { [weak self] line in
             MainActor.assumeIsolated { self?.log(line) }
         }
+        overlay.updateChanged = { [weak self] in
+            MainActor.assumeIsolated { self?.feedReading() }
+        }
+        overlay.readingNow = { [weak self] in
+            MainActor.assumeIsolated { self?.prompter.cardReading.progress() ?? ReadingProgress() }
+        }
+        overlay.shownActions = { [weak self] card in
+            MainActor.assumeIsolated { _ = self?.runner?.sendShown(card) }
+        }
         prompter.language = { [weak self] in self?.settings.language ?? "en" }
         if let s = launch.session { settings.sessionName = s }
         refreshSessions()
@@ -623,6 +632,7 @@ public final class VerseController: ObservableObject {
                                 route: anytimeStart ? route : nil, unprepared: mode == .unprepared, auto: auto,
                                 callType: type, asksCallType: type == nil, profileMissing: Self.profileMissing(o, settings: settings))
         overlay.setCallCue(CallCue.load(sessionDir: dir))
+        overlay.setUpdate(MyUpdate.load(sessionDir: dir))
         overlay.startClock()
         runner = r
         runSessionDir = dir
@@ -679,6 +689,7 @@ public final class VerseController: ObservableObject {
                                  onStartUnprepared: { [weak self] in self?.startUnpreparedKeyPressed() },
                                  onRegenerate: { [weak self] in self?.regenerate() },
                                  onMarkBad: { [weak self] in self?.markAnswer(.bad) },
+                                 onMyUpdate: { [weak self] in self?.showMyUpdate() },
                                  earlierAnswerKeys: Self.globalEarlierAnswerKeys)
         hotKeys = keys
         startHotKeyAvailable = keys.registerStartStop()
@@ -689,12 +700,12 @@ public final class VerseController: ObservableObject {
         reportAnswerKeys()
     }
 
-    /// ⌥⌘← / ⌥⌘→ / ⇧< / ⌥⌘R / ⌥⌘↓ another app holds in this session: logged, and published for Settings. The island's
-    /// buttons still work.
+    /// ⌥⌘← / ⌥⌘→ / ⇧< / ⌥⌘R / ⌥⌘↓ / ⌥⌘↑ another app holds in this session: logged, and published for Settings. The island's
+    /// buttons and the menu still work.
     private func reportAnswerKeys() {
         let taken = (hotKeys?.unavailableAnswerKeys ?? []).map(Self.keyLabel)
         if taken != unavailableAnswerKeys { unavailableAnswerKeys = taken }
-        for k in taken { log("\(k) is taken by another app; the island's buttons still work") }
+        for k in taken { log("\(k) is taken by another app; the island's buttons and the menu still work") }
         if let shift = hotKeys?.earlierAnswerShiftSpec, hotKeys?.earlierAnswerShiftRegistered == true {
             log("⇧< is key code \(shift.keyCode) in this keyboard layout")
         }
@@ -709,6 +720,7 @@ public final class VerseController: ObservableObject {
         case .startUnprepared: return "⌥⇧⌘V"
         case .regenerate: return "⌥⌘R"
         case .markBad: return "⌥⌘↓"
+        case .myUpdate: return "⌥⌘↑"
         case _ where spec.isShiftLessThan: return "⇧<"
         default: return "?"
         }
@@ -732,6 +744,18 @@ public final class VerseController: ObservableObject {
     public func markAnswer(_ m: CardMark) {
         guard running, !stopping, !prompter.isOpen else { return }
         overlay.mark(m)
+    }
+
+    /// "My update" (⌥⌘↑, the menu): the next page of what he prepared to say, over the live card. Ignored while he reads a script in the
+    /// prompter; a prompter that only shows the live card makes room.
+    public func showMyUpdate() {
+        guard running, !stopping, !prompter.isOpen || prompter.source.isMeetingCard else { return }
+        overlay.stepUpdate()
+    }
+
+    /// His reading follows the text on the island: the live card, or the page of his update that covers it.
+    private func feedReading() {
+        prompter.meetingCard(overlay.state.card, under: overlay.updateOnScreen)
     }
 
     /// What the overlay's Regenerate sends: the brain's `control regenerate`. When the answer on screen was not in the dominant
@@ -1171,7 +1195,7 @@ public final class VerseController: ObservableObject {
         feedOverlay(e)
         // Sound from the meeting app is a call, also when that app never opens the microphone (he only listens).
         if roomOffer.open, overlay.state.remoteSpeaking { settleRoomOffer() }
-        prompter.meetingCard(overlay.state.card)
+        feedReading()
         if case .brain(let o) = e, o.type == "metric", let c = o[double: "cost_usd"], c > 0 {
             sessionSpend += c
             persistSpend()

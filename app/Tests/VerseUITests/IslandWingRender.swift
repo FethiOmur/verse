@@ -55,6 +55,15 @@ final class IslandWingRender: XCTestCase {
         XCTAssertFalse(paths.isEmpty)
     }
 
+    /// The renderer's own sample states; `VERSE_RENDER_FILTER=update,card-short` picks some.
+    func testRenderTheSampleShots() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["VERSE_RENDER_SHOTS_DIR"] else { throw XCTSkip("set VERSE_RENDER_SHOTS_DIR to render the samples") }
+        defer { L10nState.shared.apply(.en) }
+        _ = NSApplication.shared
+        let paths = try await ScreenRenderer.renderAll(to: URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true))
+        XCTAssertFalse(paths.isEmpty)
+    }
+
     /// The start panel in each of its states, and what the capsule keeps saying after it closed.
     func testRenderTheStartLine() async throws {
         guard let raw = ProcessInfo.processInfo.environment["VERSE_RENDER_WING_DIR"] else { throw XCTSkip("set VERSE_RENDER_WING_DIR to render the wing") }

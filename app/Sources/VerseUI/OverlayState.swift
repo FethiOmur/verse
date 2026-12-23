@@ -195,6 +195,8 @@ public enum KeyNote: Equatable, Sendable {
     case markRemoved
     /// ⌥⌘R or ⌥⌘↓ with no answer on screen.
     case noCard
+    /// ⌥⌘↑ in a session without a prepared update.
+    case noUpdate
 
     var isWaiting: Bool { self == .answering || self == .newAnswer }
 
@@ -210,6 +212,7 @@ public enum KeyNote: Equatable, Sendable {
         case .markedBad: return IslandWing(L10n.tr("Marked bad"))
         case .markRemoved: return IslandWing(L10n.tr("Mark removed"))
         case .noCard: return IslandWing(L10n.tr("No answer on screen"), short: L10n.tr("No answer"))
+        case .noUpdate: return IslandWing(L10n.tr("No update prepared"), short: L10n.tr("No update"))
         }
     }
 }
@@ -623,6 +626,8 @@ public struct OverlayReducer: Sendable {
         /// launched (the brain's `done` / `dropped_rate_bucket` metrics). No S/F SAY line is coming.
         var fastOver = false
     }
+    /// The turn whose card had to wait before it was shown (`promoteContinuation`).
+    private(set) var releasedTurn: String?
     /// Cards a regenerated card took the island from, by turn id: they keep streaming off screen (the history records them),
     /// so the answer to a newer question is neither frozen nor lost while the regenerated one is shown.
     private(set) var backgroundCards: [String: OverlayCard] = [:]
@@ -767,6 +772,7 @@ public struct OverlayReducer: Sendable {
         newestRemoteTurnID = nil
         cardTurns = []
         pendingContinuation = nil
+        releasedTurn = nil
         backgroundCards = [:]
         lastHeard = ""
         topicSeen = [:]
@@ -1317,6 +1323,7 @@ public struct OverlayReducer: Sendable {
             }
             return
         }
+        if next.sayTier == "P", p.openerHeldSince != nil { releasedTurn = p.turnID }
         openCard(turnID: p.turnID, question: p.question, addressee: p.addressee, now: now)
     }
 

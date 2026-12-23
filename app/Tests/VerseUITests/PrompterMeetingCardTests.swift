@@ -41,6 +41,27 @@ struct PrompterMeetingCardTests {
         return c
     }
 
+    // MARK: his own update over the card
+
+    @Test
+    func aPageOfHisUpdateFadesAsHeReadsItAndThePrompterMakesRoom() async {
+        let (model, _, box) = make()
+        let tap = model.meetingStarted()
+        let live = card("t1", "The live answer is here.")
+        model.meetingCard(live)
+        #expect(await waitUntil { model.isOpen })
+        let page = UpdatePage(part: .today, say: "Today I write the guide for the pilot.", points: ["Then the comments."])
+        model.meetingCard(live, under: page)
+        tap.ingest(micEvent("today I write the guide"))
+        #expect(await waitUntil { model.cardReading.spoken(for: page.say) == 5 })
+        #expect(await waitUntil { !model.isOpen })
+        model.meetingCard(live)
+        #expect(model.cardReading.say == live.say)
+        #expect(await waitUntil { model.isOpen }, "the live card is back in the prompter")
+        #expect(box.sessions.count == 2)
+        model.meetingEnded()
+    }
+
     // MARK: V3
 
     @Test

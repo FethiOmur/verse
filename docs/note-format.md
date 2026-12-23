@@ -62,7 +62,7 @@ Follow-ups: When can we launch? 'After the pilot, in two weeks.' Who tests it? '
 | `Language:` | `en` (default), `it` or `tr` |
 | `## Facts` | One fact per bullet. They win over every other source. |
 | `## Never say` | One thing per bullet. `instead:` says what to give. |
-| `## My update` | Your own status for a daily, in up to three parts, with the names above. |
+| `## My update` | Your own status for a daily, in up to three parts, with the names above. During the call ⌥⌘↑ shows them one after the other: the first line of a part large, the rest as its points. |
 | Any other `##` | A topic with `### Q:` blocks or plain text. |
 | `### Q:` | `Answer:` is needed. Its quoted text is what you say first. `Points:` is one line of sentences or a list. `Follow-ups:` are questions, each with its answer. `Fallback:` is what to say when you do not know. |
 | `Why they ask:` | For you. It does not reach the live model. |

@@ -58,6 +58,52 @@ struct CardReadingTests {
         #expect(reading.spoken(for: follow) == 4)
     }
 
+    /// He reads the SAY line, goes straight on into the first point and then into the second one.
+    @Test(arguments: [Channel.me, .remote])
+    func theReadingIsFollowedFromTheSayLineIntoThePoints(channel: Channel) {
+        let clock = ManualPrompterClock()
+        let reading = CardReading(clock: clock)
+        reading.roomRoute = channel == .remote
+        reading.setSay("Bad invoices never blocked the batch.")
+        reading.setPoints(["Two people check the review queue", "Manual entry fell to two minutes"])
+        func hear(_ text: String, at t: Double) {
+            clock.set(t)
+            reading.ingest(TranscriptEvent(channel: channel, text: text, isFinal: true, audioStart: t, audioEnd: t + 1, emittedAt: t, lang: "en"))
+        }
+        #expect(reading.lastReadAt == nil && reading.readingLine == nil)
+        hear("bad invoices never blocked the batch", at: 1)
+        #expect(reading.lastReadAt == 1 && reading.readingLine == 0)
+        let struck = reading.struck
+        hear("two people check", at: 3)
+        #expect(reading.lastReadAt == 3 && reading.readingLine == 1)
+        hear("the review queue", at: 5)
+        #expect(reading.lastReadAt == 5 && reading.readingLine == 1)
+        hear("so what else do you want to know", at: 6)
+        #expect(reading.lastReadAt == 5, "another sentence moves nothing")
+        hear("manual entry fell", at: 7)
+        #expect(reading.lastReadAt == 7 && reading.readingLine == 2)
+        #expect(reading.struck == struck, "the points change nothing on the SAY line")
+        reading.setSay("Another line.")
+        #expect(reading.lastReadAt == nil && reading.readingLine == nil)
+    }
+
+    @Test
+    func aJumpToAPointIsAStepAndTheSameWordsAgainAreNone() {
+        let clock = ManualPrompterClock()
+        let reading = CardReading(clock: clock)
+        reading.setSay("Bad invoices never blocked the batch.")
+        reading.setPoints(["One retry on a failed field", "Manual entry fell from eleven minutes to two"])
+        clock.set(1)
+        reading.ingest(micEvent("manual entry fell from eleven minutes"))
+        #expect(reading.lastReadAt == 1 && reading.readingLine == 2)
+        clock.set(2)
+        reading.ingest(micEvent("manual entry fell from eleven minutes", final: true))
+        #expect(reading.lastReadAt == 1)
+        #expect(reading.progress() == ReadingProgress(say: "Bad invoices never blocked the batch.", sayWordsSaid: 0, msSinceRead: 1000, line: "point2", meActive: true))
+        clock.set(9)
+        #expect(!reading.progress().meActive)
+    }
+
     @Test
     func theSameSayAgainKeepsTheProgress() {
         let reading = CardReading(clock: ManualPrompterClock())

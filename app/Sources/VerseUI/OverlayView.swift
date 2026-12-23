@@ -387,10 +387,11 @@ public struct OverlayView: View {
                 .overlay(alignment: .bottomTrailing) { stopRow }
         case .card(let card):
             LiveCardView(card: card, scale: scale, maxHeight: max(maxIslandHeight - metrics.capsuleHeight, 120), reading: prompter.cardReading,
-                         marker: model.history.marker, nudge: state.nudge, onDismissNudge: { model.dismissNudge() })
+                         marker: model.updateMarker ?? model.history.marker, update: model.updateOnScreen, nudge: state.nudge, onDismissNudge: { model.dismissNudge() })
                 .overlay(alignment: .bottom) {
                     // Centred, unless the control row (Back, Forward, Regenerate, Bad, Stop) would cover it at a narrow card.
-                    let buttons = CardControlRow.buttons(canGoForward: model.history.canGoForward, hasAnswer: model.answerOnScreen != nil)
+                    let buttons = CardControlRow.buttons(canGoForward: model.history.canGoForward || model.updateOnScreen != nil,
+                                                         hasAnswer: model.answerOnScreen != nil)
                     ResizeGrip(onDrag: resize, onEnd: { dragStart = nil })
                         .offset(x: state.running ? CardControlRow.gripShift(cardWidth: cardWidth, buttons: buttons) : 0)
                 }
@@ -406,8 +407,9 @@ public struct OverlayView: View {
             HoverControls(horizontalInset: VT.islandCardInset - 12) {
                 HStack(spacing: 6) {
                     IslandHistoryButton(direction: .back, enabled: model.history.canGoBack) { model.showEarlierAnswer() }
-                    if model.history.canGoForward {
-                        IslandHistoryButton(direction: model.history.forwardReturnsToLive ? .live : .forward, enabled: true) {
+                    if model.history.canGoForward || model.updateOnScreen != nil {
+                        let live = model.updateOnScreen != nil ? !model.history.isPinned : model.history.forwardReturnsToLive
+                        IslandHistoryButton(direction: live ? .live : .forward, enabled: true) {
                             model.showNewerAnswer()
                         }
                     }
@@ -423,6 +425,7 @@ public struct OverlayView: View {
 
     private func surfaceTargetChanged(_ size: CGSize, reduceMotion: Bool) {
         target = size
+        model.bodyHeight = max(0, Double(size.height - metrics.capsuleHeight))
         onSizeChange(size)
         if surface == .zero {
             surface = size

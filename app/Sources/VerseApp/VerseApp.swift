@@ -63,7 +63,7 @@ struct MenuBarLabel: View {
 /// The menu-bar menu (owner decisions, 24 Nov 2026): three states. Idle with a next meeting: the meeting and its session state,
 /// Start (a preview of ⌥⌘V), Start unprepared (⌥⇧⌘V), Prepare, the Session and Audio source submenus. Idle with no meeting: the
 /// same without the info rows. Running: Listening, Stop, Previous answer, Answer the last question, New answer to this question,
-/// Mark the answer bad, Audio source, and the
+/// Mark the answer bad, My update, Audio source, and the
 /// teleprompter's controls while it is open. The call language never appears: every start runs in Settings' call language
 /// (Auto). Dictation's own language does (gap G12): the "Dictation language" submenu while dictation is on and idle of runs.
 /// Native menu rows are plain text: no colours, no badges.
@@ -245,6 +245,8 @@ struct RunningMenuSection: View {
         Button { controller.regenerate() } label: { Text("New answer to this question \("⌥⌘R")", bundle: L10n.bundle) }
             .disabled(controller.stopping)
         Button { controller.markAnswer(.bad) } label: { Text("Mark the answer bad \("⌥⌘↓")", bundle: L10n.bundle) }
+            .disabled(controller.stopping)
+        Button { controller.showMyUpdate() } label: { Text("My update \("⌥⌘↑")", bundle: L10n.bundle) }
             .disabled(controller.stopping)
         Divider()
         CallTypeSubmenu(controller: controller)

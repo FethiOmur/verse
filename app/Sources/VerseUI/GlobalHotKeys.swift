@@ -25,6 +25,8 @@ public struct HotKeySpec: Sendable, Equatable {
     public static let regenerate = HotKeySpec(keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(optionKey | cmdKey))
     /// ⌥⌘↓: mark the answer on screen BAD (again: clear it).
     public static let markBad = HotKeySpec(keyCode: UInt32(kVK_DownArrow), modifiers: UInt32(optionKey | cmdKey))
+    /// ⌥⌘↑: his own prepared update, one page per press.
+    public static let myUpdate = HotKeySpec(keyCode: UInt32(kVK_UpArrow), modifiers: UInt32(optionKey | cmdKey))
     /// ⇧ and the key that types `<`: show the earlier answer too. The key differs per keyboard layout, so its code comes
     /// from `LessThanKey` when the session keys are registered.
     public static func shiftLessThan(keyCode: UInt32) -> HotKeySpec { HotKeySpec(keyCode: keyCode, modifiers: UInt32(shiftKey)) }
@@ -86,7 +88,8 @@ public protocol HotKeyRegistrar: AnyObject {
 }
 
 /// The global hot keys of anytime calls. ⌥⌘V and ⌥⇧⌘V are registered at launch and stay on; ⌥⌘↩ (card now), ⌥⌘← / ⇧< (earlier
-/// answer, only with `earlierAnswerKeys`, which is off by default and in the app), ⌥⌘→ (newer answer), ⌥⌘R (regenerate) and ⌥⌘↓ (mark the answer bad)
+/// answer, only with `earlierAnswerKeys`, which is off by default and in the app), ⌥⌘→ (newer answer), ⌥⌘R (regenerate), ⌥⌘↓ (mark the answer bad)
+/// and ⌥⌘↑ (his own update)
 /// only while a session runs, so they belong to other apps the rest of the time (the same
 /// rule `SimHotKey` follows for ⌥Space). Carbon hot keys work whichever app is in front and need no Accessibility or Input
 /// Monitoring permission.
@@ -99,6 +102,7 @@ public final class GlobalHotKeys {
     public static let earlierAnswerShiftID: UInt32 = 5
     public static let startUnpreparedID: UInt32 = 6
     public static let regenerateID: UInt32 = 7
+    public static let myUpdateID: UInt32 = 8
     public static let markBadID: UInt32 = 9
 
     private let registrar: any HotKeyRegistrar
@@ -119,7 +123,7 @@ public final class GlobalHotKeys {
     private let onNewerAnswer: @MainActor () -> Void
     /// False (the default, and the app's `VerseController.globalEarlierAnswerKeys`): ⌥⌘← and ⇧< (Back) are never registered.
     private let earlierAnswerKeys: Bool
-    /// ⌥⌘R and ⌥⌘↓: the live controls of the answer card.
+    /// ⌥⌘R and ⌥⌘↓, the live controls of the answer card, and ⌥⌘↑.
     private let liveSpecs: [(spec: HotKeySpec, id: UInt32)]
     private let liveActions: [UInt32: @MainActor () -> Void]
     private var liveTokens: [UInt32: Int] = [:]
@@ -139,6 +143,7 @@ public final class GlobalHotKeys {
     public var earlierAnswerShiftRegistered: Bool { shiftToken != nil }
     public var regenerateRegistered: Bool { liveTokens[Self.regenerateID] != nil }
     public var markBadRegistered: Bool { liveTokens[Self.markBadID] != nil }
+    public var myUpdateRegistered: Bool { liveTokens[Self.myUpdateID] != nil }
     /// The answer keys of the session that runs now that another app holds (empty when none, or when no session runs).
     public private(set) var unavailableAnswerKeys: [HotKeySpec] = []
 
@@ -149,6 +154,7 @@ public final class GlobalHotKeys {
                 startUnprepared: HotKeySpec = .startUnprepared, onStartUnprepared: @escaping @MainActor () -> Void = {},
                 regenerate: HotKeySpec = .regenerate, onRegenerate: @escaping @MainActor () -> Void = {},
                 markBad: HotKeySpec = .markBad, onMarkBad: @escaping @MainActor () -> Void = {},
+                myUpdate: HotKeySpec = .myUpdate, onMyUpdate: @escaping @MainActor () -> Void = {},
                 earlierAnswerKeys: Bool = false,
                 lessThanKeyCodes: @escaping @MainActor () -> [UInt32] = { LessThanKey.current() }) {
         self.registrar = registrar ?? CarbonRegistrar()
@@ -164,8 +170,8 @@ public final class GlobalHotKeys {
         self.earlierAnswerKeys = earlierAnswerKeys
         self.unpreparedSpec = startUnprepared
         self.onStartUnprepared = onStartUnprepared
-        self.liveSpecs = [(regenerate, Self.regenerateID), (markBad, Self.markBadID)]
-        self.liveActions = [Self.regenerateID: onRegenerate, Self.markBadID: onMarkBad]
+        self.liveSpecs = [(regenerate, Self.regenerateID), (markBad, Self.markBadID), (myUpdate, Self.myUpdateID)]
+        self.liveActions = [Self.regenerateID: onRegenerate, Self.markBadID: onMarkBad, Self.myUpdateID: onMyUpdate]
     }
 
     /// Registers ⌥⇧⌘V (launch), like ⌥⌘V. Returns whether the system accepted it.

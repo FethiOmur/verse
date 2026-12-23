@@ -4991,18 +4991,18 @@
         }
       }
     },
-    "During a call: ⌥⌘→ newer answer, ⌥⌘R new answer to the same question, ⌥⌘↓ bad answer (again: clears the mark), or the buttons beside Stop on the island. While a call runs, these keys go to Verse instead of other apps.": {
+    "During a call: ⌥⌘→ newer answer, ⌥⌘R new answer to the same question, ⌥⌘↓ bad answer (again: clears the mark), ⌥⌘↑ your own prepared update, or the buttons beside Stop on the island. While a call runs, these keys go to Verse instead of other apps.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Durante una chiamata: ⌥⌘→ risposta successiva, ⌥⌘R nuova risposta alla stessa domanda, ⌥⌘↓ risposta cattiva (di nuovo: toglie il segno), oppure i pulsanti accanto a Interrompi sull’isola. Durante una chiamata questi tasti vanno a Verse invece che alle altre app."
+            "value": "Durante una chiamata: ⌥⌘→ risposta successiva, ⌥⌘R nuova risposta alla stessa domanda, ⌥⌘↓ risposta cattiva (di nuovo: toglie il segno), ⌥⌘↑ il tuo aggiornamento preparato, oppure i pulsanti accanto a Interrompi sull’isola. Durante una chiamata questi tasti vanno a Verse invece che alle altre app."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Görüşme sırasında: ⌥⌘→ sonraki yanıt, ⌥⌘R aynı soruya yeni yanıt, ⌥⌘↓ kötü yanıt (yeniden basınca işaret kalkar) ya da adadaki Durdur düğmesinin yanındaki düğmeler. Görüşme sürerken bu tuşlar diğer uygulamalara değil Verse’e gider."
+            "value": "Görüşme sırasında: ⌥⌘→ sonraki yanıt, ⌥⌘R aynı soruya yeni yanıt, ⌥⌘↓ kötü yanıt (yeniden basınca işaret kalkar), ⌥⌘↑ hazırladığın durum notu ya da adadaki Durdur düğmesinin yanındaki düğmeler. Görüşme sürerken bu tuşlar diğer uygulamalara değil Verse’e gider."
           }
         }
       }
@@ -7719,6 +7719,38 @@
         }
       }
     },
+    "My update": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il mio aggiornamento"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Benim durumum"
+          }
+        }
+      }
+    },
+    "My update %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il mio aggiornamento %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Benim durumum %@"
+          }
+        }
+      }
+    },
     "Name": {
       "localizations": {
         "it": {
@@ -8745,6 +8777,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bu oturum için transkript kaydedilmedi."
+          }
+        }
+      }
+    },
+    "No update": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna nota"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not yok"
+          }
+        }
+      }
+    },
+    "No update prepared": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun aggiornamento pronto"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hazır durum notu yok"
           }
         }
       }
@@ -11939,6 +12003,22 @@
         }
       }
     },
+    "Since last time": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dall’ultima volta"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Son görüşmeden beri"
+          }
+        }
+      }
+    },
     "Skills": {
       "localizations": {
         "it": {
@@ -14871,6 +14951,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ses bekleniyor"
+          }
+        }
+      }
+    },
+    "What I need": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cosa mi serve"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neye ihtiyacım var"
           }
         }
       }
@@ -18255,6 +18351,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Not, satır %@"
+          }
+        }
+      }
+    },
+    "Your update %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il tuo aggiornamento %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Senin durumun %@"
+          }
+        }
+      }
+    },
+    "Your update %@ · new answer waiting": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il tuo aggiornamento %@ · nuova risposta in attesa"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Senin durumun %@ · yeni yanıt bekliyor"
           }
         }
       }

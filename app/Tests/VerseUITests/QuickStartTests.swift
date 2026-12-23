@@ -270,12 +270,12 @@ final class QuickStartTests: XCTestCase {
 
         keys.setSessionRunning(true)
         XCTAssertTrue(keys.cardNowRegistered)
-        // Back (⌥⌘← and ⇧<) has no global key by default: only Forward, Regenerate and Bad join Start and Card now.
+        // Back (⌥⌘← and ⇧<) has no global key by default: only Forward, Regenerate, Bad and My update join Start and Card now.
         XCTAssertEqual(Set(reg.live.values.map(\.id)), [GlobalHotKeys.startStopID, GlobalHotKeys.cardNowID,
                                                        GlobalHotKeys.newerAnswerID, GlobalHotKeys.regenerateID,
-                                                       GlobalHotKeys.markBadID])
+                                                       GlobalHotKeys.markBadID, GlobalHotKeys.myUpdateID])
         keys.setSessionRunning(true)
-        XCTAssertEqual(reg.live.count, 5, "registering twice does not duplicate")
+        XCTAssertEqual(reg.live.count, 6, "registering twice does not duplicate")
         reg.press(GlobalHotKeys.startStopID)
         reg.press(GlobalHotKeys.cardNowID)
         XCTAssertEqual(presses, ["start", "card"])

@@ -50,6 +50,20 @@ public final class CardReading: ObservableObject {
     private var card: ReadingCard?
     /// The SAY word the driver's current stretch started at: what it reads from there on is struck, nothing before it.
     private var segmentStart = 0
+    /// The SAY word the current stretch has got to.
+    private var segmentEnd = 0
+
+    /// When his reading last moved, anywhere on the card (the SAY line or a point); nil: not on this card yet. In the clock's time.
+    public private(set) var lastReadAt: TimeInterval?
+    /// The line it is on: 0 is the SAY line, 1 and up are the points.
+    public private(set) var readingLine: Int?
+    /// The card position after the last word he read, and the one the current recognizer range began at. Only for the two values above:
+    /// `gate` has its own cursor, which decides what is struck.
+    private var place = 0
+    private var placeBase = 0
+    private var lastAnchor = 0
+    /// When his own channel was last transcribed.
+    private var lastSpokeAt: TimeInterval?
 
     public init(clock: PrompterClock = SystemPrompterClock()) {
         self.clock = clock
@@ -79,6 +93,12 @@ public final class CardReading: ObservableObject {
         spokenWords = 0
         struck = IndexSet()
         segmentStart = 0
+        segmentEnd = 0
+        lastReadAt = nil
+        readingLine = nil
+        place = 0
+        placeBase = 0
+        lastAnchor = 0
         gate.reset()
         rebuildCard()
         guard let text else { driver = nil; return }
@@ -112,6 +132,7 @@ public final class CardReading: ObservableObject {
 
     /// One transcript event. `Channel.me` counts; in the room route the microphone's `remote` events count too.
     public func ingest(_ event: TranscriptEvent) {
+        if event.channel == .me { lastSpokeAt = clock.now() }
         guard event.channel == .me || (roomRoute && event.channel == .remote), driver != nil else { return }
         let t = clock.now()
         var taken = true
@@ -120,24 +141,59 @@ public final class CardReading: ObservableObject {
         } else {
             gate.observe(event)
         }
+        if gate.newRange { placeBase = place }
         // the path from the cursor is lost when he jumps: look for a new anchor on the whole card first
         if let card, let anchor = gate.anchor(for: event, card: card) {
             relocate(to: anchor, event: event, now: t)
             return
         }
-        guard taken else { return }
-        feed(event, now: t)
+        if taken { feed(event, now: t) }
+        readOn(event, now: t)
     }
+
+    /// The reading got to card position `position`.
+    private func moved(to position: Int, now t: TimeInterval) {
+        guard let card, position != place, position > 0, position <= card.line.count else { return }
+        place = position
+        lastReadAt = t
+        readingLine = card.line[position - 1]
+    }
+
+    /// The step from the SAY line into the first point, and from point to point: the word tracker ends with the SAY line, and the anchor
+    /// leaves a text that only continues the reading to the other rules. So from the end of the SAY line on, the gate's "continue" rule
+    /// runs over the whole card.
+    private func readOn(_ event: TranscriptEvent, now t: TimeInterval) {
+        guard let card, let lastReadAt, t - lastReadAt <= RoomReadingGate.sessionSeconds,
+              place + RoomReadingGate.back >= card.sayTokens else { return }
+        if let end = RoomReadingGate.continued(RoomReading.words(event.text), on: card.tokens, from: placeBase)?.end, end + 1 > place {
+            moved(to: end + 1, now: t)
+        }
+    }
+
+    /// What the log of the visible cards needs to know of the reading.
+    func progress() -> ReadingProgress {
+        let t = clock.now()
+        return ReadingProgress(say: say, sayWordsSaid: spokenWords, msSinceRead: lastReadAt.map { Int(((t - $0) * 1000).rounded()) },
+                               line: readingLine.map { $0 == 0 ? "say" : "point\($0)" },
+                               meActive: lastSpokeAt.map { t - $0 <= Self.speakingHold } ?? false)
+    }
+
+    /// He counts as talking for this long after the last words of his channel.
+    static let speakingHold: TimeInterval = 1.5
 
     /// The reading moved to `anchor`: the gate's cursor goes there (back as well as forward); on the SAY line the word tracker starts
     /// again at the first word read, and only what is read from there on is struck. An anchor on a point leaves the SAY line as it is.
     private func relocate(to anchor: ReadingAnchor, event: TranscriptEvent, now t: TimeInterval) {
         let newRange = gate.newRange
         gate.relocate(anchor, now: t)
+        // every partial of one range anchors again: only a longer one is a step
+        if newRange || anchor.cursor != lastAnchor { moved(to: anchor.cursor, now: t) }
+        lastAnchor = anchor.cursor
         guard anchor.line == 0, let say, let card else { return }
         let word = card.word[anchor.firstToken]
         if newRange || word != segmentStart {
             segmentStart = word
+            segmentEnd = word
             driver = WordTrackingDriver(page: PromptPage(text: say), startWord: Double(word), anchor: anchor.prefix)
         }
         feed(event, now: t)
@@ -149,6 +205,10 @@ public final class CardReading: ObservableObject {
         mine.channel = .me                  // the word tracker only takes his channel; in the room the microphone is both of them
         driver.ingest(mine, at: t)
         let words = Int((driver.position(at: t) + 1e-9).rounded(.down))
+        if words > segmentEnd {
+            segmentEnd = words
+            if let position = card?.firstToken(ofSayWord: words), position > place { moved(to: position, now: t) }
+        }
         if words > segmentStart {
             struck.insert(integersIn: segmentStart..<words)
             if struck.count != spokenWords { spokenWords = struck.count }
@@ -168,6 +228,16 @@ public final class CardReading: ObservableObject {
         spokenWords = words
         struck = words > 0 ? IndexSet(integersIn: 0..<words) : IndexSet()
     }
+}
+
+/// Where his reading of the card `say` belongs to stands now.
+struct ReadingProgress: Equatable {
+    var say: String?
+    var sayWordsSaid = 0
+    var msSinceRead: Int?
+    var line: String?
+    /// His own channel was transcribed a moment ago (the room route has none).
+    var meActive = false
 }
 
 /// Where the SAY text turns from said to unsaid.
@@ -482,18 +552,23 @@ struct RoomReadingGate {
             }
         }
         if end == nil, sessionActive(at: now) {
-            let lo = base - Self.back, hi = base + Self.ahead
-            let path = Self.path(words, card, first: { $0 >= lo && $0 <= hi })
-            if Self.weight(path, words) >= Self.continueWeight, Double(path.count) / Double(words.count) >= Self.continueShare {
-                end = path.last?.1
-                firstCard = path.first?.1
-            }
+            let path = Self.continued(words, on: card, from: base)
+            end = path?.end
+            firstCard = path?.first
         }
         guard let end else { return false }
         cursor = max(cursor, end + 1)
         lastRead = now
         if entry == nil { entry = firstCard }
         return true
+    }
+
+    /// The "continue" rule: the stretch of `card` these words read on from position `base`; nil when they do not.
+    static func continued(_ words: [String], on card: [String], from base: Int) -> (first: Int, end: Int)? {
+        let path = Self.path(words, card, first: { $0 >= base - back && $0 <= base + ahead })
+        guard let head = path.first, let tail = path.last, weight(path, words) >= continueWeight,
+              Double(path.count) / Double(words.count) >= continueShare else { return nil }
+        return (head.1, tail.1)
     }
 
     private static func sharedPrefix(_ a: [String], _ b: [String]) -> Int {
@@ -544,9 +619,12 @@ struct ReadingCard {
         }
     }
 
+    /// How many tokens the SAY line has: the points begin there.
+    var sayTokens: Int { line.firstIndex { $0 != 0 } ?? tokens.count }
+
     /// The card position of the first token of SAY word `w` (the end of the SAY line when there is none).
     func firstToken(ofSayWord w: Int) -> Int {
-        tokens.indices.first { line[$0] == 0 && word[$0] >= w } ?? (line.firstIndex { $0 != 0 } ?? tokens.count)
+        tokens.indices.first { line[$0] == 0 && word[$0] >= w } ?? sayTokens
     }
 }
 

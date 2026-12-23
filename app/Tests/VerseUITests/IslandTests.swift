@@ -274,7 +274,10 @@ final class IslandTests: XCTestCase {
         for n in ["island-0-meeting-detected", "island-1-idle", "island-2-listening", "island-3-hearing-question", "island-4-answer-card", "island-4-answer-card-mid-reading",
                   "island-5-following-you", "island-6-practice-capsule", "island-6b-practice-coach-note", "island-7-teleprompter",
                   "island-8-status-credit", "island-a1-answer-veil-35", "island-a2-answer-reduce-transparency",
-                  "island-a3-answer-increase-contrast", "island-a4-answer-reduce-motion"] {
+                  "island-a3-answer-increase-contrast", "island-a4-answer-reduce-motion",
+                  "card-short", "card-long", "card-short-it", "card-short-tr", "nudge", "card-nudge", "card-wing-answering", "card-wing-new-answer",
+                  "card-wing-nothing-heard", "card-wing-no-answer", "card-wing-no-update", "card-wing-offline", "card-wing-answers-off",
+                  "update-1", "update-1-narrow", "update-2-answer-waiting", "update-2-answer-waiting-narrow", "update-3"] {
             XCTAssertTrue(names.contains(n), n)
         }
     }

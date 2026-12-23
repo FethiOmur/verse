@@ -459,6 +459,8 @@ struct CardView: View {
     var struck: IndexSet?
     /// An earlier answer is on screen (`AnswerHistory.marker`): one quiet line above it says so.
     var marker: String? = nil
+    /// The card is a page of his own update: its title stands where a question would, without quotation marks.
+    var update: UpdatePage? = nil
     /// A live nudge: the first point, in amber. It is in every height variant, so the deep points give way first.
     var nudge: OverlayNudge? = nil
     var onDismissNudge: () -> Void = {}
@@ -485,7 +487,7 @@ struct CardView: View {
         let deep = Array(card.deepPoints.dropFirst(n))
         return VStack(alignment: .leading, spacing: 0) {
             if let marker {
-                EarlierAnswerMark(text: marker).padding(.bottom, 6)
+                EarlierAnswerMark(text: marker, symbol: update == nil ? "clock.arrow.circlepath" : "person.wave.2").padding(.bottom, 6)
             }
             if let say = card.say {
                 // Prompter style: the heard question (or "Following you") on one line, the SAY in teleprompter type under
@@ -493,6 +495,8 @@ struct CardView: View {
                 if card.following {
                     CardLead(text: L10n.tr("Following you"), scale: scale, symbol: "arrow.turn.down.right")
                         .accessibilityIdentifier("verse.followMark")
+                } else if let update {
+                    CardLead(text: update.title, scale: scale)
                 } else {
                     CardLead(text: card.question.isEmpty ? L10n.tr("Listening to the question…") : "“\(card.question)”", scale: scale)
                 }
@@ -594,22 +598,25 @@ struct LiveCardView: View {
     var maxHeight: CGFloat?
     @ObservedObject var reading: CardReading
     var marker: String? = nil
+    var update: UpdatePage? = nil
     var nudge: OverlayNudge? = nil
     var onDismissNudge: () -> Void = {}
 
     var body: some View {
         CardView(card: card, scale: scale, maxHeight: maxHeight, spokenWords: reading.spoken(for: card.say),
-                 struck: reading.struckWords(for: card.say), marker: marker, nudge: nudge, onDismissNudge: onDismissNudge)
+                 struck: reading.struckWords(for: card.say), marker: marker, update: update, nudge: nudge, onDismissNudge: onDismissNudge)
     }
 }
 
-/// "Earlier answer" over a pinned card: the meta type in the tertiary ink, a small history glyph, nothing that moves.
+/// "Earlier answer" over a pinned card, "Your update 1/3" over a page of his update: the meta type in the tertiary ink, a small glyph,
+/// nothing that moves.
 struct EarlierAnswerMark: View {
     var text: String
+    var symbol = "clock.arrow.circlepath"
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: "clock.arrow.circlepath").font(.system(size: 10, weight: .semibold))
+            Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
             Text(verbatim: text).lineLimit(1).truncationMode(.tail)
         }
         .font(VT.Font.meta)

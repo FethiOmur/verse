@@ -25,6 +25,16 @@ public final class OverlayModel: ObservableObject {
     @Published public private(set) var history = AnswerHistory()
     /// The BAD marks of this session, by card (the island's button shows them; ⌥⌘↓ sets them too).
     @Published public private(set) var marks = CardMarks()
+    /// "My update" (⌥⌘↑): the prepared pages of this session, and the one that is open. Like `history` it is no part of `state`: the live
+    /// card goes on behind the page, and what acts on a card never sees the page.
+    private var updatePages: [UpdatePage] = []
+    @Published public private(set) var updateIndex: Int?
+    /// The turn whose answer was live when the update opened: an answer to another turn is waiting behind it.
+    private var answeredAtOpen: String?
+    private var shown = ShownTracker()
+    private var shownTimer: (timer: Timer, due: TimeInterval)?
+    /// The height of the island's body as it is laid out; the view sets it.
+    var bodyHeight = 0.0
     private var reducer: OverlayReducer
     private let clock: () -> TimeInterval
     private var timer: Timer?
@@ -53,6 +63,7 @@ public final class OverlayModel: ObservableObject {
 
     public func apply(_ e: RunnerEvent) {
         noteTurnOrder(e)
+        shown.note(e)
         reducer.apply(e, now: clock())
         publish()
     }
@@ -94,6 +105,9 @@ public final class OverlayModel: ObservableObject {
         history.clear()
         turnOrder = [:]
         marks = CardMarks()
+        updatePages = []
+        updateIndex = nil
+        shown = ShownTracker()
         publish()
     }
 
@@ -145,6 +159,7 @@ public final class OverlayModel: ObservableObject {
 
     /// ⌥⌘↩ was pressed: the wing says "Answering…" until the first line.
     public func cardNowAsked() {
+        closeUpdate(by: "cardnow")
         reducer.keyAsked(.answering, now: clock())
         publish()
     }
@@ -183,8 +198,9 @@ public final class OverlayModel: ObservableObject {
     }
 
     /// Click on the capsule: closes the open card, else the start-up panel. While an earlier answer is shown, the click puts
-    /// the live island back instead (the live card stays as it was).
+    /// the live island back instead (the live card stays as it was). An open update closes first, and only that.
     public func collapse() {
+        if closeUpdate(by: "click") { return }
         if history.isPinned {
             moveHistory(by: "click") { $0.returnToLive() }
             return
@@ -207,18 +223,27 @@ public final class OverlayModel: ObservableObject {
 
     // MARK: earlier answers
 
-    /// What the island draws: the live state, or the live state with the pinned earlier answer in place of the card.
-    public var displayState: OverlayState { history.display(state) }
+    /// What the island draws: the live state, or the live state with the pinned earlier answer or a page of his update in place of the card.
+    public var displayState: OverlayState {
+        guard let i = updateIndex, let page = updateOnScreen else { return history.display(state) }
+        var s = state
+        s.card = page.card(number: i + 1)
+        s.nudge = nil               // it would read as a point of his update; it is still there when he closes the page
+        s.addresseeTag = ""         // the wing names whom an answer is for, and this is none
+        return s
+    }
 
     /// Back (the island's button, the menu): one answer older. Only while a meeting session runs.
     public func showEarlierAnswer() {
         guard state.running, state.sim == nil else { return }
+        closeUpdate(by: "back")
         moveHistory(by: "back") { $0.back() }
     }
 
     /// Forward (the island's button, ⌥⌘→): one answer newer, then live again.
     public func showNewerAnswer() {
         guard state.running else { return }
+        if closeUpdate(by: "newer") { return }
         moveHistory(by: "forward") { $0.forward() }
     }
 
@@ -237,6 +262,7 @@ public final class OverlayModel: ObservableObject {
         let before = history.pinnedKey
         if h != history { history = h }
         logHistoryMove(from: before, by: by)
+        trackShown()
     }
 
     private func logHistoryMove(from before: String?, by: String) {
@@ -248,6 +274,112 @@ public final class OverlayModel: ObservableObject {
         }
     }
 
+    // MARK: my update
+
+    /// The session's prepared update; the controller sets it after `sessionStarting`.
+    public func setUpdate(_ pages: [UpdatePage]) { updatePages = pages }
+
+    /// Renders only: a page over the state shown last; an answer in that state counts as one that is waiting.
+    func showUpdateForPreview(_ pages: [UpdatePage], page: Int) {
+        updatePages = pages
+        updateIndex = page
+    }
+
+    /// The page of his update that covers the live card.
+    public var updateOnScreen: UpdatePage? {
+        guard let updateIndex, updatePages.indices.contains(updateIndex) else { return nil }
+        return updatePages[updateIndex]
+    }
+
+    /// An answer to another turn than the one he left came while the update was open.
+    var answerWaiting: Bool {
+        guard updateIndex != nil, let card = state.card, AnswerHistory.isAnswer(card) else { return false }
+        return card.turnID != answeredAtOpen
+    }
+
+    /// The quiet line above a page.
+    var updateMarker: String? {
+        guard let updateIndex else { return nil }
+        let place = "\(updateIndex + 1)/\(updatePages.count)"
+        return answerWaiting ? L10n.tr("Your update \(place) · new answer waiting") : L10n.tr("Your update \(place)")
+    }
+
+    /// A page opened, turned or closed: his reading has another text now. The controller sets it.
+    public var updateChanged: (() -> Void)?
+
+    /// ⌥⌘↑: opens the update, turns to its next page, and closes it after the last one.
+    public func stepUpdate() {
+        guard state.running, state.sim == nil, !stopping else { return }
+        guard !updatePages.isEmpty else {
+            historyLog?("update none prepared")
+            flash(.noUpdate)
+            return
+        }
+        let next = updateIndex.map { $0 + 1 } ?? 0
+        guard next < updatePages.count else {
+            closeUpdate(by: "key")
+            return
+        }
+        if updateIndex == nil { answeredAtOpen = state.card.flatMap { AnswerHistory.isAnswer($0) ? $0.turnID : nil } }
+        historyLog?("update \(updateIndex == nil ? "open" : "turn") page=\(next + 1)")
+        updateIndex = next
+        trackShown()
+        updateChanged?()
+    }
+
+    /// The live card is back as it is by now. False: no page was open.
+    @discardableResult
+    private func closeUpdate(by: String) -> Bool {
+        guard updateIndex != nil else { return false }
+        historyLog?("update close by=\(by) waiting=\(answerWaiting ? "yes" : "no")")
+        updateIndex = nil
+        trackShown()
+        updateChanged?()
+        return true
+    }
+
+    // MARK: what was on screen
+
+    /// Where the `shown` records go (the brain's events.jsonl), and his reading at this moment; the controller sets both.
+    public var shownActions: ((ShownCard) -> Void)?
+    var readingNow: (() -> ReadingProgress)?
+
+    /// Compares what the island draws with what it drew before and passes on the records that are due.
+    private func trackShown() {
+        let now = clock()
+        let reading = readingNow?() ?? ReadingProgress()
+        var view = ShownTracker.View()
+        if state.running, state.sim == nil {
+            let drawn = displayState
+            switch IslandKind.resolve(drawn, prompterOpen: reducer.prompterOpen) {
+            case .card(let c): view.face = ShownTracker.Face(c, nudge: drawn.nudge)
+            case .statusPanel: view.message = true
+            default: break
+            }
+            if updateIndex != nil || history.isPinned { view.behind = state.card.map { ShownTracker.Face($0, nudge: nil).key } }
+        }
+        let released = view.face.map { !$0.turnID.isEmpty && $0.turnID == reducer.releasedTurn } ?? false
+        for card in shown.observe(view, released: released, reading: reading, height: bodyHeight, now: now) { shownActions?(card) }
+        scheduleShown()
+    }
+
+    /// One look at the moment the next record is due, while the clock runs.
+    private func scheduleShown() {
+        let due = timer == nil ? nil : shown.deadline
+        guard due != shownTimer?.due else { return }
+        shownTimer?.timer.invalidate()
+        shownTimer = nil
+        guard let due else { return }
+        let t = Timer(timeInterval: max(0, due - clock()) + 0.01, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.shownTimer = nil
+                self?.trackShown()
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        shownTimer = (t, due)
+    }
+
     // MARK: live controls on the answer card
 
     /// What Regenerate asks of the brain; the controller sets it. False: no brain to ask (the press is undone).
@@ -255,9 +387,9 @@ public final class OverlayModel: ObservableObject {
     /// Where a mark change goes (the brain's events.jsonl); the controller sets it.
     public var markActions: ((CardMarkEvent) -> Void)?
 
-    /// The answer card on screen (the live one, or the earlier one shown with Back) while a meeting session runs.
+    /// The answer card on screen (the live one, or the earlier one shown with Back) while a meeting session runs. A page of his update is none.
     public var answerOnScreen: OverlayCard? {
-        guard state.running, state.sim == nil, let c = displayState.card, AnswerHistory.isAnswer(c) else { return nil }
+        guard state.running, state.sim == nil, updateIndex == nil, let c = displayState.card, AnswerHistory.isAnswer(c) else { return nil }
         return c
     }
 
@@ -356,6 +488,7 @@ public final class OverlayModel: ObservableObject {
         timer?.invalidate()
         timer = nil
         scheduleNote()
+        scheduleShown()
     }
 
     /// One tick at the moment the key note changes by itself, while the clock runs.
@@ -417,6 +550,7 @@ public final class OverlayModel: ObservableObject {
     private func publish() {
         if state != reducer.state { state = reducer.state }
         recordHistory()
+        trackShown()
         scheduleNote()
     }
 
@@ -426,6 +560,8 @@ public final class OverlayModel: ObservableObject {
         var h = history
         if !state.running || state.sim != nil {
             h.clear()
+            updatePages = []
+            if updateIndex != nil { updateIndex = nil }
             if !marks.marks.isEmpty { marks = CardMarks() }
         } else {
             h.observe(state.card)
