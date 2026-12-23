@@ -314,7 +314,7 @@ private struct PrepWarning: View {
     }
 }
 
-private struct PrepBullet: View {
+struct PrepBullet: View {
     var text: String
     @Environment(\.homeInk) private var ink
 

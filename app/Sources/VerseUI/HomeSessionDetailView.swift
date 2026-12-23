@@ -5,16 +5,16 @@ import VerseTurns
 /// Which tab of a session's detail is open. The last choice is remembered app-wide (`sessionsDetailTab`, spec 3.7).
 enum SessionsDetailTab: String, Sendable {
     /// `summary` is the Debrief tab; the raw value is what is stored.
-    case summary, transcript, prep
+    case summary, answers, transcript, prep
 }
 
 extension SessionsDetailTab {
-    /// Which tabs a session's detail offers, and the one that shows. The switch appears with two or more: the debrief, the transcript, and what
-    /// was prepared. A practice run shows its report and no tabs. `stored` is the remembered choice.
-    static func layout(hasSummary: Bool, hasTranscript: Bool, hasPrep: Bool = false, hasReport: Bool,
+    /// Which tabs a session's detail offers, and the one that shows. The switch appears with two or more: the debrief, the answers, the transcript, and
+    /// what was prepared. A practice run shows its report and no tabs. `stored` is the remembered choice.
+    static func layout(hasSummary: Bool, hasAnswers: Bool = false, hasTranscript: Bool, hasPrep: Bool = false, hasReport: Bool,
                        stored: SessionsDetailTab) -> (tabs: [SessionsDetailTab], shown: SessionsDetailTab) {
         if hasReport { return ([], .summary) }
-        let tabs = [(hasSummary, SessionsDetailTab.summary), (hasTranscript, .transcript), (hasPrep, .prep)].filter(\.0).map(\.1)
+        let tabs = [(hasSummary, SessionsDetailTab.summary), (hasAnswers, .answers), (hasTranscript, .transcript), (hasPrep, .prep)].filter(\.0).map(\.1)
         return (tabs.count > 1 ? tabs : [], tabs.contains(stored) ? stored : tabs.first ?? .summary)
     }
 
@@ -26,6 +26,7 @@ extension SessionsDetailTab {
     var label: LocalizedStringKey {
         switch self {
         case .summary: "Debrief"
+        case .answers: "Answers"
         case .transcript: "Transcript"
         case .prep: "Prep"
         }
@@ -95,6 +96,7 @@ struct HomeSessionDetailView: View {
     /// nil until the files are read, so the plates do not flash their empty states.
     @State private var files: SessionDetailFiles?
     @State private var transcript: TranscriptDocument?
+    @State private var answers: SessionAnswers?
     @State private var tab = SessionsDetailTabStore().tab
     @State private var done: Set<String> = []
     @State private var message: String?
@@ -112,7 +114,7 @@ struct HomeSessionDetailView: View {
             && ["bank.jsonl", "facts.jsonl", "review.md"].contains { FileManager.default.fileExists(atPath: session.dir.appendingPathComponent($0).path) }
     }
     private var tabLayout: (tabs: [SessionsDetailTab], shown: SessionsDetailTab) {
-        SessionsDetailTab.layout(hasSummary: hasSummary, hasTranscript: hasTranscript, hasPrep: hasPrep, hasReport: session.reportURL != nil,
+        SessionsDetailTab.layout(hasSummary: hasSummary, hasAnswers: hasTranscript, hasTranscript: hasTranscript, hasPrep: hasPrep, hasReport: session.reportURL != nil,
                                  stored: render?.tab ?? tab)
     }
 
@@ -145,7 +147,11 @@ struct HomeSessionDetailView: View {
             await loadFiles()
             if hasTranscript {
                 let dir = session.dir, owner = settings.ownerName
-                transcript = await Task.detached { TranscriptDocument.load(sessionDir: dir, ownerName: owner) }.value
+                let read = await Task.detached {
+                    let document = TranscriptDocument.load(sessionDir: dir, ownerName: owner)
+                    return (document, SessionAnswers(document))
+                }.value
+                (transcript, answers) = read
             }
             // A prep that finishes, or a note that is imported again, while the page is open.
             for await _ in changes {
@@ -284,6 +290,12 @@ struct HomeSessionDetailView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .clipShape(RoundedRectangle(cornerRadius: VT.Radius.group, style: .continuous))
+        } else if shown == .answers {
+            if let answers {
+                SessionAnswersView(answers: answers)
+            } else {
+                HomeGroup(plate: true) { Color.clear }.frame(maxHeight: .infinity)
+            }
         } else if shown == .transcript {
             if let transcript {
                 TranscriptView(document: transcript, title: session.title,
@@ -340,17 +352,13 @@ struct HomeSessionDetailView: View {
     @ViewBuilder private func content(_ detail: HomeSessionDetail) -> some View {
         // Metrics are counters of the live engine, not something that was said.
         let sections = detail.sections.filter { $0.title != "Metrics" }
-        if sections.isEmpty, detail.questions.isEmpty {
+        if sections.isEmpty {
             HomeEmptyState(symbol: "text.page", title: "Nothing here", text: "Nothing was written for this session.")
         }
         ForEach(sections.filter(\.parts.isEmpty)) { section in
             Text(Self.heading(section.title)).font(VT.Font.title).foregroundStyle(ink.primary).padding(.top, section.id == sections.first?.id ? 0 : 4)
                 .accessibilityAddTraits(.isHeader)
             items(of: section)
-        }
-        if !detail.questions.isEmpty {
-            Text("Questions you got", bundle: .module).font(VT.Font.title).foregroundStyle(ink.primary).padding(.top, 4).accessibilityAddTraits(.isHeader)
-            HomeCappedList(detail.questions, cap: 8) { line($0) }
         }
         ForEach(sections.filter { !$0.parts.isEmpty }) { earlierRun($0) }
         // The brief this meeting had, collapsed (memory spec 5.3).

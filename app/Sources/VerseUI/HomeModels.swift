@@ -324,8 +324,6 @@ struct HomeSessionDetail: Equatable, Sendable {
     }
 
     var sections: [Section] = []
-    /// The questions the others asked in the transcript (`kind: question`, not his own), once each.
-    var questions: [String] = []
 
     /// `summary.md` has `## Heading` sections of paragraphs and `- ` bullets, after a `_generated …_` line and a
     /// `> DRAFT` note that are not content. The runs before the newest one follow as `## Earlier run, <date time>`, their own headings one
@@ -370,31 +368,9 @@ struct HomeSessionDetail: Equatable, Sendable {
         return out.items.isEmpty ? nil : out
     }
 
-    static func questions(transcript url: URL) -> [String] {
-        guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { return [] }
-        // Turn ids start again with every run. Lines without `run_start` (older files) have no run marker: there a repeated id is the
-        // same turn only when its text goes on from the earlier one.
-        var byTurn: [(run: Double?, id: String, text: String)] = []
-        for line in text.split(separator: "\n") {
-            guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
-                  obj["kind"] as? String == "question", obj["speaker"] as? String != "me",
-                  let t = obj["text"] as? String, let id = obj["turn_id"] as? String else { continue }
-            let clean = t.trimmingCharacters(in: .whitespacesAndNewlines)
-            let run = (obj["run_start"] as? NSNumber).map { ($0.doubleValue * 1000).rounded() }
-            if let i = byTurn.lastIndex(where: { $0.run == run && $0.id == id }), run != nil || clean.hasPrefix(byTurn[i].text) {
-                byTurn[i].text = clean
-            } else {
-                byTurn.append((run, id, clean))
-            }
-        }
-        var seen = Set<String>()
-        return byTurn.map(\.text).filter { !$0.isEmpty && seen.insert($0).inserted }
-    }
-
     static func load(_ s: HomeSession) -> HomeSessionDetail {
         var d = HomeSessionDetail()
         if let u = s.summaryURL, let t = try? String(contentsOf: u, encoding: .utf8) { d.sections = parseSummary(t) }
-        if let u = s.transcriptURL { d.questions = questions(transcript: u) }
         return d
     }
 }

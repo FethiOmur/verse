@@ -18865,6 +18865,160 @@
           }
         }
       }
+    },
+    "No questions": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna domanda"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Soru yok"
+          }
+        }
+      }
+    },
+    "Nobody asked you anything in this call.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In questa chiamata nessuno ti ha chiesto nulla."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu görüşmede kimse sana bir şey sormadı."
+          }
+        }
+      }
+    },
+    "Verse has no record of the answers it showed in this call.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse non ha traccia delle risposte mostrate in questa chiamata."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse’te bu görüşmede gösterdiği yanıtların kaydı yok."
+          }
+        }
+      }
+    },
+    "Verse had no fact for this": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse non aveva dati su questo"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse’ün bununla ilgili bir bilgisi yoktu"
+          }
+        }
+      }
+    },
+    "No answer shown": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna risposta mostrata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıt gösterilmedi"
+          }
+        }
+      }
+    },
+    "What was said": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Che cosa è stato detto"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Söylenen"
+          }
+        }
+      }
+    },
+    "Also answered: %lld remarks": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Also answered: %lld remark"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Also answered: %lld remarks"
+                }
+              }
+            }
+          }
+        },
+        "it": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Ha risposto anche a %lld osservazione"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Ha risposto anche a %lld osservazioni"
+                }
+              }
+            }
+          }
+        },
+        "tr": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Ayrıca yanıtlandı: %lld söz"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Ayrıca yanıtlandı: %lld söz"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "version": "1.0"

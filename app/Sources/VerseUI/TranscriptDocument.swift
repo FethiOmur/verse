@@ -18,9 +18,36 @@ struct TranscriptCard: Equatable, Sendable {
     var tiers: [String]
     var say: String?
     var points: [String]
+    /// What they wanted from him, in a few words, and the detail only he could add (short-answer route).
+    var ask: String?
+    var add: String?
+    /// The turn it answered and when it came (Unix seconds).
+    var turn = ""
+    var t = 0.0
 
-    /// "F · D".
-    var tierLabel: String { tiers.joined(separator: " · ") }
+    /// "F · D". The short-answer route has one writer: nothing to tell apart.
+    var tierLabel: String { tiers.filter { $0 != Self.shortTier }.joined(separator: " · ") }
+    static let shortTier = "W"
+
+    /// The line to say first; an answer without one begins with its first point.
+    var firstLine: String { say ?? points.first ?? "" }
+    /// The points after `firstLine`.
+    var rest: [String] { say == nil ? Array(points.dropFirst()) : points }
+
+    fileprivate mutating func add(_ r: TranscriptDocument.CardRecord) {
+        if !tiers.contains(r.tier) { tiers.append(r.tier) }
+        if let s = r.say { say = s }
+        for p in r.points where !points.contains(p) { points.append(p) }
+        ask = r.ask ?? ask
+        add = r.add ?? add
+        turn = r.turn
+        t = r.t
+    }
+}
+
+/// The short-answer route had nothing to answer a turn from.
+struct TranscriptNoFact: Equatable, Sendable {
+    var ask: String?
 }
 
 struct TranscriptRow: Identifiable, Equatable, Sendable {
@@ -35,7 +62,15 @@ struct TranscriptRow: Identifiable, Equatable, Sendable {
     var wall: Double?
     var speaker: TranscriptSpeaker
     var text: String
+    /// Everything Verse showed for the row, as one card.
     var card: TranscriptCard?
+    /// The same card by card, oldest first: a new answer to the same words is a card of its own.
+    var cards: [TranscriptCard] = []
+    var noFact: TranscriptNoFact?
+    /// The transcript marks the turn as a question.
+    var isQuestion = false
+    /// The turn of the same utterance before this one.
+    var continues: String?
     /// `RunKey` of the row's recording; nil in older files.
     var runKey: String?
 
@@ -50,6 +85,8 @@ struct TranscriptLine: Equatable, Sendable {
     var tAudioEnd: Double
     var runStart: Double?
     var tWall: Double?
+    var isQuestion = false
+    var continues: String?
 }
 
 /// One line of `events.jsonl`, with the fields the transcript reads. Unknown keys and events are ignored.
@@ -63,6 +100,9 @@ struct SessionEvent: Equatable, Sendable {
     var text: String?
     var say: String?
     var points: [String] = []
+    var ask: String?
+    var add: String?
+    var verdict: String?
     var final: Bool?
     var label: String?
     var meWords: Int?
@@ -78,6 +118,8 @@ struct TranscriptDocument: Equatable, Sendable {
     /// `events.jsonl` exists and has at least one line.
     var hasEvents: Bool
     var runCount: Int
+    /// The log is there and its cards could be placed: a row without a card had none.
+    private(set) var knowsCards = false
 
     /// At least one row carries a card (the Cards toggle is shown only then).
     var hasCards: Bool { rows.contains { $0.card != nil } }
@@ -99,7 +141,8 @@ struct TranscriptDocument: Equatable, Sendable {
             guard let id = o["turn_id"] as? String, let text = o["text"] as? String else { return nil }
             return TranscriptLine(turnID: id, speaker: (o["speaker"] as? String) ?? "remote",
                                   text: text.trimmingCharacters(in: .whitespacesAndNewlines), tAudioEnd: number(o["t_audio_end"]) ?? 0,
-                                  runStart: number(o["run_start"]), tWall: number(o["t_wall"]))
+                                  runStart: number(o["run_start"]), tWall: number(o["t_wall"]),
+                                  isQuestion: o["kind"] as? String == "question", continues: o["continues"] as? String)
         }.filter { !$0.text.isEmpty }
     }
 
@@ -114,6 +157,9 @@ struct TranscriptDocument: Equatable, Sendable {
             e.text = o["text"] as? String
             e.say = o["say"] as? String
             e.points = (o["points"] as? [Any])?.compactMap { $0 as? String } ?? []
+            e.ask = o["ask"] as? String
+            e.add = o["add"] as? String
+            e.verdict = o["verdict"] as? String
             if let f = o["final"] as? Bool { e.final = f }
             e.label = o["label"] as? String
             if let n = number(o["me_words"]) { e.meWords = Int(n) }
@@ -166,7 +212,8 @@ struct TranscriptDocument: Equatable, Sendable {
                 let elapsed = startElapsed + line.tAudioEnd
                 rows.append(TranscriptRow(id: "r\(k).\(n)", turnID: line.turnID, run: k, elapsed: elapsed,
                                           wall: allWall ? (line.tWall ?? run.wallStart.map { $0 + line.tAudioEnd }) : nil,
-                                          speaker: Self.speaker(line.speaker), text: line.text, card: nil,
+                                          speaker: Self.speaker(line.speaker), text: line.text,
+                                          isQuestion: line.isQuestion, continues: line.continues,
                                           runKey: run.forwardStart.map(RunKey.of)))
             }
             let end = ordered.map(\.tAudioEnd).max() ?? 0
@@ -176,6 +223,7 @@ struct TranscriptDocument: Equatable, Sendable {
         runCount = runs.count
         rows = Self.relabelRoom(rows, events: events, wallKnown: allWall)
         if allWall { Self.attachCards(&rows, events: events) }
+        knowsCards = allWall && hasEvents
         self.rows = rows
     }
 
@@ -246,6 +294,8 @@ struct TranscriptDocument: Equatable, Sendable {
         for line in lines {
             if let i = at[line.turnID] {
                 out[i].text = line.text
+                out[i].isQuestion = out[i].isQuestion || line.isQuestion
+                out[i].continues = line.continues ?? out[i].continues
             } else {
                 at[line.turnID] = out.count
                 out.append(line)
@@ -329,13 +379,17 @@ struct TranscriptDocument: Equatable, Sendable {
 
     // MARK: Cards
 
-    private struct CardRecord {
+    fileprivate struct CardRecord {
         var t: Double
         var turn: String
         var tier: String
         var say: String?
         var points: [String]
         var run: String?
+        var ask: String?
+        var add: String?
+        /// Which card it belongs to: on the short-answer route, and for a follow card, one of its own; the other tiers of a turn write one together.
+        var card: String
     }
 
     /// One card per turn, under the row it answered. `card_done` carries the whole card; an older log only has `card` (the first
@@ -348,44 +402,53 @@ struct TranscriptDocument: Equatable, Sendable {
             guard let turn = e.turn else { continue }
             // An acknowledgement line ("Nice.") is not an answer: never a row's card.
             if e.kind == "ack" { continue }
+            if e.ev == "decision" {
+                if e.verdict == "nofact", let i = target(turn: turn, run: e.run, t: e.t, in: rows) { rows[i].noFact = TranscriptNoFact(ask: e.ask) }
+                continue
+            }
             let tier = e.tier ?? "F"
+            let card = [TranscriptCard.shortTier, "C"].contains(tier) ? e.id ?? turn : "turn " + turn
             if e.ev == "card_done" {
                 guard e.say != nil || !e.points.isEmpty else { continue }
-                records.append(CardRecord(t: e.t, turn: turn, tier: tier, say: e.say, points: e.points, run: e.run))
+                records.append(CardRecord(t: e.t, turn: turn, tier: tier, say: e.say, points: e.points, run: e.run, ask: e.ask, add: e.add, card: card))
             } else if e.ev == "card", !(e.id.map(doneIDs.contains) ?? false), let text = e.text, !text.isEmpty {
                 records.append(CardRecord(t: e.t, turn: turn, tier: tier, say: e.kind == "point" ? nil : text,
-                                          points: e.kind == "point" ? [text] : [], run: e.run))
+                                          points: e.kind == "point" ? [text] : [], run: e.run, card: card))
             }
         }
         var perRow: [Int: [CardRecord]] = [:]
         for rec in records.sorted(by: { $0.t < $1.t }) {
-            if let i = target(for: rec, in: rows) { perRow[i, default: []].append(rec) }
+            if let i = target(turn: rec.turn, run: rec.run, t: rec.t, in: rows) { perRow[i, default: []].append(rec) }
         }
         for (i, recs) in perRow {
             var card = TranscriptCard(tiers: [], say: nil, points: [])
+            var order: [String] = []
+            var byCard: [String: TranscriptCard] = [:]
             for r in recs {
-                if !card.tiers.contains(r.tier) { card.tiers.append(r.tier) }
-                if let s = r.say { card.say = s }
-                for p in r.points where !card.points.contains(p) { card.points.append(p) }
+                card.add(r)
+                if byCard[r.card] == nil { order.append(r.card) }
+                byCard[r.card, default: TranscriptCard(tiers: [], say: nil, points: [])].add(r)
             }
             rows[i].card = card
+            rows[i].cards = order.compactMap { byCard[$0] }
         }
     }
 
-    private static func target(for rec: CardRecord, in rows: [TranscriptRow]) -> Int? {
-        let same = rows.indices.filter { rows[$0].turnID == rec.turn && (rec.run == nil || rows[$0].runKey == nil || rows[$0].runKey == rec.run) }
+    /// The row that an event of turn `turn` belongs to.
+    private static func target(turn: String, run: String?, t: Double, in rows: [TranscriptRow]) -> Int? {
+        let same = rows.indices.filter { rows[$0].turnID == turn && (run == nil || rows[$0].runKey == nil || rows[$0].runKey == run) }
         if same.count == 1 { return same[0] }
         if same.count > 1 {
             // The same id comes back in every run, and an older log does not name its run: the row nearest in wall time; a tie (the two halves of a split) takes the later.
             var best = same[0]
             var bestGap = Double.infinity
             for i in same {
-                let gap = abs((rows[i].wall ?? rec.t) - rec.t)
+                let gap = abs((rows[i].wall ?? t) - t)
                 if gap <= bestGap { best = i; bestGap = gap }
             }
             return best
         }
-        return rows.indices.last { (rows[$0].wall ?? .infinity) <= rec.t }
+        return rows.indices.last { (rows[$0].wall ?? .infinity) <= t }
     }
 
     // MARK: Stamps
@@ -442,10 +505,11 @@ struct TranscriptDocument: Equatable, Sendable {
         for row in rows {
             out += "\n**\(row.stamp) \(name(of: row.speaker)):** \(row.text)\n"
             guard includeCards, let card = row.card else { continue }
-            out += "\n> \(L10n.tr("Card")) (\(card.tierLabel))"
+            out += "\n> \(L10n.tr("Card"))" + (card.tierLabel.isEmpty ? "" : " (\(card.tierLabel))")
             if let say = card.say { out += ": \(say)" }
             out += "\n"
             for p in card.points { out += "> - \(p)\n" }
+            if let add = card.add { out += "> - \(L10n.tr("You add:")) \(add)\n" }
         }
         return out
     }

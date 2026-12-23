@@ -21,6 +21,10 @@ final class TranscriptViewTests: XCTestCase {
         // A held call that was prepared keeps its prep, after what was said.
         XCTAssertEqual(T.layout(hasSummary: true, hasTranscript: true, hasPrep: true, hasReport: false, stored: .summary).tabs, [.summary, .transcript, .prep])
         XCTAssertEqual(T.layout(hasSummary: false, hasTranscript: true, hasPrep: true, hasReport: false, stored: .summary).shown, .transcript)
+        // The answers come before the words they were given to.
+        XCTAssertEqual(T.layout(hasSummary: true, hasAnswers: true, hasTranscript: true, hasPrep: true, hasReport: false, stored: .answers).tabs,
+                       [.summary, .answers, .transcript, .prep])
+        XCTAssertEqual(T.layout(hasSummary: true, hasAnswers: true, hasTranscript: true, hasReport: false, stored: .answers).shown, .answers)
         // One of them: no switch, and that one shows whatever was remembered.
         for (summary, transcript, prep, shown) in [(true, false, false, T.summary), (false, true, false, .transcript), (false, false, true, .prep)] {
             for stored in [T.summary, .transcript, .prep] {

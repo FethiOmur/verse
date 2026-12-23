@@ -1,4 +1,5 @@
 import Foundation
+import VerseTurns
 
 /// The invented sessions behind the renders and the layout tests: 60 folders over ten weeks, named the way the app (`adhoc-…`) and its
 /// prep (a slug, often with the date) name them, so titles are as long and as plain as real ones. Every name, figure and sentence is made up.
@@ -21,7 +22,8 @@ enum HomeRenderSamples {
         try write(next, into: dir, date: date(daysAgo: 0, 8, 10),
                   files: prepared(questions: 18, facts: 31).merging(["review.md": review, "call.json": #"{"continues_from":"\#(long)"}"#]) { $1 })
         try write(long, into: dir, date: date(daysAgo: 1, 15, 0),
-                  files: prepared(questions: 24, facts: 46).merging(["summary.md": longSummary, "transcript.jsonl": longTranscript(at: date(daysAgo: 1, 15, 0))]) { $1 }, spend: 1.86)
+                  files: prepared(questions: 24, facts: 46).merging(["summary.md": longSummary, "transcript.jsonl": longCall(at: date(daysAgo: 1, 15, 0)).transcript,
+                                                                              "events.jsonl": longCall(at: date(daysAgo: 1, 15, 0)).events]) { $1 }, spend: 1.86)
         // Prepared and held, by day.
         let held: [(String, Int)] = [
             ("quillmere-health-second-interview", 6), ("quillmere-health-first-call", 13), ("fernhill-energy-intro", 15), ("tarla-labs-technical-90min", 17),
@@ -223,10 +225,64 @@ enum HomeRenderSamples {
         "Are you comfortable with a shared on-call rota?", "When could you start?", "Is there anything in the role that worries you?", "What did we forget to ask?",
     ]
 
-    private static func longTranscript(at start: Date) -> String {
-        transcript(longQuestions.enumerated().flatMap { i, q in
-        [("remote", q), ("me", ["I would start with the smallest version that a person can check by hand.", "We measured it before and after, with the same people.",
-                                                         "That took about a week, and most of it was reading.", "I can give you one example from the payments work."][i % 4])]
-    }, at: start.timeIntervalSince1970.rounded())
+    /// The words of the call and what Verse showed for them, as the short-answer route logs it: most questions with an answer, some with a
+    /// detail to add, without a fact or without a card; one question in three pieces, one answered twice, and two remarks with an answer.
+    private static func longCall(at date: Date) -> (transcript: String, events: String) {
+        let start = date.timeIntervalSince1970.rounded()
+        func json(_ o: [String: Any]) -> String {
+            String(decoding: (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data(), as: UTF8.self)
+        }
+        var lines: [String] = [], events = [json(["t": start - 2, "ev": "start", "route": "meeting", "lang": "en"])]
+        var clock = 0.0, count = 0
+        func turn(_ speaker: String, _ text: String, _ kind: String = "statement", after: String? = nil) -> String {
+            clock += speaker == "me" ? 44 : after == nil ? 12 : 4
+            count += 1
+            let id = (speaker == "me" ? "m" : "r") + "\(count)"
+            var o: [String: Any] = ["turn_id": id, "speaker": speaker, "text": text, "kind": kind, "addressee": speaker == "me" ? "other" : "me", "lang": "en",
+                                    "run_start": start, "t_audio_end": clock, "t_wall": start + clock]
+            if let after { o["continues"] = after }
+            lines.append(json(o))
+            return id
+        }
+        func log(_ ev: String, _ turn: String, _ fields: [String: Any]) {
+            events.append(json(fields.merging(["t": start + clock + 1.5 + Double(events.count) / 1000, "ev": ev, "turn": turn, "run": RunKey.of(start)]) { a, _ in a }))
+        }
+        func answer(_ turn: String, _ ask: String?, _ say: String, _ points: [String] = [], add: String? = nil) {
+            var o: [String: Any] = ["tier": "W", "id": "k\(events.count)", "say": say, "points": points]
+            if let ask { o["ask"] = ask }
+            if let add { o["add"] = add }
+            log("card_done", turn, o)
+        }
+        for (i, q) in longQuestions.enumerated() {
+            switch i {
+            case 0:
+                let a = turn("remote", "We both read your note about the harbour project, and Tomas liked the part about the night shift.")
+                let b = turn("remote", q, "question", after: a)
+                let c = turn("remote", "The one with the two ports, if you like.", "fragment", after: b)
+                answer(c, "The last system you took to production", "I moved the ferry timetable of a small harbour to a new system, one route at a time.",
+                       ["A nightly check compared both timetables.", "The last route moved after two quiet weeks.", "Two people have run it since spring."])
+            case 1:
+                let id = turn("remote", q, "question")
+                answer(id, "The hardest part of the import", "The hardest part was the replays.", ["The same file could arrive twice."])
+                answer(id, "The hardest part of the import", "Amounts with a comma: one supplier sent them, and nothing failed loudly.", ["We found it by comparing the totals of each day."])
+            case 2: answer(turn("remote", q, "question"), "How you noticed the double payments", "The daily total was off by exactly one payment.", add: "the day it happened")
+            case 3: log("decision", turn("remote", q, "question"), ["verdict": "nofact", "ask": "Time from the alert to the fix"])
+            case 5: log("decision", turn("remote", q, "question"), ["verdict": "skip"])
+            case 6:
+                answer(turn("remote", q, "question"), nil, "When it beats the rule we have today on cases a person has labelled, and nobody finds a new kind of mistake.")
+                answer(turn("remote", "I would love to hear more about the labelling."), "How the labelling was done", "Two of us labelled 1,400 payments in one week.",
+                       ["We compared our answers every evening."])
+            case 9: answer(turn("remote", "So that is the part where most teams give up."), "Why you did not give up", "Because the first version already saved an hour a day.")
+                _ = turn("remote", q, "question")
+            case 38: _ = turn("room", q, "question")
+            default:
+                let id = turn("remote", q, "question")
+                if i % 5 != 4 { answer(id, nil, ["I would start with the smallest version that a person can check by hand.", "We measured it before and after, with the same people."][i % 2],
+                                       i % 3 == 0 ? ["It took about a week.", "Most of it was reading."] : []) }
+            }
+            _ = turn("me", ["I would start with the smallest version that a person can check by hand.", "We measured it before and after, with the same people.",
+                            "That took about a week, and most of it was reading.", "I can give you one example from the payments work."][i % 4])
+        }
+        return (lines.joined(separator: "\n") + "\n", events.joined(separator: "\n") + "\n")
     }
 }

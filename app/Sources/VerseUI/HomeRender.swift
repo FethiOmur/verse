@@ -196,7 +196,7 @@ public enum HomeRender {
             },
             State(name: "me-whole", page: .me, coverage: .whole(2900), scene: plain(.me)),
 
-            // The longest title, 14 follow-ups and 40 questions.
+            // The longest title and 14 follow-ups.
             State(name: "sessions", page: .sessions, coverage: .full, scene: plain(.sessions)),
             State(name: "sessions-whole", page: .sessions, coverage: .whole(1900), scene: plain(.sessions)),
             State(name: "sessions-call", page: .sessions, scene: session { $0.unpreparedSession }),
@@ -209,6 +209,15 @@ public enum HomeRender {
                 let f = try stage.filled()
                 return Scene(context: f.context(router: router(.sessions, f.practiceSession)), dark: dark, override: nil)
             },
+            // Forty questions of the short-answer route; then a call with the classic answers, which was started twice.
+            State(name: "sessions-answers", page: .sessions, coverage: .full,
+                  scene: session({ $0.longSession }) { $0.detailRender = SessionsDetailRenderState(tab: .answers) }),
+            State(name: "sessions-answers-open", page: .sessions, coverage: .full,
+                  scene: session({ $0.longSession }) { $0.detailRender = SessionsDetailRenderState(tab: .answers, open: true) }),
+            State(name: "sessions-answers-whole", page: .sessions, coverage: .whole(4700),
+                  scene: session({ $0.longSession }) { $0.detailRender = SessionsDetailRenderState(tab: .answers, open: true) }),
+            State(name: "sessions-answers-classic", page: .sessions,
+                  scene: session({ $0.transcriptSession }) { $0.detailRender = SessionsDetailRenderState(tab: .answers, open: true) }),
             State(name: "sessions-transcript", page: .sessions,
                   scene: session({ $0.transcriptSession }) { $0.detailRender = SessionsDetailRenderState(tab: .transcript, query: "") }),
             State(name: "sessions-transcript-search", page: .sessions,

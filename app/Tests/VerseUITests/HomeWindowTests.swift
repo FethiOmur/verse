@@ -94,42 +94,6 @@ final class HomeSessionParsingTests: XCTestCase {
         XCTAssertEqual(EntityFiles.actions(text), ["Dana — send the notes", "Omar — order the crane"])
         XCTAssertEqual(EntityFiles.firstSentence(text), "They said goodbye.")
     }
-
-    func testQuestionsKeepTheLastTextOfATurnOnce() throws {
-        let dir = try homeScratch()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let f = dir.appendingPathComponent("transcript.jsonl")
-        try """
-        {"kind":"fragment","text":"How","turn_id":"r1"}
-        {"kind":"question","text":"How would you","turn_id":"r2"}
-        {"kind":"question","text":"How would you scope a v1?","turn_id":"r2"}
-        {"kind":"statement","text":"Okay.","turn_id":"r3"}
-        {"kind":"question","text":"How would you scope a v1?","turn_id":"r4"}
-        """.write(to: f, atomically: true, encoding: .utf8)
-        XCTAssertEqual(HomeSessionDetail.questions(transcript: f), ["How would you scope a v1?"])
-    }
-
-    /// Turn ids start again with every run, and his own questions are not questions he got.
-    func testQuestionsAreTheOthersAndKeepBothRunsOfATurnID() throws {
-        let dir = try homeScratch()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let f = dir.appendingPathComponent("transcript.jsonl")
-        try """
-        {"kind":"question","speaker":"remote","text":"When can you","turn_id":"r1","run_start":1000.5}
-        {"kind":"question","speaker":"remote","text":"When could you start?","turn_id":"r1","run_start":1000.5}
-        {"kind":"question","speaker":"me","text":"How big is the team?","turn_id":"m1","run_start":1000.5}
-        {"kind":"question","speaker":"remote","text":"Who owns the release?","turn_id":"r1","run_start":2000.25}
-        {"kind":"question","speaker":"room","text":"Is this the right room?","turn_id":"r2","run_start":2000.25}
-        """.write(to: f, atomically: true, encoding: .utf8)
-        XCTAssertEqual(HomeSessionDetail.questions(transcript: f), ["When could you start?", "Who owns the release?", "Is this the right room?"])
-
-        // Older files carry no run marker: a repeated id with other words is another run.
-        try """
-        {"kind":"question","speaker":"remote","text":"What do you build?","turn_id":"r1"}
-        {"kind":"question","speaker":"remote","text":"Who is on call?","turn_id":"r1"}
-        """.write(to: f, atomically: true, encoding: .utf8)
-        XCTAssertEqual(HomeSessionDetail.questions(transcript: f), ["What do you build?", "Who is on call?"])
-    }
 }
 
 @MainActor

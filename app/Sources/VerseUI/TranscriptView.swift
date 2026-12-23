@@ -37,6 +37,8 @@ final class TranscriptJump: ObservableObject {
 struct SessionsDetailRenderState: Equatable, Sendable {
     var tab: SessionsDetailTab
     var query = ""
+    /// Every answer of the Answers tab open.
+    var open = false
 }
 
 struct SessionsDetailRenderKey: EnvironmentKey {
@@ -355,7 +357,7 @@ private struct TranscriptCardView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: "text.bubble").font(.system(size: 10))
-                Text("Card · \(card.tierLabel)", bundle: .module)
+                if card.tierLabel.isEmpty { Text("Card", bundle: .module) } else { Text("Card · \(card.tierLabel)", bundle: .module) }
             }
             .font(VT.Font.caption).foregroundStyle(ink.tertiary)
             if let say = card.say {
@@ -364,6 +366,10 @@ private struct TranscriptCardView: View {
             }
             ForEach(Array(card.points.enumerated()), id: \.offset) { _, p in
                 Text(verbatim: "– \(p)").font(VT.Font.callout).foregroundStyle(ink.secondary).lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            if let add = card.add {
+                Text(verbatim: L10n.tr("You add:") + " " + add).font(VT.Font.callout).foregroundStyle(ink.primary)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
         }
