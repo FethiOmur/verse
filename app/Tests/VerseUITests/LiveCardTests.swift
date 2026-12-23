@@ -276,6 +276,30 @@ final class LiveCardTests: XCTestCase {
         XCTAssertEqual(i.model.displayState.card?.say, "First.")
     }
 
+    /// He pressed a key, a newer question was answered first, and his notes have nothing for the press: the newer card stays and the wing says it.
+    func testAPressWithoutNotesSpeaksInTheWingBesideANewerCard() {
+        for origin in ["now", "regenerate", "auto"] {
+            let i = island()
+            i.model.regenerateActions = { _ in true }
+            i.turn("r1", "remote", "So how did you move the timetable?")
+            i.card("k0", "final", ask: "One", say: "Before.")
+            i.card("k1", "waiting", ask: "One", origin: origin)
+            i.card("k2", "final", turn: "r2", ask: "Two", say: "Second.")
+            if origin == "now" { i.model.cardNowAsked() } else if origin == "regenerate" { i.model.regenerate() }
+            i.card("k1", "nofact", ask: "One", origin: origin)
+            XCTAssertEqual(i.say, "Second.", origin)
+            guard origin != "auto" else { XCTAssertNil(i.note, "nobody asked"); continue }
+            XCTAssertEqual(i.note, .notInNotes, origin)
+            XCTAssertEqual(i.model.state.wing?.text, "Not in your notes", origin)
+            XCTAssertTrue(i.model.canRegenerate, origin)
+            i.after(KeyNote.notInNotes.duration)
+            XCTAssertNil(i.note, origin)
+            XCTAssertEqual(i.say, "Second.", origin)
+            i.card("k1", "nofact", ask: "One", origin: origin)
+            XCTAssertNil(i.note, "said once")
+        }
+    }
+
     func testAHintChangesOnlyTheWing() {
         let i = island()
         i.card("k1", "final", ask: "One", say: "First.")

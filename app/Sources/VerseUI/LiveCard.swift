@@ -113,6 +113,7 @@ struct LiveCards: Sendable {
         // A late message; and after the SAY line only more of the same answer follows.
         guard m.rev >= k.rev, !k.answered || m.say != nil else { return .none }
         let firstLine = !k.answered && m.say != nil
+        let endedBefore = k.ended
         k.rev = m.rev
         k.answered = m.say != nil
         k.ended = ![.waiting, .partial].contains(m.state)
@@ -125,7 +126,10 @@ struct LiveCards: Sendable {
         case .partial, .final:
             return place(m, k, firstLine: firstLine, now: now)
         case .nofact:
-            guard !k.closed, k.order >= order(of: front) else { return .none }
+            guard !k.closed, k.order >= order(of: front) else {
+                // The newer card stays; a press still gets its answer, in the wing. Nobody asked for an automatic one.
+                return m.origin == .auto || endedBefore ? .none : .nothingInNotes
+            }
             front = m
             nothingUntil = now + Self.nothingDuration
             return .nothingInNotes
