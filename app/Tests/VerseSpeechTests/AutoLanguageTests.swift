@@ -91,13 +91,77 @@ final class AutoLanguageTests: XCTestCase {
         XCTAssertEqual(d.current, "en")
     }
 
-    func testOneLongStretchOfSpeechSwitches() {
+    func testOneLongFinalNeverSwitches() {
+        var d = AutoLanguageDetector(current: "en", auto: true)
+        XCTAssertNil(feed(&d, [fin(Self.en1, 0, 4, lang: "en"), fin(Self.it1, 5, 17, lang: "en")]), "12 s in one final")
+        XCTAssertEqual(d.current, "en")
+        XCTAssertEqual(d.openRun?.finals, 1)
+    }
+
+    func testTwoShortFinalsWaitForEnoughSpeech() {
         var d = AutoLanguageDetector(current: "it", auto: true)
-        let x = feed(&d, [fin(Self.en3, 0, 6.5)])
-        XCTAssertEqual(x?.to, "en", "6 s of English in one final")
-        XCTAssertEqual(x?.finals, 1)
-        var short = AutoLanguageDetector(current: "it", auto: true)
-        XCTAssertNil(feed(&short, [fin(Self.en3, 0, 5.5)]), "5.5 s is not enough on its own")
+        XCTAssertNil(feed(&d, [fin(Self.en1, 0, 1.8), fin(Self.en2, 2, 3.8)]), "3.6 s")
+        XCTAssertEqual(feed(&d, [fin(Self.en3, 5, 7)])?.to, "en")
+    }
+
+    // MARK: an accent is not another language
+
+    /// English with an accent: the engine is unsure of itself (0.45) but writes clean English, and the Italian shadow writes something
+    /// Italian-looking that it is sure of.
+    func testAccentedEnglishWithAConfidentItalianShadowDoesNotSwitch() {
+        var d = AutoLanguageDetector(current: "en", auto: true)
+        d.shadowActive = true
+        for (i, text) in [Self.en1, Self.en2, Self.en3].enumerated() {
+            let s = Double(i) * 6
+            d.note(fin(text, s, s + 4, lang: "en", confidence: 0.45))
+            d.note(fin(Self.it1, s, s + 4, lang: "it", confidence: 0.9, shadow: true))
+            XCTAssertNil(d.advance(to: s + 5.6), "final \(i + 1)")
+        }
+        XCTAssertEqual(d.current, "en")
+        XCTAssertNil(d.openRun)
+    }
+
+    func testALateShadowDoesNotOutvoteClearTextOfLowConfidence() {
+        var d = AutoLanguageDetector(current: "en", auto: true)
+        d.shadowActive = true
+        d.note(fin(Self.en1, 0, 5, lang: "en", confidence: 0.45))
+        XCTAssertNil(d.advance(to: 6.6))
+        d.note(fin(Self.it1, 0, 5, lang: "it", confidence: 0.9, shadow: true))
+        XCTAssertNil(d.advance(to: 7))
+        XCTAssertNil(d.openRun)
+    }
+
+    /// What an English recognizer can make of Turkish: English filler words, stuttered. No proof of English.
+    func testAStutterIsNotClearText() {
+        var d = AutoLanguageDetector(current: "en", auto: true)
+        d.shadowActive = true
+        d.note(fin("busy and good do do do do do I make his plan", 0, 4, lang: "en", confidence: 0.2))
+        d.note(fin(Self.tr1, 0, 4, lang: "tr", confidence: 0.9, shadow: true))
+        XCTAssertNil(d.advance(to: 5.6))
+        XCTAssertEqual(d.openRun?.lang, "tr")
+    }
+
+    // MARK: a real change is followed
+
+    /// The main recognizer writes what a real one made of the other language (garbled, unsure); the shadow writes it well. Two
+    /// sentences, there and back.
+    func testARealChangeIsFollowedInTwoSentencesAndBack() {
+        let garbledForIt = "buon giorno tutti poi la contarmi comme avete costroito y servicio"
+        let garbledForTr = "mag huba bizay and guru duidum projeayan maturmustum mutlan"
+        for (other, garbled, clean) in [("it", garbledForIt, [Self.it1, Self.it2]), ("tr", garbledForTr, [Self.tr1, Self.tr1])] {
+            var d = AutoLanguageDetector(current: "en", auto: true)
+            d.shadowActive = true
+            func hear(_ main: String, _ mainLang: String, _ shadow: String, _ shadowLang: String, _ s: Double) -> AutoLangDecision? {
+                d.note(fin(main, s, s + 3, lang: mainLang, confidence: 0.35))
+                d.note(fin(shadow, s, s + 3, lang: shadowLang, confidence: 0.9, shadow: true))
+                return d.advance(to: s + 4.6)
+            }
+            XCTAssertNil(hear(Self.en1, "en", Self.garbledIt, "it", 0))
+            XCTAssertNil(hear(garbled, "en", clean[0], other, 20))
+            XCTAssertEqual(hear(garbled, "en", clean[1], other, 24)?.to, other, "en to \(other)")
+            XCTAssertNil(hear(Self.garbledIt, other, Self.en1, "en", 60))
+            XCTAssertEqual(hear(Self.garbledIt, other, Self.en2, "en", 64)?.to, "en", "\(other) to en")
+        }
     }
 
     func testTurkishIsRecognizedAsAThirdLanguage() {
@@ -225,6 +289,47 @@ final class AutoLanguageTests: XCTestCase {
         XCTAssertNil(d.advance(to: 5.6))
         d.note(fin(Self.en2, 6, 9, lang: "en", shadow: true))
         XCTAssertEqual(d.advance(to: 11.6)?.to, "en")
+    }
+
+    /// One long sentence of the main recognizer, during which the shadow settles two finals: they wait for the main text.
+    func testShadowFinalsWaitForTheSentenceTheMainRecognizerIsStillWriting() {
+        var d = AutoLanguageDetector(current: "en", auto: true)
+        d.shadowActive = true
+        d.hear(start: 0, end: 4)
+        d.note(fin(Self.it1, 0, 4, lang: "it", shadow: true))
+        d.hear(start: 0, end: 9)
+        d.note(fin(Self.it2, 4.5, 9, lang: "it", shadow: true))
+        XCTAssertNil(d.advance(to: 11))
+        XCTAssertNil(d.openRun, "the main recognizer is not done with this speech")
+        d.note(fin(Self.en1 + " and " + Self.en2, 0, 12, lang: "en", confidence: 0.4))
+        XCTAssertNil(d.advance(to: 13.6))
+        XCTAssertNil(d.openRun)
+    }
+
+    func testTheSameSpeechIsNotCountedTwice() {
+        var d = AutoLanguageDetector(current: "it", auto: true)
+        d.shadowActive = true
+        d.note(fin(Self.garbledIt, 0, 5, confidence: 0.4))
+        XCTAssertNil(d.advance(to: 6.6))
+        d.note(fin(Self.en1, 0, 2.4, lang: "en", shadow: true))
+        d.note(fin(Self.en2, 2.0, 5, lang: "en", shadow: true))
+        XCTAssertNil(d.advance(to: 7))
+        XCTAssertEqual(d.openRun?.finals, 1)
+        XCTAssertEqual(d.openRun?.seconds ?? 0, 5, accuracy: 0.01)
+    }
+
+    func testVotesForAnotherLanguageAreReportedWithTheirScores() throws {
+        var d = AutoLanguageDetector(current: "en", auto: true)
+        XCTAssertNil(feed(&d, [fin(Self.en1, 0, 3, lang: "en")]))
+        XCTAssertTrue(d.takeVotes().isEmpty, "a vote for the language of the call is no news")
+        XCTAssertNil(feed(&d, [fin(Self.it1, 4, 7, lang: "en", confidence: 0.8)]))
+        let v = try XCTUnwrap(d.takeVotes().first)
+        XCTAssertEqual([v.current, v.lang, v.main?.lang], ["en", "it", "it"])
+        XCTAssertEqual(v.main?.confidence, 0.8)
+        XCTAssertEqual(v.main?.words, 12)
+        XCTAssertEqual(v.finals, 1)
+        XCTAssertNil(feed(&d, [fin(Self.en2, 8, 11, lang: "en")]))
+        XCTAssertEqual(d.takeVotes().map(\.lang), ["en"], "the vote that ended the run")
     }
 
     func testTheMainTextHintsWhichCandidateTheShadowShouldTry() {

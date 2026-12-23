@@ -245,8 +245,8 @@ public actor ListenSession {
 
     /// Stops capture, flushes the recognizers (pending finals are still delivered), then ends the event stream.
     public func stop() async {
+        for p in pipelines.values { p.stopSource() }     // first: in a switch the next pipeline listens already
         await setShadow(nil)
-        for p in pipelines.values { p.stopSource() }
         await lifecycle?.value
         watchdog?.cancel()
         await watchdog?.value

@@ -352,9 +352,9 @@ final class ListenSwapTests: XCTestCase {
             // Event times continue on one timeline: nothing the recognizer said after the swap is dated before what it said earlier.
             let ends = o.tapped.map(\.audioEnd)
             let swapOffset = try XCTUnwrap(o.ownMetrics("listen_swap").first?[double: "offset"])
-            let late = o.tapped.filter { $0.emittedAt >= swapOffset }
-            XCTAssertFalse(late.isEmpty)
-            XCTAssertTrue(late.allSatisfy { $0.audioStart >= swapOffset - 0.001 }, "\(name): the new pipeline's audio times start at the swap offset")
+            // (The old pipeline's last results come out after the new one started to listen; the new one's come after them.)
+            let firstNew = try XCTUnwrap(o.tapped.firstIndex { $0.audioStart >= swapOffset - 0.001 }, "\(name): the new pipeline was heard")
+            XCTAssertTrue(o.tapped[firstNew...].allSatisfy { $0.audioStart >= swapOffset - 0.001 }, "\(name): the new pipeline's audio times start at the swap offset")
             XCTAssertEqual(ends.count, o.tapped.count)
         }
     }
@@ -421,7 +421,7 @@ final class ListenSwapTests: XCTestCase {
         let before = o.events[..<swapAt].filter { if case .outbound(let b) = $0 { return b[string: "speaker"] == "me" }; return false }
         XCTAssertFalse(before.isEmpty, "follow mode was on in the meeting")
         // Nothing of the old me channel is left behind to turn up later.
-        XCTAssertTrue(o.tapped.filter { $0.emittedAt >= (o.ownMetrics("listen_swap").first?[double: "offset"] ?? 0) }.allSatisfy { $0.channel == .remote })
+        XCTAssertTrue(o.tapped.filter { $0.audioStart >= (o.ownMetrics("listen_swap").first?[double: "offset"] ?? 0) }.allSatisfy { $0.channel == .remote })
     }
 
     // MARK: partials open at the swap
@@ -468,26 +468,24 @@ final class ListenSwapTests: XCTestCase {
         }
     }
 
-    // MARK: the gap
+    // MARK: no gap
 
-    func testTheGapOfASwapIsUnderOneAndAHalfSeconds() async throws {
+    /// The new sources deliver audio before the old ones stop, so nothing said during the switch is lost. The old pipeline still needs
+    /// time to flush (0.15 s here, seconds on a busy Mac); the new one's results wait for that.
+    func testNoAudioIsLostInASwap() async throws {
         let o = try await roomToMeeting()
         let sources = o.rig.sources
         XCTAssertEqual(sources.map(\.label), ["mic as room", "tap", "mic"])
-        // The new pipeline's recognizer needed 0.4 s to load (rig.prepareDelay) and 0.15 s to flush (rig.finishDelay); the load
-        // happened while the old pipeline still listened, so the gap is the flush plus the start of the new sources.
         let gap = try XCTUnwrap(o.gapMs(oldSources: [sources[0]], newSources: [sources[1], sources[2]]))
-        let reported = try XCTUnwrap(o.ownMetrics("listen_swap").first?[double: "gap_ms"])
-        print(String(format: "[swap] measured gap between the last old chunk and the first new chunk: %.0f ms (runner reports %.0f ms; model load %.0f ms hidden behind the old pipeline, flush %.0f ms)",
-                     gap, reported, o.rig.prepareDelay * 1000, o.rig.finishDelay * 1000))
-        XCTAssertLessThan(gap, 1500)
-        XCTAssertGreaterThan(gap, 0)
-        XCTAssertLessThan(reported, 1500)
+        let flush = try XCTUnwrap(o.ownMetrics("listen_swap").first?[double: "flush_ms"])
+        print(String(format: "[swap] first new chunk minus last old chunk: %.0f ms; the old pipeline flushed for %.0f ms", gap, flush))
+        XCTAssertLessThanOrEqual(gap, 0, "both listen for a moment")
+        XCTAssertGreaterThanOrEqual(flush, o.rig.finishDelay * 1000)
         let lg = try await languageSwap()
         let ls = lg.rig.sources
         let gap2 = try XCTUnwrap(lg.gapMs(oldSources: [ls[0], ls[1]], newSources: [ls[2], ls[3]]))
         print(String(format: "[swap] language swap gap: %.0f ms", gap2))
-        XCTAssertLessThan(gap2, 1500)
+        XCTAssertLessThanOrEqual(gap2, 0)
     }
 
     // MARK: not possible

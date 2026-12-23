@@ -273,10 +273,10 @@ final class RunLifecycleTests: XCTestCase {
 
     // MARK: 4. a failed listen swap (review M6)
 
-    /// The new pipeline (French) cannot start: its capture source throws between prepare and start. The run used to end there.
-    /// Now the previous configuration (English, meeting) is started again: the swap is reported as not applied, the call goes
-    /// on, a later question is still heard, and the brain is never told the language changed.
-    func testAFailedSwapRestartsThePreviousConfiguration() async throws {
+    /// The new pipeline (French) cannot start: its capture source throws between prepare and start. The old pipeline (English,
+    /// meeting) was never stopped: the swap is reported as not applied, the call goes on, a later question is still heard, and the
+    /// brain is never told the language changed.
+    func testAFailedSwapLeavesThePreviousPipelineListening() async throws {
         let fake = try LifecycleBrain(onStart: .ready)
         defer { fake.delete() }
         let session = try TempSession()
@@ -313,7 +313,7 @@ final class RunLifecycleTests: XCTestCase {
         XCTAssertEqual(code, 0, "a failed swap must not end the run")
         let events = rec.all
         XCTAssertTrue(events.contains { if case .issue(let c, let m, _) = $0 { return c == "swap_failed" && m.contains("still listening in meeting / en") }; return false })
-        XCTAssertEqual(metrics(events, "listen_swap_reverted").first?[string: "lang"], "en")
+        XCTAssertEqual(rig.built.filter { $0.lang == "en" && $0.channel == .remote }.count, 1, "the English pipeline was not rebuilt")
         XCTAssertTrue(metrics(events, "listen_swap").isEmpty)
         XCTAssertFalse(events.contains(where: { if case .status(let st, _) = $0 { return st == "listen_failed" }; return false }))
         XCTAssertTrue(transcript(o.transcriptURL!).contains { $0.text.contains("deadline") }, "the call went on in English after the failed swap")

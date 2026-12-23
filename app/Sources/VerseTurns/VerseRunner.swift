@@ -237,7 +237,7 @@ public struct RunOptions: Sendable {
     /// `BrainProcess.shutdown`) and a margin for the listen pipeline to stop. Quit during a call waits this long (`QuitGate`).
     public static var stopBudgetSeconds: Double { defaultStopGraceSeconds + 3.5 + 3.0 }
     /// Interim AUTO language (spec 2.5): `lang` is only where the call starts. A shadow recognizer listens in another language
-    /// on the same audio, and when two finals in a row (or 6 s of speech) are judged another language the listen pipeline is
+    /// on the same audio, and when two finals in a row (and 4 s of speech) are judged another language the listen pipeline is
     /// swapped in place to it. Off (the default): the language is the one given, changed only by `switchListening`.
     public var autoLanguage = false
     public var autoConfig = AutoLangConfig()
@@ -322,18 +322,21 @@ public final class VerseRunner: @unchecked Sendable {
         func cancelTasks() { for t in tasks { t.cancel() } }
     }
 
-    /// A switch that is waiting for the old pipeline to finish: the new one is already prepared (models loaded).
+    /// A switch that is waiting for the old pipeline to finish: the new one already listens, its results wait in `stream`.
     private final class PendingSwap: @unchecked Sendable {
         let next: ListenSession
+        let stream: AsyncStream<TranscriptEvent>
         let route: AudioRoute
         let lang: String
-        let stoppedAtWall: Double
+        /// Wall time at which the new pipeline listened (the old one is stopped right after).
+        let startedAtWall: Double
         private let continuation: CheckedContinuation<Bool, Never>
-        init(next: ListenSession, route: AudioRoute, lang: String, stoppedAtWall: Double, continuation: CheckedContinuation<Bool, Never>) {
+        init(next: ListenSession, stream: AsyncStream<TranscriptEvent>, route: AudioRoute, lang: String, startedAtWall: Double, continuation: CheckedContinuation<Bool, Never>) {
             self.next = next
+            self.stream = stream
             self.route = route
             self.lang = lang
-            self.stoppedAtWall = stoppedAtWall
+            self.startedAtWall = startedAtWall
             self.continuation = continuation
         }
         func resume(_ ok: Bool) { continuation.resume(returning: ok) }
@@ -412,7 +415,6 @@ public final class VerseRunner: @unchecked Sendable {
         var limitReached = false
         /// The run is ending (stop, time limit, a fatal brain start): no switch starts, a pending one gives up.
         var ending: Bool { stopRequested || limitReached || brainFatal }
-        var listenFailed = false
         var swaps = 0
         /// The listen session said `transcription_behind` and has not taken it back.
         var transcriptBehind = false
@@ -624,13 +626,9 @@ public final class VerseRunner: @unchecked Sendable {
         }
 
         /// The cut-over of a listen swap, run by the loop once the old pipeline's stream has ended (so every result it
-        /// still had to deliver has gone through the engine). False: the run is over (stopped, or neither the new pipeline nor
-        /// the previous configuration could be started again).
-        ///
-        /// Review M6: when the new pipeline does not start (a device taken or a permission revoked between its prepare and its
-        /// start), the previous route and language are started again in a fresh pipeline: the switch is not applied
-        /// (`switchListening` returns false, an `issue` `swap_failed` says why) and the call goes on as it was.
-        func cutOver(_ p: PendingSwap) async -> Bool {
+        /// still had to deliver has gone through the engine). The new one has been listening since before the old one stopped, so what
+        /// was said while the old recognizers flushed (seconds, on a busy Mac) waits in its stream.
+        func cutOver(_ p: PendingSwap) async {
             let old = leg
             old.cancelTasks()
             let (route0, lang0) = state.withLock { ($0.route, $0.lang) }
@@ -638,56 +636,33 @@ public final class VerseRunner: @unchecked Sendable {
             //    first words can be taken for a continuation. Turn numbers go on in the same engine.
             let endOfOld = old.offset + (await old.session.now())
             dispatch(await engine.flush(at: endOfOld))
-            // 2. The new pipeline's clock starts now; its times continue where the old one's ended. Its events wait in the input
-            //    stream until this returns, so the engine and the brain can be told the new settings after it has started.
-            let offset = old.offset + (await old.session.now())
-            var started: (session: ListenSession, stream: AsyncStream<TranscriptEvent>, route: AudioRoute, lang: String)?
-            do {
-                started = (p.next, try await p.next.start(), p.route, p.lang)
-            } catch {
-                log("listen swap failed: \(error); going back to \(route0.rawValue) / \(lang0)")
-                emitJSON(["type": "issue", "code": "swap_failed",
-                          "message": "could not switch to \(p.route.rawValue) / \(p.lang) (\(error)); still listening in \(route0.rawValue) / \(lang0)"])
-                let back = ListenSession(config: listenConfig(route: route0, lang: lang0, source: source), environment: environment)
-                do {
-                    started = (back, try await back.start(), route0, lang0)
-                } catch {
-                    log("restarting the previous listen configuration failed too: \(error)")
-                    emitSinkOnly(.status(state: "listen_failed", message: (error as? ListenError)?.code ?? ""))
-                    state.withLock { $0.listenFailed = true }
-                    p.resume(false)
-                    return false
-                }
+            // 2. The run time at which the new pipeline's clock started: both clocks run, so it is their difference.
+            let offset = old.offset + (await old.session.now()) - (await p.next.now())
+            // 3. The engine, the run and the brain learn the new route and language. The control lines follow the flushed
+            //    turns on the brain's stdin, so the brain sees one continuous stream: old turns, the control, new turns.
+            let follow = o.follow && p.route != .room
+            await engine.reconfigure(lang: p.lang, roomMode: p.route == .room, roomAuto: p.route == .room ? o.roomAuto : nil,
+                                     emitMePartials: follow)
+            state.withLock { s in s.route = p.route; s.lang = p.lang }
+            if p.route != route0 {
+                sendControl(.setRoute(p.route, roomAuto: p.route == .room ? o.roomAuto : nil, follow: o.follow))
             }
-            guard let started else { p.resume(false); return false }
-            let applied = started.session === p.next
-            if applied {
-                // 3. The engine, the run and the brain learn the new route and language. The control lines follow the flushed
-                //    turns on the brain's stdin, so the brain sees one continuous stream: old turns, the control, new turns.
-                let follow = o.follow && p.route != .room
-                await engine.reconfigure(lang: p.lang, roomMode: p.route == .room, roomAuto: p.route == .room ? o.roomAuto : nil,
-                                         emitMePartials: follow)
-                state.withLock { s in s.route = p.route; s.lang = p.lang }
-                if p.route != route0 {
-                    sendControl(.setRoute(p.route, roomAuto: p.route == .room ? o.roomAuto : nil, follow: o.follow))
-                }
-                if p.lang != lang0 { sendControl(.setLanguage(p.lang)) }
-            }
-            let startedWall = Date().timeIntervalSince1970
-            leg = startLeg(Leg(gen: old.gen + 1, session: started.session, offset: offset, route: started.route), stream: started.stream, into: cont)
+            if p.lang != lang0 { sendControl(.setLanguage(p.lang)) }
+            let doneWall = Date().timeIntervalSince1970
+            leg = startLeg(Leg(gen: old.gen + 1, session: p.next, offset: offset, route: p.route), stream: p.stream, into: cont)
             legs.append(leg)
-            if detector.auto && o.autoShadow { await started.session.setShadow(shadowConfig(offset: offset)) }
+            if detector.auto && o.autoShadow { await p.next.setShadow(shadowConfig(offset: offset)) }
             let ended = state.withLock { s -> Bool in
-                s.session = started.session
-                if applied { s.swaps += 1 }
+                s.session = p.next
+                s.swaps += 1
                 return s.ending
             }
-            emitJSON(["type": "metric", "turn_id": "", "stage": applied ? "listen_swap" : "listen_swap_reverted",
-                      "route": started.route.rawValue, "lang": started.lang, "from_route": route0.rawValue, "from_lang": lang0,
-                      "gap_ms": Text.ms((startedWall - p.stoppedAtWall) * 1000), "offset": Text.ms(offset), "source": "verse-run"])
-            if ended { await started.session.stop() }
-            p.resume(applied)
-            return true
+            // `flush_ms`: how long the new pipeline's results waited for the old one to finish. Nothing said meanwhile is lost.
+            emitJSON(["type": "metric", "turn_id": "", "stage": "listen_swap", "route": p.route.rawValue, "lang": p.lang,
+                      "from_route": route0.rawValue, "from_lang": lang0, "flush_ms": Text.ms((doneWall - p.startedAtWall) * 1000),
+                      "offset": Text.ms(offset), "source": "verse-run"])
+            if ended { await p.next.stop() }
+            p.resume(true)
         }
 
         var autoPrevSwitch: TimeInterval?
@@ -700,6 +675,7 @@ public final class VerseRunner: @unchecked Sendable {
                     if o.trace { log(String(format: "trace shadow %@ t=%.2f-%.2f conf=%@ %@", r.lang, r.start, r.end, r.confidence.map { String(format: "%.2f", $0) } ?? "-", r.text)) }
                 }
             case .event(let e):
+                if !e.isFinal, e.channel == .remote { detector.hear(start: e.audioStart, end: e.audioEnd) }
                 if e.isFinal, detector.auto,
                    let hint = detector.note(LangFinal(channel: e.channel, lang: e.lang, text: e.text, start: e.audioStart, end: e.audioEnd,
                                                       confidence: e.confidence)) {
@@ -759,13 +735,14 @@ public final class VerseRunner: @unchecked Sendable {
                 }
                 if let swap {
                     if over { swap.resume(false); break loop }
-                    if await cutOver(swap) { continue loop }
+                    await cutOver(swap)
+                    continue loop
                 }
                 break loop
             }
         }
         state.withLock { $0.listening = false }
-        // A switch that was asked for and never happened (the run ended first) gives up; its prepared recognizers are released.
+        // A switch that was asked for and never happened (the run ended first) gives up; its pipeline is stopped.
         if let p = state.withLock({ s -> PendingSwap? in let p = s.pendingSwap; s.pendingSwap = nil; return p }) { p.resume(false) }
         timer.cancel()
         for l in legs { l.cancelTasks() }
@@ -816,7 +793,7 @@ public final class VerseRunner: @unchecked Sendable {
         for l in legs { await l.session.stop() }
         await stopBrain(grace: o.stopGraceSeconds)
         // A brain given up on mid-call is not a failed run (the transcript is complete; `answers_off` said when answers stopped).
-        return state.withLock { $0.listenFailed } ? 1 : 0
+        return 0
     }
 
     /// The listen configuration of one pipeline: which route it is (the room route's microphone is the remote channel and has
@@ -909,16 +886,15 @@ public final class VerseRunner: @unchecked Sendable {
     // MARK: switching the route or the language mid-call
 
     /// Switches the route and/or the language of the running call without restarting it. Only the audio and recognition side
-    /// is rebuilt: the next pipeline is prepared (permissions, sources, recognizers) while the old one keeps listening, then the
-    /// old one is stopped and flushed (its pending finals are delivered), the turn engine closes what is open and takes the new
-    /// settings, the brain gets `control route` / `control lang`, and the new pipeline starts. The brain process, its transcript,
+    /// is rebuilt: the next pipeline is prepared (permissions, sources, recognizers) and started while the old one keeps listening,
+    /// then the old one is stopped and flushed (its pending finals are delivered), the turn engine closes what is open and takes
+    /// the new settings, the brain gets `control route` / `control lang`, and the new pipeline's results, which waited, follow. The brain process, its transcript,
     /// its cached prefix and its follow state, the turn numbering, the session folder and the end-of-meeting steps are the ones
-    /// of the same call. What is missed is the stretch between the old sources stopping and the new ones starting (the
-    /// `listen_swap` metric's `gap_ms`).
+    /// of the same call. No speech is missed; for the moment in which both listen a word can come twice.
     ///
     /// Returns false when nothing changed: not listening, a switch in progress, the run stopping, the brain restarting, a file
-    /// source (it cannot be resumed), the same route and language, or the new pipeline could not be prepared (the old one then
-    /// goes on listening; the failure is an `issue`).
+    /// source (it cannot be resumed), the same route and language, or the new pipeline could not be prepared or started (a device
+    /// taken, a permission revoked; review M6). The old one then goes on listening, it was never stopped (the failure is an `issue`).
     @discardableResult
     public func switchListening(route newRoute: AudioRoute? = nil, lang newLang: String? = nil) async -> Bool {
         let o = options
@@ -944,18 +920,32 @@ public final class VerseRunner: @unchecked Sendable {
             emitJSON(["type": "issue", "code": "swap_failed", "message": "\(error)"])
             return false
         }
+        let stream: AsyncStream<TranscriptEvent>
+        do {
+            stream = try await next.start()
+        } catch {
+            let (route, lang) = state.withLock { ($0.route, $0.lang) }
+            log("listen swap failed: \(error); still listening in \(route.rawValue) / \(lang)")
+            emitJSON(["type": "issue", "code": "swap_failed",
+                      "message": "could not switch to \(plan.route.rawValue) / \(plan.lang) (\(error)); still listening in \(route.rawValue) / \(lang)"])
+            return false
+        }
+        let startedAtWall = Date().timeIntervalSince1970
+        // A tap or a microphone delivers its first sound a moment after it was started; until then the old one is needed. A tap on an
+        // app that makes no sound delivers nothing: then there is nothing to miss either.
+        for _ in 0..<50 where await next.channelOrigin(.remote) == nil { try? await Task.sleep(for: .milliseconds(20)) }
         let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             let old: ListenSession? = state.withLock { s in
                 guard s.listening, !s.ending, let cur = s.session else { return nil }
-                s.pendingSwap = PendingSwap(next: next, route: plan.route, lang: plan.lang,
-                                            stoppedAtWall: Date().timeIntervalSince1970, continuation: c)
+                s.pendingSwap = PendingSwap(next: next, stream: stream, route: plan.route, lang: plan.lang,
+                                            startedAtWall: startedAtWall, continuation: c)
                 return cur
             }
             guard let old else { c.resume(returning: false); return }
             // Stopping the old pipeline ends its stream after the last results; the loop sees that and cuts over.
             Task { await old.stop() }
         }
-        if !ok { await next.discardPrepared() }
+        if !ok { await next.stop() }
         return ok
     }
 

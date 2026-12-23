@@ -6,8 +6,12 @@ public struct AutoLangConfig: Sendable, Equatable {
     public var allowed = LanguageID.supported
     /// A switch needs this many judged finals in a row ...
     public var minConsecutive = 2
-    /// ... or this many seconds of speech judged the same way (one long answer is enough).
-    public var minSpeechSeconds = 6.0
+    /// ... and this many seconds of speech in them. One long final is never enough: a single sentence that a recognizer got
+    /// wrong once turned a whole call.
+    public var minSpeechSeconds = 4.0
+    /// A main final of at least `minVoteWords` words whose text is the current language with this probability is a vote for it,
+    /// whatever the engine's confidence or the shadow says: an accent lowers the confidence, not the language.
+    public var clearText = 0.9
     /// No second switch this soon after one (or after a pin).
     public var minDwell = 10.0
     /// Text-language probability times the engine's confidence a final needs before it counts for a language.
@@ -52,6 +56,29 @@ public struct LangFinal: Sendable, Equatable {
     }
 }
 
+/// One vote that mattered: for another language than the current one, or for the current one when it ended a run of such votes.
+/// Numbers only, for the log.
+public struct AutoLangVote: Sendable, Equatable {
+    /// A text's side of the vote: its language, the probability of it, the engine's confidence and its length in words.
+    public struct Side: Sendable, Equatable {
+        public var lang: String
+        public var probability: Double
+        public var confidence: Double?
+        public var words: Int
+    }
+    public var at: TimeInterval
+    public var current: String
+    public var lang: String
+    public var start: TimeInterval
+    public var end: TimeInterval
+    /// nil: the main recognizer heard nothing there (or its final was judged before a late shadow came).
+    public var main: Side?
+    public var shadow: Side?
+    /// The open run after this vote (0 when it ended the run).
+    public var finals: Int
+    public var seconds: Double
+}
+
 /// A switch the detector decided on.
 public struct AutoLangDecision: Sendable, Equatable {
     public var from: String
@@ -69,13 +96,16 @@ public struct AutoLangDecision: Sendable, Equatable {
 ///
 /// Each main final is judged once, after `pairGrace` has passed for the shadow's final of the same speech to arrive. A final
 /// votes for a language, or abstains:
-/// - the text of the main final is identified (`LanguageID`, probability times engine confidence);
+/// - a main text that clearly is the current language (`AutoLangConfig.clearText`) votes for it, and nothing outvotes it;
+/// - otherwise the text of the main final is identified (`LanguageID`, probability times engine confidence);
 /// - the shadow text counts for its language only when it beats the main text by `margin` (a clean candidate-language text
 ///   against a garbled current-language one);
 /// - a vote for the current language ends any run of votes for another one;
 /// - a final of fewer than `minVoteWords` words abstains, and the owner's own microphone (`me`) never votes (owner decision 8: his
 ///   own speech never changes the call's language; the recognizers follow the other side).
-/// The language switches when the run of votes for one other language reaches `minConsecutive` finals or `minSpeechSeconds`,
+/// - a shadow final alone votes only where the main recognizer heard nothing: while the main one is still writing the same speech
+///   (`hear`), the shadow waits for its final. The same speech never counts twice.
+/// The language switches when the run of votes for one other language has `minConsecutive` finals and `minSpeechSeconds`,
 /// not within `minDwell` of the last switch, and only while `auto` is on.
 public struct AutoLanguageDetector: Sendable {
     public var config: AutoLangConfig
@@ -87,7 +117,10 @@ public struct AutoLanguageDetector: Sendable {
     public var shadowActive = false
     public private(set) var lastSwitchAt: TimeInterval?
 
-    private struct Run { var lang: String; var finals: Int; var seconds: Double; var channel: Channel }
+    private struct Run { var lang: String; var finals: Int; var seconds: Double; var channel: Channel; var end: TimeInterval }
+    /// What the main recognizer is writing now and has not settled.
+    private var open: (start: TimeInterval, end: TimeInterval)?
+    private var votes: [AutoLangVote] = []
     private var run: Run?
     private var units: [LangFinal] = []         // main finals waiting for their shadow
     private var shadows: [(f: LangFinal, used: Bool)] = []
@@ -105,6 +138,12 @@ public struct AutoLanguageDetector: Sendable {
     /// The finals judged so far in the open run (for the metric lines).
     public var openRun: (lang: String, finals: Int, seconds: Double)? { run.map { ($0.lang, $0.finals, $0.seconds) } }
 
+    /// The votes since the last call, for the log.
+    public mutating func takeVotes() -> [AutoLangVote] {
+        defer { votes = [] }
+        return votes
+    }
+
     /// Turns AUTO on or off. A run of votes from before is forgotten either way.
     public mutating func setAuto(_ on: Bool) {
         guard on != auto else { return }
@@ -113,6 +152,7 @@ public struct AutoLanguageDetector: Sendable {
         units = []
         shadows = []
         judged = []
+        open = nil
     }
 
     /// The recognizers now run in `lang` (a pin from the chip, or a switch applied elsewhere). Counts as a switch for the dwell.
@@ -124,6 +164,7 @@ public struct AutoLanguageDetector: Sendable {
         units = []
         shadows = []
         judged = []
+        open = nil
     }
 
     /// A switch that was decided could not be applied: back to the old language, without a dwell.
@@ -146,6 +187,12 @@ public struct AutoLanguageDetector: Sendable {
 
     // MARK: input
 
+    /// The main recognizer wrote unsettled text for this stretch of the other side's speech.
+    public mutating func hear(start: TimeInterval, end: TimeInterval) {
+        guard auto else { return }
+        open = (min(open?.start ?? start, start), max(open?.end ?? end, end))
+    }
+
     /// A final result of the main or the shadow recognizer. Returns a language the shadow should look at next, when the
     /// main final's text hints at one (garbled current-language text that looks like another language).
     @discardableResult
@@ -159,6 +206,7 @@ public struct AutoLanguageDetector: Sendable {
             return nil
         }
         units.append(f)
+        open = nil
         if let top = LanguageID.hypotheses(f.text, allowed: config.allowed).first(where: { $0.lang != current }), top.confidence >= 0.25 {
             return top.lang
         }
@@ -174,24 +222,27 @@ public struct AutoLanguageDetector: Sendable {
         var rest: [LangFinal] = []
         for u in units {
             if shadowActive && u.channel == .remote && t < u.end + config.pairGrace { rest.append(u); continue }
-            vote(for: u)
+            vote(for: u, at: t)
         }
         units = rest
         // Shadow finals nobody overlapped (the main recognizer heard nothing in a language it does not speak). One that
         // arrived after the main final of the same speech was judged (later than `pairGrace`) is weighed against that
         // main text, as the pair would have been: alone it would vote unopposed and could flip the call.
         for i in shadows.indices where !shadows[i].used && t >= shadows[i].f.end + config.pairGrace {
-            shadows[i].used = true
             let s = shadows[i].f
+            // Its speech is still being written by the main recognizer, or that final is waiting to be judged with it.
+            if let o = open, min(o.end, s.end) - max(o.start, s.start) > 0.2 { continue }
+            if units.contains(where: { min($0.end, s.end) - max($0.start, s.start) > 0.2 }) { continue }
+            shadows[i].used = true
             let late = judged.filter { min($0.end, s.end) - max($0.start, s.start) > 0.2 }
                 .max { $0.score < $1.score }
-            vote(for: nil, shadow: s, judgedMain: late.map { ($0.lang, $0.score) })
+            vote(for: nil, shadow: s, judgedMain: late.map { ($0.lang, $0.score) }, at: t)
         }
         shadows.removeAll { $0.f.end < t - config.keepSeconds }
         judged.removeAll { $0.end < t - config.keepSeconds }
 
         guard let r = run, r.lang != current, config.allowed.contains(r.lang),
-              r.finals >= config.minConsecutive || r.seconds >= config.minSpeechSeconds else { return nil }
+              r.finals >= config.minConsecutive, r.seconds >= config.minSpeechSeconds else { return nil }
         if let last = lastSwitchAt, t - last < config.minDwell { return nil }
         let d = AutoLangDecision(from: current, to: r.lang, finals: r.finals, seconds: r.seconds, channel: r.channel)
         current = r.lang
@@ -200,6 +251,7 @@ public struct AutoLanguageDetector: Sendable {
         units = []
         shadows = []
         judged = []
+        open = nil
         return d
     }
 
@@ -212,10 +264,26 @@ public struct AutoLanguageDetector: Sendable {
         return p * (confidence ?? 1)
     }
 
+    /// The text is without doubt the current language. A recognizer that hears a language it does not speak can also write words of
+    /// its own, but then it stutters ("do, do, do, do"): the same word three times in a row is not clear text.
+    private func isClear(_ text: String) -> Bool {
+        let words = text.lowercased().split { !($0.isLetter || $0 == "'" || $0 == "’") }
+        guard words.count >= config.minVoteWords else { return false }
+        for i in words.indices.dropFirst(2) where words[i] == words[i - 1] && words[i] == words[i - 2] { return false }
+        return LanguageID.hypotheses(text, allowed: config.allowed).first.map { $0.lang == current && $0.confidence >= config.clearText } ?? false
+    }
+
+    private func side(_ f: LangFinal, as lang: String? = nil) -> AutoLangVote.Side {
+        let all = LanguageID.hypotheses(f.text, allowed: config.allowed)
+        let h = lang.flatMap { l in all.first { $0.lang == l } } ?? all.first
+        return .init(lang: lang ?? h?.lang ?? f.lang, probability: h?.confidence ?? 0, confidence: f.confidence, words: LanguageID.wordCount(f.text))
+    }
+
     private mutating func vote(for main: LangFinal?, shadow lone: LangFinal? = nil,
-                               judgedMain: (lang: String?, score: Double)? = nil) {
+                               judgedMain: (lang: String?, score: Double)? = nil, at t: TimeInterval) {
         // The shadow finals that overlap this main final in time.
         var shadowBest: (lang: String, score: Double)?
+        var shadowFinal = lone
         if let u = main {
             for i in shadows.indices where u.channel == .remote {
                 let s = shadows[i].f
@@ -223,7 +291,7 @@ public struct AutoLanguageDetector: Sendable {
                 guard overlap > 0.2 else { continue }
                 shadows[i].used = true
                 let sc = voteScore(s.text, lang: s.lang, confidence: s.confidence)
-                if sc > (shadowBest?.score ?? 0) { shadowBest = (s.lang, sc) }
+                if sc > (shadowBest?.score ?? 0) { shadowBest = (s.lang, sc); shadowFinal = s }
             }
         } else if let s = lone {
             shadowBest = (s.lang, voteScore(s.text, lang: s.lang, confidence: s.confidence))
@@ -244,7 +312,11 @@ public struct AutoLanguageDetector: Sendable {
         let sP = primary?.score ?? judgedMain?.score ?? 0
         if let u = main, u.channel == .remote { judged.append((u.start, u.end, primary?.lang, sP)) }
         var voted: String?
-        if let p = primary, sP >= config.minScore, shadowBest.map({ $0.lang == p.lang || $0.score < sP + config.margin }) ?? true {
+        if let u = main, isClear(u.text) {
+            voted = current
+            // A shadow of this speech that is still to come meets a sure text, not one weakened by the engine's confidence.
+            judged[judged.count - 1] = (u.start, u.end, current, 1)
+        } else if let p = primary, sP >= config.minScore, shadowBest.map({ $0.lang == p.lang || $0.score < sP + config.margin }) ?? true {
             voted = p.lang
         } else if let s = shadowBest, s.score >= config.minScore, s.score >= sP + config.margin || sP < config.minScore,
                   judgedMain?.lang != s.lang || sP < config.minScore {
@@ -254,13 +326,20 @@ public struct AutoLanguageDetector: Sendable {
         guard let lang = voted else { return }     // abstained: neither starts nor ends a run
         recentVotes.append(lang)
         if recentVotes.count > 4 { recentVotes.removeFirst() }
+        let ended = run != nil && lang == current
         if lang == current {
             run = nil
-        } else if run?.lang == lang {
-            run!.finals += 1
-            run!.seconds += max(0, end - start)
+        } else if let r = run, r.lang == lang {
+            // The same stretch of speech again (a late shadow, or a main final that covers several shadow finals) is no second final.
+            if start >= r.end - 0.2 { run!.finals += 1 }
+            run!.seconds += max(0, end - max(start, r.end))
+            run!.end = max(r.end, end)
         } else {
-            run = Run(lang: lang, finals: 1, seconds: max(0, end - start), channel: channel)
+            run = Run(lang: lang, finals: 1, seconds: max(0, end - start), channel: channel, end: end)
+        }
+        if lang != current || ended {
+            votes.append(AutoLangVote(at: t, current: current, lang: lang, start: start, end: end, main: main.map { side($0) },
+                                      shadow: shadowFinal.map { side($0, as: $0.lang) }, finals: run?.finals ?? 0, seconds: run?.seconds ?? 0))
         }
     }
 }

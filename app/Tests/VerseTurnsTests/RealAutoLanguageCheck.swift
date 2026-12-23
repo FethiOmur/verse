@@ -117,7 +117,7 @@ final class RealAutoLanguageCheck: XCTestCase {
         var ourRSSMB: Int
         var decisionAt: Double?
         var swapOffset: Double?
-        var gapMs: Double?
+        var flushMs: Double?
         var langs: [String]
         var shadowLines: [String]
         var mainFinals: [String]
@@ -199,7 +199,7 @@ final class RealAutoLanguageCheck: XCTestCase {
         }
         return Run(label: label, wall: wall, cpuByName: Array(top), peakRSS: peak.all, speechCPU: speechCPU, ourCPU: ourCPU,
                    speechRSSMB: speechRSS, ourRSSMB: ourRSS,
-                   decisionAt: decision?[double: "t"], swapOffset: swap?[double: "offset"], gapMs: swap?[double: "gap_ms"],
+                   decisionAt: decision?[double: "t"], swapOffset: swap?[double: "offset"], flushMs: swap?[double: "flush_ms"],
                    langs: metrics.filter { $0[string: "stage"] == "lang_auto" }.map { "\($0[string: "from"] ?? "?")>\($0[string: "to"] ?? "?")" },
                    shadowLines: lines.all.filter { $0.contains("trace shadow") },
                    mainFinals: mainFinals.all, turns: turns)
@@ -226,7 +226,7 @@ final class RealAutoLanguageCheck: XCTestCase {
             print("[auto-real] SUMMARY \(r.label): localspeechrecognition cpu \(String(format: "%.2f", r.speechCPU)) s (\(String(format: "%.1f", r.speechCPU / r.wall * 100)) % of a core), rss peak \(r.speechRSSMB) MB; test process cpu \(String(format: "%.2f", r.ourCPU)) s (\(String(format: "%.1f", r.ourCPU / r.wall * 100)) %), rss peak \(r.ourRSSMB) MB")
             print("[auto-real] ---- \(r.label): wall \(String(format: "%.1f", r.wall)) s")
             print("[auto-real]   switches: \(r.langs), decision at run t=\(r.decisionAt.map { String(format: "%.1f", $0) } ?? "-") s (onset \(String(format: "%.1f", onset)) s) -> \(r.decisionAt.map { String(format: "%.1f s after onset", $0 - onset) } ?? "none")")
-            print("[auto-real]   new pipeline listening from run t=\(r.swapOffset.map { String(format: "%.1f", $0) } ?? "-") s, swap gap \(r.gapMs.map { String(format: "%.0f ms", $0) } ?? "-")")
+            print("[auto-real]   new pipeline listening from run t=\(r.swapOffset.map { String(format: "%.1f", $0) } ?? "-") s, old pipeline flushed \(r.flushMs.map { String(format: "%.0f ms", $0) } ?? "-")")
             for (n, c) in r.cpuByName { print("[auto-real]   cpu \(n): \(String(format: "%.2f", c)) s = \(String(format: "%.1f", c / r.wall * 100)) %") }
             for (n, k) in r.peakRSS.sorted(by: { $0.value > $1.value }).prefix(5) { print("[auto-real]   peak rss \(n): \(k / 1024) MB") }
             for t in r.turns { print("[auto-real]   turn [\(t.0)] \(t.1)") }
