@@ -185,12 +185,13 @@ _CODE = r"(?:eur|euros?|usd|dollars?|chf|francs?|gbp|pounds?|tl|(?-i:TRY)|lir[ae
 _AMOUNT = rf"\d[\d.,]*\s?(?:k|bin|mila|thousand)(?:\b|(?={_CODE}))|(?<!\d)\d{{1,3}}(?:[.,'’\s]\d{{3}})+(?!\d)|(?<!\d)(?!(?:19|20)\d\d(?!\d))\d{{4,}}"
 _CURRENCY = rf"[€$£₺]|(?<![^\W\d_]){_CODE}"
 _PERIOD = r"al mese|all['’]anno|annu[oi]|mensil[ei]|ayl[ıi]k|y[ıi]ll[ıi]k|ayda|y[ıi]lda"
+_BY_DAY = r"giornalier[oaie]|orari[oae]?|günlük|günlüğü|günde|saatlik|saati|saatte|haftalık|(?:dai|hour|week|month|year|annual)ly"
 # What he earns or asks for, and where else he applies, in the three languages he writes in: for the lines that stand outside LOOKING FOR
 # all the same. Used only to leave text out, so a line too many is the cheap mistake.
 _WISH = re.compile(
     r"\b(?:salar(?:y|ies)|pay(?:s|check|cheque|slip)?|(?:under|over)?paid|compensation|remuneration|wages?|earnings|stipend\w*|gross|"
     r"(?:day|daily|hour|hourly|month|monthly|annual|yearly|freelance)(?:ly)? rates?|rate card|"
-    r"RAL|retribuzion[ei]|compens[oi]|lord[oai]|nett[oi]|maaş\w*|ücret\w*|brüt\w*|"
+    r"RAL|retribuzion[ei]|compens[oi]|lord[oaie]|nett[oaie]|maaş\w*|ücret\w*|brüt\w*|"
     r"interview\w*|recruit\w*|job (?:search|hunt|offers?|applications?)|offer letter|appl(?:y|ied|ying) (?:for|to|at)|hiring|"
     r"notice period|relocat\w*|colloqui\w*|candidatur\w*|preavviso|mülakat\w*|başvur\w*|iş aray\w*|ihbar süre\w*)\b"
     r"|\b(?:ask|want|expect|offer|target|range|floor|minimum|said|named)\w*\b[^.\n]{0,40}\b\d{2,3}(?:[.,]\d{3}\b|\s?k\b)"
@@ -199,7 +200,13 @@ _WISH = re.compile(
     rf"|(?:{_AMOUNT})\s?(?:{_CURRENCY})?\s*(?:{_PERIOD})\b"
     rf"|\b(?:{_PERIOD})\s+(?:{_CURRENCY})?\s?(?:{_AMOUNT})\s*(?:{_CURRENCY}|$|[|,;.)])"
     r"|(?:[€$£]|\b(?:eur|euros?|usd|chf|gbp)\b)\s?\d[\d.,]*\s?k?\s*(?:/|an? |per )\s*(?:year|month|day|hour|annum)"
-    r"|\d\s?k?\s?(?:[€$£]|euros?\b|eur\b|usd\b|chf\b|gbp\b)?\s*(?:/|\ban? |\bper )\s*(?:year|month|day|hour|annum)\b",
+    r"|\d\s?k?\s?(?:[€$£]|euros?\b|eur\b|usd\b|chf\b|gbp\b)?\s*(?:/|\ban? |\bper )\s*(?:year|month|day|hour|annum)\b"
+    # a rate by the day or the hour, with the currency on either side, also right against the number (430€ al giorno, EUR95/ora)
+    rf"|\d\s?k?\s?(?:{_CURRENCY})?\s*(?:/\s?|\ba |\bal |\ball['’]\s?)(?:giorno|ora|giornata|gün|saat|h|hr)\b"
+    rf"|\d\s?k?\s?(?:{_CURRENCY})\s*(?:{_BY_DAY}|(?:an? |per |/\s?)(?:year|month|week|day|hour|annum))\b"
+    rf"|(?:{_CURRENCY})\s?\d[\d.,]*\s?k?\s*(?:{_BY_DAY})\b"
+    rf"|\b(?:{_BY_DAY})\s+(?:{_CURRENCY})\s?\d"
+    rf"|\b(?:{_BY_DAY})\s+\d[\d.,]*\s?k?\s*(?:{_CURRENCY}|$|[|,;.)])",
     re.IGNORECASE)
 
 
@@ -210,16 +217,15 @@ def is_wish(text: str) -> bool:
 
 # "8 yıllık" and "12 aylık" are lengths of time: a Turkish period word counts after three digits or more. Next to one of the words of _PAID
 # also a figure that could be a year is pay ("2000 net").
-_PAID = (r"(?:(?<![.\w])net|gross|(?:month|week|dai|hour|year|annual)ly|annual|(?:an? |per |/\s?)(?:month|week|day|hour|year|annum)|"
+_PAID = (r"(?:(?<![.\w])net|gross|pm|(?:month|week|dai|hour|year|annual)ly|annual|(?:an? |per |/\s?)(?:month|week|day|hour|year|annum)|"
          r"(?:al |/\s?)giorno|(?:all['’]|/\s?)ora|giornalier[oi]|orari[oa]|günlük|saatlik|haftalık)\b")
 _MONEY = re.compile(rf"{_AMOUNT}|{_CURRENCY}|\d{{3,}}\s*(?:{_PERIOD})\b|\b(?:{_PERIOD})\s+\d|\d{{3}}[^\d\n]{{0,20}}{_PAID}|\b{_PAID}[^\d\n]{{0,20}}\d{{3}}"
                     r"|\d\s*(?:al (?:mese|giorno)|all['’](?:anno|ora)|annu[oi]|mensili|"
                     r"/\s?(?:mese|anno|giorno|ora|ay|yıl|gün|saat|month|mo|year|yr|day|hour|h))\b"
                     r"|\b(?:günlük|saatlik)\s+\d", re.IGNORECASE)
-# Contract and Current job are where pay gets written, so there any number of two digits or more counts, unless it is written as a date.
+# Contract and Current job are where pay gets written, so there every digit counts, except those of a year that is written as one ("since 2018").
 _PAY_LABELS = frozenset({"contract", "current job"})
-_DATE = re.compile(r"(?<![\d.,])(?:\d{1,2}[./-])?(?:0?[1-9]|1[0-2])[./-](?:19|20)\d\d(?!\d)|(?<!\d)(?:19|20)\d\d-(?:0[1-9]|1[0-2])(?:-\d\d)?(?!\d)"
-                   r"|\b(?:since|until|dal)\s+(?:[^\W\d_]+\s+)?(?:19|20)\d\d(?!\d)|(?<!\d)(?:19|20)\d\d['’]?[^\W\d_]*\s+beri\b", re.IGNORECASE)
+_YEAR = re.compile(r"\b(?:since|until|dal)\s+(?:[^\W\d_]+\s+)?(?:19|20)\d\d(?![\w./-]*\d)|(?<![\w./-])(?:19|20)\d\d['’]?[^\W\d_]*\s+beri\b", re.IGNORECASE)
 
 
 def is_private(line: str) -> bool:
@@ -230,7 +236,7 @@ def is_private(line: str) -> bool:
     name = label.strip().casefold()
     if is_wish(line) or (name in _IDENTITY_NAMES and _MONEY.search(value)):
         return True
-    return name in _PAY_LABELS and re.search(r"\d\d", _DATE.sub(" ", value)) is not None
+    return name in _PAY_LABELS and re.search(r"\d", _YEAR.sub(" ", value)) is not None
 
 
 def without_wishes(core: str) -> str:

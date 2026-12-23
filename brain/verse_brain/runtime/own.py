@@ -294,6 +294,7 @@ class OwnSpeech:
         self.clock = clock
         self.turn_id: str | None = None
         self.cards: dict[str, list[tuple[str, str]]] = {}      # card key -> [(kind, text)] in reading order
+        self._unquotable: set[str] = set()                      # card keys whose lines no request may hold (`forget`)
         self._toks: dict[tuple[str, str], tuple[list[Tok], list[int]]] = {}   # (card key, lang) -> tokens, line start indices
         self.cursor: dict[str, int] = {}                        # card key -> position after the last matched stretch
         self._turns: dict[str, TurnTrack] = {}                  # turn id -> its anchor (a turn's growing partials all continue from the
@@ -304,6 +305,7 @@ class OwnSpeech:
     def clear(self) -> None:
         self.turn_id = None
         self.cards.clear()
+        self._unquotable.clear()
         self._toks.clear()
         self.cursor.clear()
         self._turns.clear()
@@ -322,6 +324,7 @@ class OwnSpeech:
         lines = self.cards.setdefault(card_key, [])
         if new_say:
             lines.clear()
+            self._unquotable.discard(card_key)
             self.cursor.pop(card_key, None)
         lines.append((kind, text))
         for k in [k for k in self._toks if k[0] == card_key]:
@@ -353,9 +356,14 @@ class OwnSpeech:
             self.last_speech = self.clock() if now is None else now
         return sc
 
+    def forget(self) -> None:
+        """The call may no longer read what these lines were written from: no request gets them. They stay on his screen, so his reading of
+        them is still told from the room."""
+        self._unquotable.update(self.cards)
+
     def visible_lines(self) -> list[tuple[str, str]]:
-        """The lines of the card(s) on screen as (kind, text) in reading order."""
-        return [kv for lines in self.cards.values() for kv in lines]
+        """The lines of the card(s) on screen that a request may hold, as (kind, text) in reading order."""
+        return [kv for key, lines in self.cards.items() if key not in self._unquotable for kv in lines]
 
     def _card(self, key: str, lang: str) -> tuple[list[Tok], list[int]]:
         got = self._toks.get((key, lang))

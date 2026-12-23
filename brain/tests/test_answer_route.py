@@ -625,6 +625,118 @@ def test_nothing_written_under_a_type_that_read_more_is_quoted_again(tmp_path):
     assert ended == "partial" and all("Seven run today." in i.tail for i in c.check().asked[1:])
 
 
+OLD, NEW = "Seven run today in the secret place of mine.", "A plain line about work."
+
+
+def written_under(info) -> Script:
+    """Every tier of both routes. A card says OLD when its request reads the interview's profile, else NEW."""
+    say = OLD if "small services" in bytes_of(info.request) else NEW
+    if info.route == "W":
+        return lines_script(f"ASK: How many kiosks\nSAY: {say}\n- {say}")
+    if info.route in ("S", "F", "V"):
+        return lines_script(f"KIND: question\nSAY: {say}\n- {say}\nBANK: none")
+    return lines_script(f"OPENER_OK\n- {say}") if info.route == "D" else default_responder(info)
+
+
+@pytest.mark.parametrize("first", ["single", "classic"])
+@pytest.mark.parametrize("then", ["single", "classic"])
+@pytest.mark.parametrize("type_first", [True, False])
+@pytest.mark.parametrize("to", ["work", "private"])
+def test_no_line_on_screen_crosses_to_a_type_that_reads_less_on_either_route(tmp_path, first, then, type_first, to):
+    async def play():
+        c = await Call(tmp_path, responder=written_under).start(first, me=me_spec(profile(tmp_path)), follow=True)
+        await c.turn("r1", "so how many kiosks run today?", speaker="room", kind="question")
+        before = len(c.t.calls)
+        assert any(OLD in json.dumps(e) for e in c.em.events)
+        steps = [("call_type", {"call_type": to}), ("answer_route", {"answer_route": then})]
+        for action, extra in steps if type_first else steps[::-1]:
+            await c.control(action, **extra)
+        await c.turn("r2", "We are thinking about opening some new places over there next year maybe.", speaker="room")
+        for action, extra in (("regenerate", {"turn": "r1", "question": "q", "avoid": OLD}), ("card_now", {})):
+            await c.control(action, **extra)
+        return c.t.calls[before:]
+
+    later = run(play())
+    assert [c for c in later if c.route in ("W", "F")] and [c.route for c in later if "secret place" in c.tail] == []
+
+
+def test_a_card_of_an_open_turn_is_forgotten_too(tmp_path):
+    """The prepared answer is on screen while they are still speaking: the turn has no end yet, and the new type may not quote it."""
+    async def play(to):
+        c = await Call(tmp_path, responder=written_under).start("classic", me=me_spec(profile(tmp_path)))
+        await c.b.handle({"type": "partial", "turn_id": "r1", "speaker": "room", "text": "how many kiosks run", "cue": True, "t_audio_end": 0.0})
+        c.b.wrote("r1", OLD)
+        c.b._own.add("r1", "orig", "say", OLD, new_say=True)
+        await c.control("call_type", call_type=to)
+        return c.b._room_card_lines(), c.b._said, c.b._own.has_card()
+
+    assert run(play("work")) == ([], {}, True)              # his reading of it is still told from the room
+    assert run(play("interview"))[0] == [("say", OLD)]
+
+
+@pytest.mark.parametrize("route", ["single", "classic"])
+@pytest.mark.parametrize("known, asked_not_to_repeat", [(True, True), (False, False)])
+def test_a_new_answer_avoids_only_a_line_this_brain_wrote_under_this_type(tmp_path, route, known, asked_not_to_repeat):
+    async def play():
+        c = await Call(tmp_path, responder=written_under, call_type="work").start(route, me=me_spec(profile(tmp_path)))
+        if known:
+            await c.turn("r1", "so how many kiosks run today?", kind="question")
+        n = len(c.t.calls)
+        await c.control("regenerate", turn="r1", question="so how many kiosks run today?", avoid=OLD)
+        return [i for i in c.t.calls[n:] if i.route in ("W", "F")]
+
+    asked = run(play())
+    assert asked and all(OLD not in i.tail and (NEW in i.tail) == asked_not_to_repeat for i in asked)
+
+
+@pytest.mark.parametrize("route", ["single", "classic"])
+def test_a_new_answer_that_is_asked_again_under_another_type_forgets_the_old_line(tmp_path, route):
+    """He pressed Regenerate, and nothing of the new answer was out when the type changed: the same question goes out again."""
+    async def play():
+        pressed = []
+
+        def responder(info):
+            script = written_under(info)
+            script.first_byte_delay = 0.3 if pressed else 0.0
+            return script
+
+        c = await Call(tmp_path, responder=responder, answer_hedge_s=9).start(route, me=me_spec(profile(tmp_path)))
+        await c.turn("r1", "so how many kiosks run today?", kind="question")
+        n = len(c.t.calls)
+        pressed.append(True)
+        await c.control("regenerate", wait=False, turn="r1", avoid=OLD)
+        for _ in range(200):
+            if len(c.t.calls) > n:
+                break
+            await asyncio.sleep(0.005)
+        k = len(c.t.calls)
+        await c.control("call_type", call_type="work")
+        return c.t.calls[n:k], c.t.calls[k:]
+
+    before, after = run(play())
+    assert any(OLD in i.tail for i in before) and after and all(OLD not in i.tail for i in after)
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_classic_answers_take_back_the_error_of_the_short_card(tmp_path, offline):
+    async def play():
+        c = await Call(tmp_path, "nonsense here", call_type="work").start()
+        for n in range(1, 4):
+            await c.turn(f"r{n}")
+        assert c.b.writer.failing and c.em.of("status")[-1]["reason"] == "answers_failing"
+        c.b.offline = offline
+        k = len(c.em.of("status"))
+        await c.control("answer_route", answer_route="classic")
+        told = c.em.of("status")[k:]
+        await c.control("answer_route", answer_route="single")
+        return c, told
+
+    c, told = run(play())
+    c.check()
+    assert [(s["state"], s["answer_route"]) for s in told] == ([] if offline else [("ready", "classic")])     # offline: `ready` comes with the connection
+    assert not c.b.writer.failing and c.b.writer.failures == 0 and len(c.em.of("status", state="ready")) == (1 if offline else 2)
+
+
 def test_switching_the_route_ends_the_card_and_answers_with_the_route_in_force(tmp_path):
     async def play():
         c = await Call(tmp_path, stalls("ASK: How many kiosks run today\n"), CARD, answer_hedge_s=9).start()

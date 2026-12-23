@@ -133,7 +133,9 @@ def test_regenerate_answers_the_question_of_the_card_on_screen_again_with_a_fres
     b, t, em = run(go())
     [c] = regen_calls(t)
     assert c.tail.startswith("Language: English")
-    assert "\"It went well.\"" in c.tail and c.tail.rstrip().endswith(EN_Q)
+    said = next(x for x in b.calls if x.turn_id == "r1" and x.tier in ("S", "F")).say_line
+    assert f"\"{said}\"" in c.tail and c.tail.rstrip().endswith(EN_Q)
+    assert "It went well." not in c.tail, "a line that only the app remembers is not used"
     m = em.of("metric", stage="regenerate")[0]
     assert m["turn_id"] == "now-1" and m["of"] == "r1" and m["reset"] is False and m["question"] == EN_Q
     assert em.of("delta", turn_id="now-1"), "the new answer streams on its own card-now turn"

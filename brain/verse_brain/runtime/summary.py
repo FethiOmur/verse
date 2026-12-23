@@ -104,6 +104,15 @@ class Running:
     def copy(self) -> "Running":
         return Running(list(self.decisions), list(self.actions), list(self.open), list(self.conflicts), self.text)
 
+    def plus(self, other: "Running") -> "Running":
+        """Both lists as one, this one first. The text is the other's when it has one."""
+        out = self.copy()
+        for kind, name in self._FIELD.items():
+            for x in getattr(other, name):
+                out.add(kind, x)
+        out.text = other.text or self.text
+        return out
+
     def as_lines(self) -> list[str]:
         """The running list as model-format lines (the 'already recorded' / 'draft notes' block of a tail)."""
         return ([f"DECISION: {x}" for x in self.decisions] + [f"ACTION: {x}" for x in self.actions]

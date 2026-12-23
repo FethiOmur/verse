@@ -678,6 +678,7 @@ class AnswerRoute:
         a.view = Shown(AP.Card(verdict="ask", ask=a.header, say=text, points=a.points), time.time(), root=a.root, call_type=a.call_type)
         self.shown.append(a.view)
         self.on_screen, self._his = a, {}
+        self.b.wrote(a.turn_id, text)
         self.b._own.add(a.turn_id, "orig", "say", text, new_say=True)
         r.metric("say_line", ms=round((time.time() - a.asked_at) * 1000))
         self.b._ev("card", turn=a.turn_id, tier=TIER, id=a.card_id, kind="say", text=clip(text, CARD_CHARS), now=a.key or None)
@@ -828,12 +829,21 @@ class AnswerRoute:
         for a in list(self.open):
             self._end(a, why)
 
-    def leave(self) -> None:
+    def leave(self) -> bool:
         """Classic answers take over. The app closes the card on screen, and the call type may change before he comes back: no request
-        quotes these cards again, his words mark nothing on them, and a question that waits for the connection is not asked again."""
+        quotes these cards again, his words mark nothing on them, and a question that waits for the connection is not asked again. True when
+        the app still shows that answers fail: that was this route's error, and the caller takes it back."""
         self.end_all("answer_route")
         self.shown.clear()
         self.on_screen = self._offline = None
+        was, self.failing, self.failures = self.failing, False, 0
+        return was
+
+    def forget(self) -> None:
+        """No request quotes a card from before this moment (engine `_forget_shown`)."""
+        self.shown.clear()
+        for a in self.open:
+            a.avoid = ""
 
     def _replace_older(self, a: Answer, *, said: bool) -> None:
         """A newer question takes the place of an older one: with its header when the older has nothing to read yet, else with its answer. A
@@ -893,12 +903,9 @@ class AnswerRoute:
 
     # ------------------------------------------------------------------ changes in the call
     def on_call_type(self, before: str | None) -> None:
-        """The call type changed from `before` and the brain has read the session again. Whatever was written when more could be read is
-        quoted in no request from now on."""
+        """The call type changed from `before`, the brain has read the session again and dropped every line a request may not quote now."""
         less = reads_more(before, self.b.call_type)
         self.load()
-        if less:
-            self.shown.clear()
         for a in list(self.open):
             if a.say:
                 if less:
@@ -906,7 +913,7 @@ class AnswerRoute:
             elif not a.key and not LOADS[self.b.call_type].auto_cards:
                 self._end(a, "call_type")
             elif less:
-                a.call_type, a.avoid = self.call_type, ""
+                a.call_type = self.call_type
                 self._ask(a, "call_type")
 
     # ------------------------------------------------------------------ money

@@ -741,8 +741,6 @@ class TurnState:
     verdict_sent: bool = False
     check_call: Call | None = None     # V: the bank verdict check, when the card's call (st.fast) is no verdict on the hit
     decider: asyncio.Task | None = None    # decides about D (or waits for the statement probe's verdict)
-    # its answer was written under a call type that read what the call may not read now: nothing of that card goes into a request
-    outdated: bool = False
     d_done: bool = False               # `_decide_d` has fired, confirmed or skipped this turn's D (a held D may still wait)
     turns_before: list[Turn] = field(default_factory=list)
     retried_offline: bool = False
@@ -845,6 +843,8 @@ class Brain:
         self._regen_turn: tuple[str, str | None] | None = None
         self._clock = time.monotonic             # tests move it: the reading session and the card hold run on it
         self._own = OwnSpeech(self.config.own, clock=lambda: self._clock())   # room route: the card on screen, to tell the owner's own reading of it from the room
+        # turn id -> (call type, SAY line) of its newest card, from either route: what a new answer may be told not to repeat
+        self._said: dict[str, tuple[str | None, str]] = {}
         self._own_turns: dict[str, str] = {}     # room turn id -> its last label "me" | "split" | "room" (a turn keeps its label unless its text stops lining up)
         self.events = EventLog(None)             # events.jsonl of the session folder (runtime/events.py)
         self.trace = CallTrace(None)             # calls.jsonl (runtime/trace.py)
@@ -875,7 +875,8 @@ class Brain:
         self.start_background = True
         self.late_hit_window_s = LATE_HIT_WINDOW_S
         # F2 incremental summary
-        self.running = Running()
+        self.running = Running()                 # goes into the next summary request
+        self._kept = Running()                   # notes of a call type that read more: shown and written to disk, never sent to a model again
         self.summary_spend = 0.0
         self.closing = False
         self._rolled_n = 0                       # finalized turns covered by the last rolling pass
@@ -959,6 +960,7 @@ class Brain:
             for c in self.calls:
                 if not c.done.is_set():
                     c.discard("halt")
+            self._end_regen()
             self.writer.end_all("halt")
 
     @property
@@ -1096,9 +1098,10 @@ class Brain:
         if self.session is None or self.closing:
             return
         want = value if value in ANSWER_ROUTES and (value == "classic" or self.can_single) else "classic" if value == "single" else self.answer_route
+        works_again = False
         if want != self.answer_route:
             if self.single:
-                self.writer.leave()
+                works_again = self.writer.leave()
             else:
                 self._end_classic()
             self._use_route(want)
@@ -1107,6 +1110,8 @@ class Brain:
                 self.embed.start(self.session.bank, self.lang)
             self._ev("answer_route", route=want)
         self.emitter.emit({"type": "answer_route", "answer_route": self.answer_route})
+        if works_again and not self.offline and not self.halted:     # without a connection `ready` comes when it is back
+            self._status("ready", "classic answers take over", **self._ready_extra())
         self._start_rewarm()
 
     def _end_classic(self) -> None:
@@ -1119,7 +1124,8 @@ class Brain:
         for c in self.calls:
             if c.unseen and c.tier in ("S", "F", "V", "D", "C"):
                 c.discard("answer_route")
-        self._regen = self.pending_turn = None
+        self._end_regen()
+        self.pending_turn = None
 
     # What the single route asks of the brain (runtime/answer_route.py).
     def nearly_same(self, a: str, b: str) -> bool:
@@ -1453,19 +1459,19 @@ class Brain:
     def _drop_older_type(self, before: str | None) -> TurnState | None:
         """The call type has changed from `before`. What was started ahead for an open turn, the held card and the passages found in
         his files go in any case. When `before` read something the new type may not read, everything that is not on screen yet goes
-        too, also an answer in the middle of a line: what is on screen stays, nothing is added to it. Returns the turn whose answer
-        was cut off, when it is still the current one."""
+        too, also an answer in the middle of a line: what is on screen stays, nothing is added to it, and no request holds a line of it,
+        whichever route wrote it. Returns the turn whose answer was cut off, when it is still the current one."""
         self._drop_held("call_type")
         for st in self.ts.values():
             self._drop_speculation(st)
             st.me_hits = []
         if not reads_more(before, self.call_type):
             return None
+        self._forget_shown()
         cut = None
         for st in self.ts.values():
             if not st.finished:
                 continue
-            st.outdated = self._line_out(st)
             if st.decider is not None:
                 st.decider.cancel()
             if (st.fast is not None and st.fast.unseen
@@ -1474,20 +1480,35 @@ class Brain:
         for c in self.calls:
             if c.unseen:
                 c.discard("call_type")
-        self._regen = None
-        followed = self.ts.get(self.follow.turn_id or "") if self.follow is not None else None
-        if followed is not None and followed.outdated:
-            self.follow.end("call_type")      # a follow card is written from the card on screen
-            self._follow_apply()
+        if cut is None or cut.turn_id != self._regen or not self._same_card(cut):
+            self._end_regen()                 # else it is asked again under its own id, and that answer ends it
         return cut
+
+    def _forget_shown(self) -> None:
+        """Everything written so far came from more than the call may read now: no later request holds a line of it, whichever route wrote
+        it and whether or not its turn is over. The notes of the call stay for him, on screen and on disk."""
+        self._own.forget()
+        self._said.clear()
+        self.writer.forget()
+        for st in self.ts.values():
+            st.regen_avoid = ""
+        if self.follow is not None and self.follow.turn_id is not None:      # a follow card is written from the card on screen
+            self.follow.end("call_type")
+            self._follow_apply()
+            self.follow.forget()
+        self._kept, self.running = self._kept.plus(self.running), Running()
 
     @staticmethod
     def _line_out(st: TurnState) -> bool:
         return any("visible" in c.t for c in (st.fast, st.d_call) if c is not None)
 
+    def _same_card(self, st: TurnState) -> bool:
+        """An answer that was cut off can start again on its own card: nothing of it is on screen yet."""
+        return st.fast.tier == "F" and not self._line_out(st)
+
     def _answer_cut(self, st: TurnState) -> None:
         """Asks the question of an answer that a change of the call type cut off again, with what the new type may read."""
-        if st.fast.tier == "F" and not self._line_out(st):
+        if self._same_card(st):
             self._answer_again(st)
             return
         # The screen already shows (or, for an S, has selected) the old card under this turn's id: the new one needs an id of its own.
@@ -1634,7 +1655,8 @@ class Brain:
         """`control regenerate`: answer the question of the card on screen again, at once (the island's button, ⌥⌘R). The card-now
         path on a new `now-<n>` turn, for that turn's words rather than the latest ones; listening and the other turns' cards go
         on untouched. `lang` names the language of the new answer; with `reset` (AUTO) the dominant language is reset to it first.
-        `avoid` is the SAY line on screen: the new answer is a fresh variant, not the same text. One at a time: a regenerate while
+        With `avoid` (the SAY line on screen) the new answer is a fresh variant, not the same text: it is told the line this brain wrote
+        on that card under the present call type (`_said`), never one that only the app remembers. One at a time: a regenerate while
         the previous one's fast card is still streaming is ignored (`regenerate_busy`). `why`: not he asked for it."""
         t0 = time.time()
         if self.session is None or self.halted or self.closing:
@@ -1660,8 +1682,8 @@ class Brain:
         st.kind, st.addressee, st.card_now, st.card_now_t0 = "question", "me", True, t0
         st.lang = lang or (src.lang if src is not None else None)
         st.regen_of, st.regen_lang = of or None, lang
-        avoid = msg.get("avoid") if src is None or not src.outdated else None
-        st.regen_avoid = clip(avoid, CARD_FULL_CHARS) if isinstance(avoid, str) and avoid.strip() else ""
+        wrote, line = self._said.get(of, (None, ""))
+        st.regen_avoid = clip(line, CARD_FULL_CHARS) if msg.get("avoid") and wrote == self.call_type else ""
         st.turns_before = list(self.turns)
         if src is not None:
             st.me_hits = list(src.me_hits)
@@ -1674,7 +1696,12 @@ class Brain:
         self._lib_final(st)
         self._endpoint(st)
         if st.fast is None:            # nothing was launched (no lane free, a halt): nothing is in flight
-            self._regen = None
+            self._end_regen()
+
+    def _end_regen(self) -> None:
+        """The regenerate in flight brings no answer any more. The app's button waits for this."""
+        nid, self._regen = self._regen, None
+        if nid is not None:
             self.emitter.metric(nid, "regenerate_done", id=None)
 
     def reset_lang(self, msg: dict) -> bool:
@@ -2948,8 +2975,7 @@ class Brain:
         self.emitter.metric(st.turn_id, "statement_no_reply", id=probe.id)
 
     def _room_card_lines(self) -> list[tuple[str, str]]:
-        shown = self.ts.get(self._own.turn_id or "")
-        return [] if shown is not None and shown.outdated else self._own.visible_lines()
+        return self._own.visible_lines()
 
     async def _decide_d(self, st: TurnState) -> None:
         """Fire, confirm or skip the turn's D. With a bank hit whose verdict is still to come (`_verdict_src` names the call that
@@ -3228,10 +3254,16 @@ class Brain:
     def _own_card_line(self, call: Call, kind: str, text: str) -> None:
         """Remember the lines of the card on screen: what he would read aloud. S/F (and D's points after them) make one card
         in reading order, a follow card (C) is its own."""
+        if kind == "say":
+            self.wrote(call.turn_id, text)
         if call.tier in ("S", "F", "D"):
             self._own.add(call.turn_id, "orig", kind, text, new_say=(kind == "say" and call.tier in ("S", "F")))
         elif call.tier == "C":
             self._own.add(call.turn_id, call.id, kind, text)
+
+    def wrote(self, turn_id: str, say: str) -> None:
+        """A SAY line of this turn's card is on screen."""
+        self._said[turn_id] = (self.call_type, say)
 
     def _own_bank(self, st: TurnState) -> None:
         """A bank hit puts the bank entry's opener and points on the overlay (the P card) until the fast tier answers: they are
@@ -3245,6 +3277,7 @@ class Brain:
             return                      # the fast tier's card is already on screen
         opener, points = rec.get("opener"), [str(p) for p in rec.get("points", [])]
         if opener:
+            self.wrote(st.turn_id, str(opener))
             self._own.add(st.turn_id, "orig", "say", str(opener), new_say=True)
         for pt in points:
             self._own.add(st.turn_id, "orig", "point", pt)
@@ -3492,7 +3525,7 @@ class Brain:
         if not tid or (tid != self.latest_remote_turn and not self._regen_current(tid)):
             return
         st = self.ts.get(tid)
-        if st is None or st.retried_offline:
+        if st is None or st.retried_offline or not (self.auto_cards or st.card_now):     # it may have become a private call meanwhile
             return
         st.retried_offline = True
         self.emitter.metric(tid, "offline_retry")
@@ -3507,6 +3540,8 @@ class Brain:
         st.d_done = False
         st.verdict_sent = False
         self._endpoint(st)
+        if st.fast is None and st.turn_id == self._regen:
+            self._end_regen()
 
     # ------------------------------------------------------------------ live nudges (tier K; runtime/nudges.py)
     def _nudge_off(self, where: str, e: BaseException) -> None:
@@ -3757,8 +3792,9 @@ class Brain:
         if call.discarded or call.error is not None or call.stop_reason == "refusal":
             return
         if self.running.merge_lines(parse_lines(self._summary_lines(call))):
-            self.emitter.emit({"type": "actions", "items": list(self.running.actions)})
-            self.emitter.emit({"type": "summary", **self.running.lists()})
+            shown = self._kept.plus(self.running)
+            self.emitter.emit({"type": "actions", "items": list(shown.actions)})
+            self.emitter.emit({"type": "summary", **shown.lists()})
 
     # ------------------------------------------------------------------ F2: final summary (tier A) / stop
     def _write_summary(self, r: Running, *, note: str | None, n: int) -> Path | None:
@@ -3790,11 +3826,14 @@ class Brain:
             log.warning("final summary still running after %.0f s; closing with the draft on disk", timeout or 0)
 
     async def _run_final(self, n: int) -> None:
-        draft = self.running.copy()
+        # Notes of a call type that read more are on disk until the merge is done, and part of the result only when the merge is not whole.
+        # The model does not get them: it reads the whole transcript again, under the present type.
+        notes, kept = self.running.copy(), self._kept
+        draft = kept.plus(notes)
         self._write_summary(draft, note="final merge pending", n=n)    # on disk even if the merge never finishes
         reason: str | None = None
         final = draft
-        call = self._launch("A", "", "", final_tail(self._call_lang(), draft.as_lines()), list(self.turns), buffered=False)
+        call = self._launch("A", "", "", final_tail(self._call_lang(), notes.as_lines()), list(self.turns), buffered=False)
         if call is None:
             reason = "not started (halted, budget or rate limit)"
         else:
@@ -3811,15 +3850,18 @@ class Brain:
                 if got.is_empty():
                     reason = "empty answer"
                 else:
+                    mine, final = got, got
                     if call.stop_reason == "max_tokens":   # truncated: keep what the rolling pass had as well
-                        for kind, items in (("DECISION", draft.decisions), ("ACTION", draft.actions), ("OPEN", draft.open)):
-                            for x in items:
-                                got.add(kind, x)
-                    final = got
+                        mine = got.plus(Running(notes.decisions, notes.actions, notes.open))
+                        final = mine.plus(Running(kept.decisions, kept.actions, kept.open))
+                    if self._kept is not kept:             # the call type changed since: this was written from more
+                        self._kept = self._kept.plus(final)
+                    else:
+                        self.running = mine.copy()
+                        if final is got:
+                            self._kept = Running()
         note = None if reason is None else f"final merge unavailable ({reason}); rolling notes only"
         path = self._write_summary(final, note=note, n=n)
-        if reason is None:
-            self.running = final.copy()
         ev = {"type": "summary", **final.lists(), "final": reason is None, "conflicts": list(final.conflicts),
               "text": final.text, "path": str(path) if path else None}
         if reason is not None:

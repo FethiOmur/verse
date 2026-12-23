@@ -20,7 +20,7 @@ from verse_brain.runtime.fake import default_responder, lines_script
 from verse_brain.runtime.me import identity_only, is_wish, load_me, read_work_notes, without_wishes
 from verse_brain.runtime.memory_ask import MemoryAskRuntime
 from verse_brain.runtime.protocol import ListEmitter, parse_line
-from verse_brain.runtime.transport import Overloaded
+from verse_brain.runtime.transport import BadRequest, Offline, Overloaded
 
 CORE = """## WHO I AM
 [m001] Backend engineer who likes small services. | file:dana.md#L3
@@ -323,6 +323,101 @@ def test_a_failed_call_of_the_earlier_type_is_not_tried_again(tmp_path, profile)
     assert after and all(held(bytes_of(c.request), WISHES) == [] for c in after) and "OLD" not in text
 
 
+@pytest.mark.parametrize("cut_by", ["call_type", "answer_route"])
+@pytest.mark.parametrize("wait", [0, 0.05])
+def test_a_regenerate_that_is_cut_off_always_reports_its_end_once(tmp_path, profile, cut_by, wait):
+    """The app ignores the button until then. `wait` 0: cut before the request was even started."""
+    def responder(info):
+        script = slow(info)
+        if "CARD NOW" in info.tail:
+            script.first_byte_delay = 0.2
+        return script
+
+    async def pressed(b, t, em):
+        await turn(b, "r1", ASKED, kind="question")
+        await settle(b)
+        await b.handle({"type": "control", "action": "regenerate", "turn": "r1"})
+        await asyncio.sleep(wait)
+
+    async def go():
+        b, t, em, _ = make(tmp_path, responder=responder)
+        await start(b, session_dir(tmp_path, PACK, call_type="interview"), me=me_spec(profile), answer_route="classic")
+        await lib_ready(b)
+        await pressed(b, t, em)
+        await b.handle({"type": "control", "action": cut_by, "call_type": "work", "answer_route": "single"})
+        await settle(b)
+        return em
+
+    em = run(go())
+    # its details may be on screen already: then the brain asks again under an id of its own, which ends too
+    begun = [m["turn_id"] for m in em.of("metric", stage="regenerate")]
+    assert begun[0] == "now-1" and [m["turn_id"] for m in em.of("metric", stage="regenerate_done")] == begun
+
+
+@pytest.mark.parametrize("key, to, asked", [(False, "private", False), (True, "private", True), (False, "work", True)])
+def test_a_question_that_failed_offline_is_asked_again_only_where_cards_come_by_themselves(tmp_path, profile, key, to, asked):
+    down = [True]
+
+    def responder(info):
+        return Script(error=Offline("down")) if down[0] and info.route in ("F", "D") else slow(info)
+
+    async def failed(b, t, em):
+        await turn(b, "r1", ASKED, addressee="other" if key else "me", kind="question")
+        if key:
+            await b.handle({"type": "control", "action": "card_now"})
+        await settle(b)
+        assert b.pending_turn is not None
+
+    async def go():
+        b, t, em, n, calls = await change(tmp_path, profile, to, when=failed, responder=responder)
+        await settle(b)
+        b.offline = down[0] = False
+        b._retry_pending()
+        await settle(b)
+        return t.calls[calls:]
+
+    assert bool(run(go())) == asked
+
+
+@pytest.mark.parametrize("to, before", [("work", "interview"), ("interview", None)])
+def test_notes_of_a_type_that_read_more_go_into_no_later_request(tmp_path, profile, to, before):
+    notes = {"text": "DECISION: Ask for the Porto office first"}
+
+    def responder(info):
+        if info.tail.startswith("SUMMARIZE-INCREMENTAL"):
+            return lines_script(notes["text"])
+        if info.tail.startswith("SUMMARIZE-FINAL"):
+            return Script(error=BadRequest("no")) if notes.get("fails") else lines_script("SUMMARY: They met.\nDECISION: Meet on Monday")
+        return default_responder(info)
+
+    async def noted(b, t, em):
+        await turn(b, "r1", ASKED, kind="question")
+        await turn(b, "m1", "with a small service", speaker="me")
+        await settle(b)
+        assert b.running.decisions == ["Ask for the Porto office first"]
+
+    async def go(fails):
+        notes.update(text="DECISION: Ask for the Porto office first", fails=fails)
+        folder = tmp_path / str(fails)
+        folder.mkdir()
+        b, t, em, n, calls = await change(folder, profile, to, when=noted, before=before, responder=responder, summary_every_turns=2)
+        notes["text"] = "ACTION: Dana — send the plan"
+        await turn(b, "r2", "and who looks after the billing service today?", kind="question")
+        await turn(b, "m2", "a colleague of mine", speaker="me")
+        await settle(b)
+        live = em.of("summary")[-1]
+        await b.summarize()
+        return b, t.calls[calls:], live, (b.session.path / "summary.md").read_text()
+
+    for fails in (False, True):
+        b, after, live, text = run(go(fails))
+        asked = [c for c in after if c.tail.startswith("SUMMARIZE")]
+        assert len(asked) == 2 and all(("Porto office" in c.tail) == (to == "interview") for c in asked)
+        assert "ACTION: Dana — send the plan" in asked[1].tail
+        assert live["decisions"] == ["Ask for the Porto office first"] and live["actions"] == ["Dana — send the plan"], "he still sees them"
+        assert ("Porto office" in text) == fails and ("Meet on Monday" in text) != fails       # on disk until a merge takes their place
+
+
 def test_a_type_reads_more_only_when_the_other_misses_something():
     kinds = list(LOADS)
     more = {(a, b) for a in kinds for b in kinds if reads_more(a, b)}
@@ -444,14 +539,16 @@ def test_an_amount_is_left_out_under_every_identity_label(value):
 
 
 @pytest.mark.parametrize("label", ["Contract", "Current job"])
-@pytest.mark.parametrize("value", ["permanent, 2000", "permanent, 1950-2050", "permanent, 430", "up to 95"])
-def test_a_bare_number_in_the_contract_or_the_job_is_left_out(label, value):
+@pytest.mark.parametrize("value", ["permanent, 2000", "permanent, 1950-2050", "permanent, 430", "up to 95", "9 an hour", "permanent, 5", "B2B, level 3",
+                                   "since 2000 net", "since 1950 a month", "since 2000 al mese", "since 2018, 7 a day", "permanent since 04/2023",
+                                   "from 2023-04-01", "since 2018-2020", "since 2000.50", "since 2000k", "1950 aylık", "2000 brüt, 2018'den beri"])
+def test_any_number_but_a_plain_year_in_the_contract_or_the_job_is_left_out(label, value):
     assert label not in identity_only(f"## WHO I AM\n[m002] {label}: {value} | alex-rivera:2026-10-16\n")
 
 
-@pytest.mark.parametrize("value", ["permanent since 04/2023", "permanent since 2023", "since March 2023", "from 2023-04-01", "2023'ten beri", "Level 3 engineer, B2B",
-                                   ".NET engineer since 2018"])
-def test_a_date_in_the_contract_or_the_job_stays(value):
+@pytest.mark.parametrize("value", ["permanent since 2023", "since March 2023", "2023'ten beri", "2018'den beri", "dal 2019", ".NET engineer since 2018",
+                                   "Engineer at Larkspur Health"])
+def test_a_plain_year_in_the_contract_or_the_job_stays(value):
     for label in ("Contract", "Current job"):
         assert value in identity_only(f"## WHO I AM\n[m002] {label}: {value} | alex-rivera:2026-10-16\n")
 
@@ -463,13 +560,17 @@ def test_an_identity_line_without_an_amount_stays(value):
     assert value in identity_only(core) and value in without_wishes(core)
 
 
-@pytest.mark.parametrize("line", ["3.100 euro al mese", "61.000 all'anno", "61 mila annui", "aylık 3.100 euro", "yıllık 61 bin", "Contratto da 61k/anno", "EUR3100 al mese"])
+@pytest.mark.parametrize("line", ["3.100 euro al mese", "61.000 all'anno", "61 mila annui", "aylık 3.100 euro", "yıllık 61 bin", "Contratto da 61k/anno", "EUR3100 al mese",
+                                  # by the day and by the hour, and the currency against the number
+                                  "430 al giorno", "430€ al giorno", "EUR430/giorno", "95 all'ora", "95EUR all'ora", "430 euro giornalieri", "günlük 430",
+                                  "günlük 430TL", "saatlik ₺950", "saati 95 TL", "430TL/gün", "95TL saatlik", "430TRY a day", "CHF95/h", "EUR61000 yearly"])
 def test_pay_periods_in_italian_and_turkish_are_recognised(line):
     assert is_wish(line)
 
 
 @pytest.mark.parametrize("line", ["Payments service, 41,000 payments a month", "Raised $125K for a start-up", "The crawl cost 7.20 euros", "Cut latency from 130 ms to 80 ms",
-                                  "The application serves 12,000 monthly users", "Speaks Italian B1", "12 aylık bir proje", "Elaborava 41.000 pagamenti al mese"])
+                                  "The application serves 12,000 monthly users", "Speaks Italian B1", "12 aylık bir proje", "Elaborava 41.000 pagamenti al mese",
+                                  "günlük 430 ödeme işliyor", "saatlik 95 istek", "ogni giorno 300 ordini", "100 km/h on a track"])
 def test_ordinary_career_lines_stay(line):
     assert not is_wish(line)
 

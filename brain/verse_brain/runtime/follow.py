@@ -1046,6 +1046,12 @@ class FollowMachine:
         self._log("follow_state", state="ended", reason=reason, mode=self.mode, c_calls=self.c_count)
 
     # -------------------------------------------------------------------------------------------------- output
+    def forget(self) -> None:
+        """The call may no longer read what the card was written from: its lines go, and nothing is followed until the next question."""
+        self._stale_turns.update(self.turn_order)
+        self._reset()
+        self.turn_id = None
+
     def drain(self) -> list[Effect]:
         fx, self._fx = self._fx, []
         return fx
