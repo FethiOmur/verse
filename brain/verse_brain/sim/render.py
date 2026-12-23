@@ -9,7 +9,8 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 
-from ..prep.model import PRICES, Usage, spend_usd
+from ..models import model_of, rounded, spend_usd
+from ..prep.model import Usage
 from . import delivery
 from .checks import check_lines
 from .templates.styles import CSS
@@ -96,12 +97,13 @@ def _usage(usage: dict, model: str) -> dict:
               cache_read=int(usage.get("cache_read_input_tokens", 0) or 0),
               cache_write=int(usage.get("cache_creation_input_tokens", 0) or 0))
     out = u.as_dict()
-    out["cost_usd"] = round(spend_usd(model, u), 6) if model in PRICES else None
+    out["cost_usd"] = rounded(spend_usd(model, u))
     return out
 
 
 def assemble(sim: dict, results: dict, grades: dict | None, *, error: str | None, usage: dict,
-             model: str = "claude-sonnet-5-5") -> dict:
+             model: str | None = None) -> dict:
+    model = model or model_of("grade")
     lang = sim.get("lang", "en")
     planned = {q["id"]: q for q in sim.get("questions", [])}
     evidence = {e["id"]: e for e in sim.get("evidence", [])}

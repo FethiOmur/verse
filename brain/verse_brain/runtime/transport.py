@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import AsyncIterator, Protocol
 
 from ..apiroute import CONTENT
-from .settings import HAIKU, SONNET
+from ..models import model_of, models_in_use
 
 
 class TransportError(Exception):
@@ -68,6 +68,7 @@ class Ev:
     text: str = ""
     stop_reason: str | None = None
     usage: dict = field(default_factory=dict)
+    model: str | None = None      # on `start` and `stop`: the model that answered (a server-side fallback is another one)
 
 
 class CallStream(Protocol):
@@ -158,6 +159,18 @@ def map_sdk_error(e: BaseException) -> TransportError:
 THINKING_BLOCKS = ("thinking", "redacted_thinking")
 
 
+def served_model(ev) -> str | None:
+    """The model a parsed SDK event names as the writer: `message_start`, or the `fallback` block that marks a switch in mid-answer."""
+    et = getattr(ev, "type", None)
+    if et == "message_start":
+        return getattr(ev.message, "model", None)
+    block = getattr(ev, "content_block", None) if et == "content_block_start" else None
+    if getattr(block, "type", None) == "fallback":
+        to = getattr(block, "to", None)
+        return to.get("model") if isinstance(to, dict) else getattr(to, "model", None)
+    return None
+
+
 class StreamTap:
     """What apiroute.RoutedStream's idle limit reads from one SDK stream: `activity` counts every event the server sent (the
     SDK drops `ping` events before its iterator yields them, so `attach` taps its raw event iterator, best effort, to count
@@ -233,14 +246,16 @@ class _SdkStream:
     async def __aiter__(self):
         usage: dict = {}
         stop_reason = None
+        model = None
         try:
             async for ev in self._stream:
                 if self._tap.saw(ev) and self._marks:
                     yield Ev(CONTENT)
                 et = ev.type
+                model = served_model(ev) or model
                 if et == "message_start":
                     usage = _int_usage(ev.message.usage)
-                    yield Ev("start", usage=dict(usage))
+                    yield Ev("start", usage=dict(usage), model=model)
                 elif et == "content_block_delta":
                     d = ev.delta
                     if getattr(d, "type", None) == "text_delta":
@@ -252,7 +267,7 @@ class _SdkStream:
             if self._closed:
                 return
             raise map_sdk_error(e) from None
-        yield Ev("stop", stop_reason=stop_reason, usage=usage)
+        yield Ev("stop", stop_reason=stop_reason, usage=usage, model=model)
 
     async def aclose(self) -> None:
         if not self._closed:
@@ -291,13 +306,13 @@ class AnthropicTransport:
         self._clients: dict[tuple[str, str, int], object] = {}
         for target, (key, url) in creds.targets().items():
             connect = PROXY_CONNECT_TIMEOUT_S if target == PROXY and creds.has_fallback else 10.0
-            for model in (HAIKU, SONNET):
+            for model in models_in_use():
                 for lane in range(lanes):
                     http = anthropic.DefaultAsyncHttpxClient(
                         http2=True,
                         limits=httpx2.Limits(max_connections=4, max_keepalive_connections=4, keepalive_expiry=300),
                     )
-                    timeout = anthropic.Timeout(60.0 if model == SONNET else 30.0, connect=connect)
+                    timeout = anthropic.Timeout(60.0 if model == model_of("answer") else 30.0, connect=connect)
                     self._http[(target, model, lane)] = http
                     self._clients[(target, model, lane)] = anthropic.AsyncAnthropic(
                         api_key=key, base_url=url, http_client=http, max_retries=0, timeout=timeout)
@@ -315,9 +330,9 @@ class AnthropicTransport:
         except Exception:  # noqa: BLE001
             return set()
 
-    def _messages(self, target: str, route: str, model: str, lane: int):
-        c = self._clients[(target, model, lane)]
-        return c.beta.messages if route == "D" else c.messages
+    def _messages(self, target: str, request: dict, lane: int):
+        c = self._clients[(target, request["model"], lane)]
+        return c.beta.messages if request.get("betas") else c.messages
 
     async def _open(self, target: str, route: str, request: dict, lane: int) -> CallStream:
         from ..apiroute import PROXY
@@ -325,7 +340,7 @@ class AnthropicTransport:
         model = request["model"]
         before = self._conn_ids(target, model, lane)
         try:
-            raw = await self._messages(target, route, model, lane).with_raw_response.create(**request, stream=True)
+            raw = await self._messages(target, request, lane).with_raw_response.create(**request, stream=True)
             after = self._conn_ids(target, model, lane)
             new = bool(after - before) if (before or after) else None
             sdk_stream = await raw.parse()
@@ -360,9 +375,8 @@ class AnthropicTransport:
         return any(rs.racing for rs in self._racing.get(id(request), ()))
 
     async def _create(self, target: str, route: str, request: dict, lane: int) -> tuple[dict, dict, str | None]:
-        model = request["model"]
         try:
-            raw = await self._messages(target, route, model, lane).with_raw_response.create(**request)
+            raw = await self._messages(target, request, lane).with_raw_response.create(**request)
             msg = await raw.parse()
         except Exception as e:  # noqa: BLE001
             raise map_sdk_error(e) from None

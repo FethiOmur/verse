@@ -5,9 +5,9 @@
         [--max-searches 8] [--voice-profile PATH|--no-voice] [--fake]
 
 Stages (docs/specs/2026-10-15-verse-prep-from-conversation-design.md):
- 1. extract   Sonnet reads the thread: people, company, role, what they want, the meeting's purpose, open questions,
+ 1. extract   a model reads the thread: people, company, role, what they want, the meeting's purpose, open questions,
               promises, what the owner already said. Quotes must really be in the thread; names must appear in the inputs.
- 2. research  Sonnet with the Anthropic web_search (at most 8) and web_fetch (at most 5, the company site) tools. It sees
+ 2. research  a model with the Anthropic web_search (at most 8) and web_fetch (at most 5, the company site) tools. It sees
               the public-facing fields only (no rates, no thread text). A fact is "sourced" when its URL is a page the tools
               really returned and, for a fetched page, its evidence quote is on that page; entity/headquarters facts cannot
               rest on social or review pages. Anything else is "unverified"; the model's own inferences go to a separate
@@ -40,7 +40,8 @@ from .conversation_model import (DEFAULT_MAX_FETCHES, DEFAULT_MAX_SEARCHES, SEAR
                                  FakeConversationModel, Page, ResearchOutput, describe_error)
 from .conversation_prompt import EXTRACT_SYSTEM, RESEARCH_SYSTEM, extract_user, research_user
 from .keychain import KeychainError, read_api_key, redact
-from .model import PREP_MODEL, PRICES, ModelOutput, PrepError, Usage, spend_usd
+from ..models import ROLES, model_of
+from .model import PRICES, ModelOutput, PrepError, Usage, spend_usd
 from .pipeline import build_async
 from .sim import slugify
 from .sources import MIN_QUOTE_CHARS, norm, numbers_supported
@@ -492,7 +493,7 @@ def render_research_md(ex: dict, facts: list[Fact], gaps: list[str], research: R
 class FakeConversationPrepModel:
     """Offline stand-in for the meeting-prep call (`--fake`): quotes lines of the prep note, so every block grounds."""
 
-    model = PREP_MODEL
+    model = model_of("prep")
 
     async def generate(self, system: str, user: str, max_tokens: int) -> ModelOutput:
         lang = (re.search(r"\((\w{2,3})\)", user) or [None, "en"])[1]
@@ -534,7 +535,7 @@ class FakeConversationPrepModel:
 
 
 def _usd(model: str, u: Usage) -> float:
-    return spend_usd(model, u) if model in PRICES else 0.0
+    return (spend_usd(model, u) or 0.0) if model in PRICES else 0.0
 
 
 async def run_async(
@@ -560,7 +561,8 @@ async def run_async(
     warnings: list[str] = []
 
     log("extract: reading the conversation")
-    ex_out = await model.extract(EXTRACT_SYSTEM, extract_user(owner, thread, posting, posting_url, company_url, note), 8000)
+    ex_out = await model.extract(EXTRACT_SYSTEM, extract_user(owner, thread, posting, posting_url, company_url, note),
+                                 ROLES["extract"].max_tokens)
     if ex_out.stop_reason == "max_tokens":
         raise ConversationError("the extraction was cut off (max_tokens)")
     ex = parse_extract(ex_out.text, "\n".join(x for x in (thread, posting, note) if x), warnings)
@@ -571,7 +573,8 @@ async def run_async(
 
     log(f"research: web search (at most {max_searches}) and page fetch (at most {max_fetches})")
     rs = await model.research(RESEARCH_SYSTEM.format(max_uses=max_searches, max_fetches=max_fetches),
-                              research_user(ex, company_url, (posting or "")[:3000] or None), max_searches, max_fetches, 16000)
+                              research_user(ex, company_url, (posting or "")[:3000] or None), max_searches, max_fetches,
+                              ROLES["research"].max_tokens)
     raw_facts, infers, gaps = parse_facts(rs.text)
     facts = verify_facts(raw_facts, rs, (langs or ["en"])[0])
     sourced = sum(f.status == "sourced" for f in facts)
@@ -597,8 +600,8 @@ async def run_async(
     (work / "thread.md").write_text(render_thread_md(thread, posting, posting_url, now), encoding="utf-8")
 
     cost = {
-        "extract": round(_usd(model.model, ex_out.usage), 6),
-        "research_tokens": round(_usd(model.model, rs.usage), 6),
+        "extract": round(_usd(ex_out.model or model.model, ex_out.usage), 6),
+        "research_tokens": round(_usd(rs.model or model.model, rs.usage), 6),
         "searches": 0.0 if getattr(model, "free", False) else round(rs.searches * SEARCH_USD, 6),
     }
     cost["total"] = round(sum(cost.values()), 6)
@@ -676,7 +679,7 @@ def conversation_main(argv: list[str], default_out: Path) -> int:
     ap.add_argument("--max-questions", type=int, default=40, help="answer-bank size; 80 hit the 64k output limit and cost twice as much")
     ap.add_argument("--max-searches", type=int, default=DEFAULT_MAX_SEARCHES)
     ap.add_argument("--max-fetches", type=int, default=DEFAULT_MAX_FETCHES, help="page fetches (company site); 0 turns fetch off")
-    ap.add_argument("--budget-usd", type=float, default=1.0, help="sizes max_tokens of the meeting-prep call; no spend cap")
+    ap.add_argument("--budget-usd", type=float, default=2.0, help="sizes max_tokens of the meeting-prep call; no spend cap")
     ap.add_argument("--voice-profile", type=Path, default=DEFAULT_VOICE_PATH)
     ap.add_argument("--no-voice", action="store_true")
     ap.add_argument("--fake", action="store_true", help="offline: canned extraction, research and prep; no key, no network")
@@ -704,7 +707,7 @@ def conversation_main(argv: list[str], default_out: Path) -> int:
             model, prep_model, vault = FakeConversationModel(), FakeConversationPrepModel(), None
         else:
             key = read_api_key()  # only to scrub error text; the model client reads its own copy
-            model = prep_model = AnthropicConversationModel(key, PREP_MODEL, progress=True)
+            model = prep_model = AnthropicConversationModel(key, progress=True)
             vault = None if a.no_vault else make_vault(a.vault, audience=a.vault_audience)
 
         async def go():

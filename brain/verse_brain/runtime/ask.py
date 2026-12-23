@@ -9,7 +9,7 @@ brain: that process is latency-critical. One process serves one session's panel.
 - Prompt layout: frozen `system` -> messages[0] user = [grounding (cache_control)] + [question 1] -> answer 1 -> question 2 ... plus the
   top-level automatic `cache_control` (two breakpoints). History = the last `ASK_HISTORY_PAIRS` Q/A pairs after the last `reset` of
   `chat.jsonl`; older pairs drop from the front, which only invalidates the history after the grounding block. A request that
-  would not fit the model's context window (settings.ASK_CONTEXT_WINDOW minus max_tokens minus a margin) drops more of its
+  would not fit the model's context window (settings.ASK_WINDOW_TOKENS minus max_tokens minus a margin) drops more of its
   oldest pairs; the grounding block and the question are never cut.
 - Long meetings: the grounding block is counted once at `ask_start` (free `count_tokens`). Up to `ASK_CONTEXT_MAX_TOKENS`: full
   mode. Above: chunked mode. The cached block then holds a TRANSCRIPT INDEX and each question carries TRANSCRIPT EXCERPTS, chunks of
@@ -39,12 +39,13 @@ from .. import extensions
 from ..apiroute import CONTENT
 from ..owner import OWNER
 from ..prep.keychain import read_api_key
-from ..prep.model import PRICES, PREP_MODEL, Usage, spend_usd
+from ..models import rounded, spend_usd
+from ..prep.model import Usage
 from ..prep.voice import strip_voice
 from .me import load_me, priorities_first
 from .protocol import ASK_MODELS, Emitter
 from .settings import ASK_CONTEXT_MAX_TOKENS, ASK_EXCERPT_TOKENS, ASK_HISTORY_PAIRS, ask_input_budget, ask_params
-from .transport import StreamTap, TransportError, map_sdk_error
+from .transport import StreamTap, TransportError, map_sdk_error, served_model
 
 log = logging.getLogger("verse.runtime.ask")
 
@@ -397,6 +398,7 @@ class AnthropicAskClient:
         ns = client.beta.messages if request.get("betas") else client.messages
         usage: dict = {}
         stop_reason = None
+        model = None
         try:
             async with ns.stream(**request) as s:
                 if tap is not None:
@@ -405,9 +407,10 @@ class AnthropicAskClient:
                     if tap is not None and tap.saw(ev):   # tapped = read by apiroute.RoutedStream: mark the race's milestone
                         yield AskEv(CONTENT)
                     et = ev.type
+                    model = served_model(ev) or model
                     if et == "message_start":
                         usage = _int_usage(ev.message.usage)
-                        yield AskEv("start", usage=dict(usage), model=getattr(ev.message, "model", None))
+                        yield AskEv("start", usage=dict(usage), model=model)
                     elif et == "content_block_delta":
                         d = ev.delta
                         if getattr(d, "type", None) == "text_delta":
@@ -419,7 +422,7 @@ class AnthropicAskClient:
             raise
         except Exception as e:  # noqa: BLE001
             raise map_sdk_error(e) from None
-        yield AskEv("stop", stop_reason=stop_reason, usage=usage)
+        yield AskEv("stop", stop_reason=stop_reason, usage=usage, model=model)
 
     async def count_tokens(self, model: str, system: list[dict], messages: list[dict]) -> int:
         from ..apiroute import call_routed
@@ -662,11 +665,11 @@ class AskRuntime:
             return ""
 
     async def _count(self, grounding: str) -> int:
-        """Tokens of the full grounding block, counted once on Sonnet (free). If the count fails, a conservative estimate."""
+        """Tokens of the full grounding block, counted once on the chat's model (free). If the count fails, a conservative estimate."""
         system = [{"type": "text", "text": system_text(self.owner)}]
         messages = [{"role": "user", "content": [{"type": "text", "text": grounding}]}]
         try:
-            return await asyncio.wait_for(self.client.count_tokens(PREP_MODEL, system, messages), self.count_timeout)
+            return await asyncio.wait_for(self.client.count_tokens(ask_params(self.model_key)["model"], system, messages), self.count_timeout)
         except Exception as e:  # noqa: BLE001 - includes the timeout
             log.warning("count_tokens failed (%s); estimating", type(e).__name__)
             return math.ceil(len(grounding) / 3)
@@ -777,6 +780,7 @@ class AskRuntime:
                 elif ev.kind == "stop":
                     stop_reason = ev.stop_reason
                     usage = dict(ev.usage) or usage
+                    model_used = ev.model or model_used
         except asyncio.CancelledError:
             if not self._cancelled:
                 raise
@@ -812,8 +816,7 @@ class AskRuntime:
         u = usage_of(usage)
         if estimated:
             u.output = math.ceil(len(answer) / 4)       # characters / 4: the stream did not report its final usage
-        price_model = model_used if model_used in PRICES else asked_model
-        cost = round(spend_usd(price_model, u), 6)
+        cost = rounded(spend_usd(model_used, u))
         ms_total = round((time.monotonic() - t0) * 1000)
         cites = extract_citations(answer, self.stamps)
         self._append_chat({"type": "a", "id": a_id, "q": q_id, "t": now_iso(), "text": answer, "model": model_used,

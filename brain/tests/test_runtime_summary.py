@@ -13,7 +13,8 @@ from test_runtime_helpers import (DEEP_OK, FAST_OK, exchange, final_calls, lines
 from verse_brain.prep.model import Usage, spend_usd
 from verse_brain.runtime.fake import Script
 from verse_brain.runtime.prompt import bp2_index
-from verse_brain.runtime.settings import HAIKU, SONNET, route_params, tuple_of
+from verse_brain.models import HAIKU, SONNET_5_5 as SONNET
+from verse_brain.runtime.settings import route_params, tuple_of
 from verse_brain.runtime.summary import Running, norm, parse_line, render_markdown
 from verse_brain.runtime.transport import BadRequest
 

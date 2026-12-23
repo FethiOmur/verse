@@ -1,4 +1,4 @@
-"""Grading: one Sonnet call over the sim pack and the transcript -> `grades.json`.
+"""Grading: one model call over the sim pack and the transcript -> `grades.json`.
 
 The model's output is data, never trusted: parsing is defensive, ids are checked against `sim.json`, and every
 better-answer sentence that contains a number is kept only if each number appears in the text of an evidence item the
@@ -13,10 +13,9 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from ..runtime.settings import SONNET, route_params
+from ..models import request_params
 from ..runtime.transport import Offline, Overloaded, RateLimited, TransportError
 
-MAX_TOKENS = 8000
 RETRY_DELAY_S = 2.0          # one retry after a rate-limit / overload / offline error
 EPHEMERAL = {"type": "ephemeral"}
 
@@ -117,9 +116,8 @@ def _tail(sim: dict) -> str:
     return tail
 
 
-def build_request(pack: str, sim: dict, results: dict, model: str = SONNET) -> dict:
-    req = route_params("D", max_tokens=MAX_TOKENS)
-    req["model"] = model
+def build_request(pack: str, sim: dict, results: dict) -> dict:
+    req = request_params("grade")
     req["system"] = [{"type": "text", "text": SYSTEM}]
     req["messages"] = [{"role": "user", "content": [
         {"type": "text", "text": "INTERVIEW PACK\n\n" + pack + "\n", "cache_control": dict(EPHEMERAL)},
@@ -224,6 +222,7 @@ class GradeOutcome:
     grades: dict | None
     usage: dict = field(default_factory=dict)
     error: str | None = None
+    model: str = ""          # the model that answered (its price)
 
 
 def _add_usage(total: dict, u: dict) -> None:
@@ -232,39 +231,42 @@ def _add_usage(total: dict, u: dict) -> None:
             total[k] = total.get(k, 0) + v
 
 
-async def _one_call(transport, request: dict) -> tuple[str, dict]:
+async def _one_call(transport, request: dict) -> tuple[str, dict, str]:
     stream = await transport.open_stream("D", request, 0)
     text: list[str] = []
     usage: dict = {}
+    model = request["model"]
     try:
         async for ev in stream:
+            model = ev.model or model
             if ev.kind == "text":
                 text.append(ev.text)
             elif ev.kind == "stop":
                 usage = dict(ev.usage)
     finally:
         await stream.aclose()
-    return "".join(text), usage
+    return "".join(text), usage, model
 
 
-async def grade_session(sim: dict, results: dict, pack: str, transport, model: str = SONNET) -> GradeOutcome:
+async def grade_session(sim: dict, results: dict, pack: str, transport) -> GradeOutcome:
     """Up to two attempts: a retry after a transient transport error, or after output that does not parse."""
-    request = build_request(pack, sim, results, model)
+    request = build_request(pack, sim, results)
+    model = request["model"]
     usage: dict = {}
     error = "no attempt"
     for attempt in range(2):
         try:
-            raw, u = await _one_call(transport, request)
+            raw, u, model = await _one_call(transport, request)
         except (RateLimited, Overloaded, Offline) as e:
             error = f"{e.kind}: {e}"
             if attempt == 0:
                 await asyncio.sleep(min(e.retry_after if e.retry_after is not None else RETRY_DELAY_S, 8.0))
             continue
         except TransportError as e:
-            return GradeOutcome(None, usage, f"{e.kind}: {e}")
+            return GradeOutcome(None, usage, f"{e.kind}: {e}", model)
         _add_usage(usage, u)
         grades = parse_grades(raw, sim)
         if grades is not None:
-            return GradeOutcome(grades, usage, None)
+            return GradeOutcome(grades, usage, None, model)
         error = "the model's output held no usable grading object"
-    return GradeOutcome(None, usage, error)
+    return GradeOutcome(None, usage, error, model)

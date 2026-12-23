@@ -25,6 +25,7 @@ from verse_brain.runtime.ask import AskScript, FakeAskClient, make_client, words
 from verse_brain.runtime.memory_ask import (MEMORY_SYSTEM_TEMPLATE, MemoryAskRuntime, catalog_line, load_memory_history,
                                             memory_system_text, render_catalog)
 from verse_brain.runtime.protocol import ListEmitter, parse_line
+from verse_brain.models import model_of
 from verse_brain.runtime.settings import MEMORY_CATALOG_MAX, MEMORY_HISTORY_PAIRS
 from verse_brain.runtime.transport import CreditExhausted, Offline, RateLimited
 
@@ -133,7 +134,7 @@ def test_cached_block_is_the_catalog_and_byte_identical(idx, tmp_path):
     st = em.of("status")
     assert [s["state"] for s in st] == ["warming", "ready"]
     assert st[1]["context"] == {"tokens": rt.tokens, "mode": "memory", "sessions": 5, "history": 0}
-    assert c.counts and c.counts[0][0] == "claude-sonnet-5-5"          # the free count, on Sonnet
+    assert c.counts and c.counts[0][0] == model_of("ask")          # the free count, on the model that answers
 
 
 def test_profile_block_follows_the_catalog(idx, tmp_path):
@@ -368,7 +369,7 @@ def test_delta_then_done_order(idx, tmp_path):
     assert kinds[:2] == ["status", "status"] and all(k == "ask_delta" for k in kinds[2:i_done]) and kinds[2:i_done]
     done = em.of("ask_done")[0]
     assert done["id"] == "a4" and done["q"] == "q4" and done["stop_reason"] == "end_turn" and done["cost_estimated"] is False
-    assert done["cost_usd"] == round((412 * 2.0 + 388 * 10.0 + 31240 * 0.20) / 1e6, 6)
+    assert done["cost_usd"] == round((412 * 2.0 + 388 * 10.0 + 31240 * 0.10) / 1e6, 6)
     assert list(done) == ["type", "id", "q", "model", "usage", "cost_usd", "ms_first_token", "ms_total", "citations", "stop_reason",
                           "cost_estimated", "excerpt_tokens"]
 

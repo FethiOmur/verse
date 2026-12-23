@@ -27,7 +27,8 @@ from typing import TYPE_CHECKING, Callable
 from .conflicts import apply_conflicts
 from .git_digest import Commit, GitError, read_commits
 from .ground import Grounded, do_not_say, fixed_positions, ground
-from .model import MAX_OUTPUT_TOKENS, PREP_MODEL, PRICES, ModelOutput, PrepError, PrepModel, Usage, spend_usd
+from ..models import ROLES
+from .model import MAX_OUTPUT_TOKENS, PRICES, ModelOutput, PrepError, PrepModel, Usage, spend_usd
 from .nudges import FILE_NAME as NUDGES_FILE, model_lines, model_note, parse_nudges, render_jsonl, write_nudges
 from .pack import TOKEN_CAP, fit_pack, heading_entry_ids
 from .parse import parse_output
@@ -42,7 +43,7 @@ if TYPE_CHECKING:
     from .note import Note, NotePack, Problem
 
 MAX_PREP_NOTE_CHARS = 250_000  # long notes run in sections (sections.py); beyond this the note must be split by hand
-GEN_EFFORT = "medium"  # bank writing does not need "high"; high effort spent ~56k of 64k output tokens on thinking
+GEN_EFFORT = ROLES["prep"].effort
 RETRY_EFFORT = "low"
 MIN_CALL_TOKENS = 4_000
 BASE_CALL_TOKENS = 12_000  # room for the facts, the glossary and some thinking
@@ -192,7 +193,7 @@ class _Spend:
 
     def add(self, u: Usage) -> float:
         _add_usage(self.usage, u)
-        cost = spend_usd(self.model_name, u)
+        cost = spend_usd(self.model_name, u) or 0.0
         self.usd += cost
         self.max_output = max(self.max_output, u.output)
         return cost
@@ -390,7 +391,7 @@ def build(
     model: PrepModel | None = None, vault: Vault | None = None, budget_usd: float = 1.0,
     now: datetime | None = None, session_id: str | None = None, voice_path: Path | None = None,
 ) -> Path:
-    """Build a session folder and return its path. Without `model`, a real Sonnet client is created from the
+    """Build a session folder and return its path. Without `model`, a real client is created from the
     Keychain key (service `verse-anthropic`). `voice_path`: a voice profile (prep/voice.py) whose section is appended
     to the pack when the file exists; None builds the pack without one."""
     from .keychain import read_api_key
@@ -400,7 +401,7 @@ def build(
         own = None
         m = model
         if m is None:
-            own = m = AnthropicPrepModel(read_api_key(), PREP_MODEL, progress=True)
+            own = m = AnthropicPrepModel(read_api_key(), progress=True)
         try:
             return await build_async(prep_note, repos, langs, out, max_questions, model=m, vault=vault,
                                      budget_usd=budget_usd, now=now, session_id=session_id, voice_path=voice_path)

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from verse_brain.runtime.fake import FakeTransport, Script
-from verse_brain.runtime.settings import SONNET
+from verse_brain.models import SONNET_5_5 as SONNET
 from verse_brain.runtime.transport import Overloaded
 from verse_brain.sim import delivery, grade, render
 from verse_brain.sim.report import build_report
@@ -145,7 +145,7 @@ def test_parse_grades_defensive():
 
 def test_grade_request_shape():
     pack = (FIX / "sim_pack.md").read_text()
-    req = grade.build_request(pack, SIM, RESULTS, SONNET)
+    req = grade.build_request(pack, SIM, RESULTS)
     assert req["model"] == SONNET
     assert req["max_tokens"] >= 4000
     blocks = req["messages"][0]["content"]

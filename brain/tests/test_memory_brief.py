@@ -22,6 +22,7 @@ from verse_brain.memory.brief import (BRIEF_SYSTEM_TEMPLATE, PROBES, SECTIONS, B
 from verse_brain.memory.index import MemoryIndex
 from verse_brain.runtime.ask import AskScript, FakeAskClient, words_script
 from verse_brain.runtime.protocol import ListEmitter
+from verse_brain.models import model_of
 from verse_brain.runtime.settings import BRIEF_EXCERPT_TOKENS, BRIEF_MAX_TOKENS, BRIEF_PACK_CHARS, brief_params
 from verse_brain.runtime.transport import Offline
 
@@ -93,9 +94,9 @@ def test_system_prompt_golden_and_variables():
     assert set(re.findall(r"\{\w+\}", BRIEF_SYSTEM_TEMPLATE)) == {"{owner}", "{OWNER}", "{name}", "{lang}"}
 
 
-def test_brief_params_are_sonnet_with_a_short_cap():
+def test_brief_params_keep_effort_low_and_a_short_cap():
     p = brief_params()
-    assert p["model"] == "claude-sonnet-5-5" and p["max_tokens"] == BRIEF_MAX_TOKENS == 1500
+    assert p["model"] == model_of("brief") and p["max_tokens"] == BRIEF_MAX_TOKENS <= 4_000 and p["output_config"] == {"effort": "low"}
     assert BRIEF_EXCERPT_TOKENS == 18_000 and BRIEF_PACK_CHARS == 2_400
     assert brief_params() is not brief_params()
 
@@ -116,12 +117,12 @@ def test_brief_run_writes_json_md_and_events(idx, tmp_path):
     done = em.of("brief_done")[0]
     assert done["path"] == msg["out"] and done["dropped_uncited"] == 2 and done["points"] == 5 + 2 + 1
     assert set(done) == {"type", "path", "cost_usd", "usage", "points", "dropped_uncited", "ms_total"}
-    assert done["cost_usd"] == round((412 * 2.0 + 388 * 10.0 + 31240 * 0.20) / 1e6, 6)
+    assert done["cost_usd"] == round((412 * 2.0 + 388 * 10.0 + 31240 * 0.10) / 1e6, 6)
 
     brief = json.loads(Path(msg["out"]).read_text(encoding="utf-8"))
     assert Path(msg["session_out"], "brief.json").read_text(encoding="utf-8") == Path(msg["out"]).read_text(encoding="utf-8")
     assert brief["version"] == 1 and brief["entity"] == "e-3k9xq2ma" and brief["name"] == "Marta Velin" and brief["lang"] == "en"
-    assert brief["model"] == "claude-sonnet-5-5" and brief["for_session"] == "halden-weekly"
+    assert brief["model"] == model_of("brief") and brief["for_session"] == "halden-weekly"
     assert brief["newest_session"] == "halden-pilot-review" and brief["dropped_uncited"] == 2
     assert [s["name"] for s in brief["sessions"]] == SESSIONS
     assert brief["sessions"][0] == {"name": "halden-pilot-review", "key": keys["halden-pilot-review"], "title": "Halden Pilot Review",
@@ -148,7 +149,7 @@ def test_the_request(idx, tmp_path):
     db, keys = idx
     rt, em, c = run_brief(start_msg(db, tmp_path), reply_text(keys))
     req = c.requests[0]
-    assert req["model"] == "claude-sonnet-5-5" and req["max_tokens"] == 1500 and "cache_control" not in req
+    assert req["model"] == model_of("brief") and req["max_tokens"] == BRIEF_MAX_TOKENS and "cache_control" not in req
     assert req["system"] == [{"type": "text", "text": brief_system_text(OWNER, "Marta Velin", "en")}]
     user = req["messages"][0]["content"]
     assert len(req["messages"]) == 1 and user.startswith("UPCOMING: Halden weekly · 28 Oct 2026 10:00 · with Marta Velin, Joe Arkwright\n\n")

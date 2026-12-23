@@ -172,14 +172,30 @@ def test_full_to_chunked_switch_at_the_threshold(tmp_path):
     assert em.of("status", state="ready")[0]["context"]["mode"] == "chunked"
 
 
-def test_count_is_free_and_on_sonnet(tmp_path):
+def test_count_is_free_and_on_the_model_that_answers(tmp_path):
     async def go():
         rt, _, c, d = make(tmp_path)
         await rt.handle(start_msg(d))
-        return c.counts
+        await rt.handle(start_msg(d, model="opus"))
+        return [m for m, _, _ in c.counts]
 
-    counts = run(go())
-    assert len(counts) == 1 and counts[0][0] == "claude-sonnet-5-5"
+    assert run(go()) == ["claude-sonnet-5-6", "claude-opus-5-6"]
+
+
+def test_the_price_is_the_one_of_the_model_that_answered(tmp_path):
+    """A declined request is answered by another model on the server: its own price, or none when the table does not know it."""
+    async def go(served):
+        root = tmp_path / served
+        root.mkdir()
+        rt, em, c, d = make(root, FakeAskClient(lambda req, n: AskScript(chunks=[(0, "Yes.")], model=served)))
+        await rt.handle(start_msg(d))
+        await ask_and_wait(rt, "q1", "a?")
+        return em.of("ask_done")[0]
+
+    old = run(go("claude-sonnet-5"))
+    assert old["model"] == "claude-sonnet-5" and old["cost_usd"] == round((412 * 2.0 + 388 * 10.0 + 31240 * 0.20) / 1e6, 6)
+    new = run(go("claude-not-in-the-table"))
+    assert new["model"] == "claude-not-in-the-table" and new["cost_usd"] is None
 
 
 def test_bm25_picks_the_chunk_with_the_rare_word_in_time_order():
@@ -238,16 +254,16 @@ def test_delta_then_done_order_and_chat_lines(tmp_path):
     assert all(k == "ask_delta" for k in kinds[2:i_done]) and kinds[2:i_done]
     deltas = "".join(e["text"] for e in em.of("ask_delta"))
     done = em.of("ask_done")[0]
-    assert done["id"] == "a4" and done["q"] == "q4" and done["model"] == "claude-sonnet-5-5"
+    assert done["id"] == "a4" and done["q"] == "q4" and done["model"] == "claude-sonnet-5-6"
     assert done["usage"] == {"input": 412, "output": 388, "cache_read": 31240, "cache_write": 0}
-    assert done["cost_usd"] == round((412 * 2.0 + 388 * 10.0 + 31240 * 0.20) / 1e6, 6)
+    assert done["cost_usd"] == round((412 * 2.0 + 388 * 10.0 + 31240 * 0.10) / 1e6, 6)
     assert done["stop_reason"] == "end_turn" and done["cost_estimated"] is False
     assert done["citations"] == ["0:04"] and "[0:04]" in deltas
     assert isinstance(done["ms_total"], int) and isinstance(done["ms_first_token"], int)
     assert list(done) == ["type", "id", "q", "model", "usage", "cost_usd", "ms_first_token", "ms_total", "citations",
                           "stop_reason", "cost_estimated"]
     q, a = chat_lines(d)
-    assert list(q) == ["type", "id", "t", "text", "model"] and q["type"] == "q" and q["model"] == "claude-sonnet-5-5"
+    assert list(q) == ["type", "id", "t", "text", "model"] and q["type"] == "q" and q["model"] == "claude-sonnet-5-6"
     assert list(a) == ["type", "id", "q", "t", "text", "model", "usage", "cost_usd", "cost_estimated", "ms_first_token",
                        "ms_total", "citations", "stop_reason", "context"]
     assert a["text"] == deltas and a["context"] == "full" and a["q"] == "q4"
@@ -293,7 +309,7 @@ def test_cancel_gives_cancelled_with_estimated_cost(tmp_path):
     assert done["stop_reason"] == "cancelled" and done["cost_estimated"] is True
     assert done["usage"]["output"] == -(-len("Partial answer ") // 4)           # characters / 4, rounded up
     assert done["usage"]["input"] == 412 and done["usage"]["cache_read"] == 31240
-    assert done["cost_usd"] == round((412 * 2.0 + done["usage"]["output"] * 10.0 + 31240 * 0.20) / 1e6, 6)
+    assert done["cost_usd"] == round((412 * 2.0 + done["usage"]["output"] * 10.0 + 31240 * 0.10) / 1e6, 6)
     a = [x for x in chat_lines(d) if x["type"] == "a"][0]
     assert a["stop_reason"] == "cancelled" and a["text"] == "Partial answer "
     assert not em.of("ask_error")
@@ -356,9 +372,9 @@ def test_params_per_model(tmp_path):
     h, s, o = r["haiku"], r["sonnet"], r["opus"]
     assert h["thinking"] == {"type": "disabled"} and "betas" not in h and "fallbacks" not in h and h["max_tokens"] == 1500
     assert h["model"] == "claude-haiku-5-5" and h["output_config"] == {"effort": "medium"}
-    assert "thinking" not in s and s["max_tokens"] == 4000 and s["betas"] == ["server-side-fallback-2026-07-01"]
-    assert s["fallbacks"] == "default" and s["model"] == "claude-sonnet-5-5"
-    assert "thinking" not in o and o["model"] == "claude-opus-5-5" and o["output_config"] == {"effort": "medium"}
+    assert "thinking" not in s and s["max_tokens"] == o["max_tokens"] == 6000 and s["betas"] == ["server-side-fallback-2026-07-01"]
+    assert s["fallbacks"] == "default" and s["model"] == "claude-sonnet-5-6"
+    assert "thinking" not in o and o["model"] == "claude-opus-5-6" and o["output_config"] == {"effort": "medium"}
     assert o["betas"] == ["server-side-fallback-2026-07-01"] and o["fallbacks"] == "default"
 
 
@@ -371,8 +387,8 @@ def test_model_picker_switches_per_question(tmp_path):
         return c, d
 
     c, d = run(go())
-    assert [r["model"] for r in c.requests] == ["claude-haiku-5-5", "claude-opus-5-5"]
-    assert [x["model"] for x in chat_lines(d) if x["type"] == "q"] == ["claude-haiku-5-5", "claude-opus-5-5"]
+    assert [r["model"] for r in c.requests] == ["claude-haiku-5-5", "claude-opus-5-6"]
+    assert [x["model"] for x in chat_lines(d) if x["type"] == "q"] == ["claude-haiku-5-5", "claude-opus-5-6"]
 
 
 # ---------------------------------------------------------------- billing
@@ -476,7 +492,7 @@ def test_live_ask_per_model(tmp_path):
 def test_oversized_history_is_trimmed_oldest_first_and_the_grounding_is_kept(tmp_path):
     """A full-mode grounding at the 180k threshold plus 12 long history pairs would pass the model's window: the oldest pairs
     drop until the request fits (window - max_tokens - margin, settings.ask_input_budget); the grounding block stays whole."""
-    from verse_brain.runtime.settings import ASK_CONTEXT_WINDOW, ask_input_budget, ask_params
+    from verse_brain.runtime.settings import ASK_WINDOW_TOKENS, ask_input_budget, ask_params
 
     pairs = [(f"question {i} " + "q" * 2988, f"answer {i} " + "a" * 8990) for i in range(12)]   # 1,000 + 3,000 tokens (chars / 3)
 
@@ -489,8 +505,8 @@ def test_oversized_history_is_trimmed_oldest_first_and_the_grounding_is_kept(tmp
 
     rt, reqs = run(go())
     assert rt.mode == "full"
-    assert ask_input_budget("sonnet") == ASK_CONTEXT_WINDOW[ask_params("sonnet")["model"]] - 4000 - 4000
-    for model, keep in (("sonnet", 2), ("haiku", 3)):         # room after the grounding: 11,999 / 14,499 tokens
+    assert ask_input_budget("sonnet") == ASK_WINDOW_TOKENS - ask_params("sonnet")["max_tokens"] - 4000
+    for model, keep in (("sonnet", 2), ("haiku", 3)):         # room after the grounding: 9,999 / 14,499 tokens
         msgs = reqs[model]["messages"]
         first = msgs[0]["content"]
         assert first[0]["text"] == rt.grounding and first[0]["cache_control"] == {"type": "ephemeral"}, "grounding never cut"

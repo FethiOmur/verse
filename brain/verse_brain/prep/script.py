@@ -3,7 +3,7 @@
   python -m verse_brain.prep script --topic "why I built Verse" --seconds 60 --use recording [--json] [--fake]
 
 It is a prep-stage command, not a runtime one: a script is written once, on demand, outside any meeting session, so it
-runs as a one-shot process on the prep model (Sonnet, the same `AnthropicPrepModel` transport `voice` uses) and not
+runs as a one-shot process on the prep model (the same `AnthropicPrepModel` transport `voice` uses) and not
 inside the long-lived meeting brain. The style comes from the voice profile (`profile/voice.md`, V1), appended to the
 system prompt as a STYLE GUIDE section exactly like a pack carries it.
 
@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import extensions
+from ..models import model_of
 from .model import PRICES, PrepError, Usage, spend_usd
 from .voice import DEFAULT_VOICE_PATH, VOICE_HEADING, failed_with_usage, load_voice, sum_usage
 
@@ -31,7 +32,7 @@ USES = ("recording", "talk")
 WORDS_PER_MINUTE = {"recording": 150, "talk": 130}
 MIN_SECONDS, MAX_SECONDS = 15, 1800
 MAX_TOPIC_CHARS = 8000
-MAX_OUTPUT = 16_000          # tokens, thinking included; about $0.16 of output at most
+MAX_OUTPUT = 16_000          # tokens, thinking included; about $0.32 gross of output at most
 SOFT_TOLERANCE = (0.80, 1.20)  # outside this the model is asked again once
 HARD_TOLERANCE = (0.60, 1.45)  # outside this after the last attempt is an error; between the two it is a warning
 
@@ -222,7 +223,7 @@ async def write_script_async(topic: str, seconds: int, use: str, model, *, voice
 class FakeScriptModel:
     """Offline stand-in for `--fake`: a fictional script of about the requested length. No network, no key."""
 
-    model = "claude-sonnet-5-5"
+    model = model_of("prep")
     SENTENCES = (
         "I build small tools that do one thing well.",
         "Last month I fixed a problem my family had every morning.",
@@ -262,7 +263,7 @@ def script_main(argv: list[str]) -> int:
     from .keychain import KeychainError, read_api_key, redact
 
     ap = argparse.ArgumentParser(prog="python -m verse_brain.prep script", description=(
-        "Write a teleprompter script from a topic, in the voice of the profile (one Sonnet call, about 2 cents)."))
+        "Write a teleprompter script from a topic, in the voice of the profile (one call of the prep model, a few cents)."))
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--topic", help="what the script is about (the speaker's own words work best)")
     src.add_argument("--topic-file", type=Path, help="read the topic from this file")
@@ -285,9 +286,9 @@ def script_main(argv: list[str]) -> int:
         if a.fake:
             model = FakeScriptModel()
         else:
-            from .model import PREP_MODEL, AnthropicPrepModel
+            from .model import AnthropicPrepModel
             key = read_api_key()  # only to scrub error text; the model client reads its own copy
-            model = AnthropicPrepModel(key, PREP_MODEL)
+            model = AnthropicPrepModel(key)
 
         async def run():
             try:

@@ -1,4 +1,4 @@
-"""Model access for "prep from a conversation": the extract call (plain Sonnet) and the research call (Sonnet with the
+"""Model access for "prep from a conversation": the extract call and the research call (with the
 Anthropic server-side `web_search` tool). Same client setup and key handling as `prep/model.py`; the key lives only in the
 SDK client.
 
@@ -27,13 +27,15 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Protocol, TypeVar
 
-from .model import PREP_MODEL, AnthropicPrepModel, ModelOutput, PrepError, Usage
+from ..models import model_of, request_params
+from .model import AnthropicPrepModel, ModelOutput, PrepError, Usage
 
 SEARCH_USD = 0.01  # $10 per 1,000 searches
 DEFAULT_MAX_SEARCHES = 8
 DEFAULT_MAX_FETCHES = 5
 FETCH_CONTENT_TOKENS = 15_000
 MAX_PAGE_TEXT_CHARS = 120_000
+THINKING_BLOCKS = ("thinking", "redacted_thinking")
 MAX_CONTINUATIONS = 4  # pause_turn resumptions per research call
 WEB_SEARCH_TOOL = os.environ.get("VERSE_WEB_SEARCH_TOOL") or "web_search_20250305"
 WEB_FETCH_TOOL = os.environ.get("VERSE_WEB_FETCH_TOOL") or "web_fetch_20250910"
@@ -61,6 +63,7 @@ class ResearchOutput:
     usage: Usage = field(default_factory=Usage)
     stop_reason: str | None = "end_turn"
     lost_searches: int = 0  # searches charged (inside `searches`) for a turn that died mid-stream and was run again
+    model: str | None = None  # the model that ran (its price)
     cost_estimated: bool = False  # true when a lost turn's tokens and searches could only be estimated
 
 
@@ -187,16 +190,16 @@ def collect_sources(content: list[Any]) -> Collected:
 
 
 class AnthropicConversationModel(AnthropicPrepModel):
-    """Sonnet through the prep client. `extract` is the plain prep call; `research` adds the web_search server tool."""
+    """The prep client with three roles: `generate` writes the pack (`prep`), `extract` reads the thread (`extract`) and `research`
+    adds the web tools (`research`)."""
 
-    def __init__(self, api_key, model: str = PREP_MODEL, progress: bool = False) -> None:
-        super().__init__(api_key, model, progress)
-
-    async def generate(self, system: str, user: str, max_tokens: int) -> ModelOutput:
-        return await retry_transient(lambda: super(AnthropicConversationModel, self).generate(system, user, max_tokens))
+    async def generate(self, system: str, user: str, max_tokens: int, effort: str | None = None,
+                       role: str | None = None) -> ModelOutput:
+        kw = {k: v for k, v in (("effort", effort), ("role", role)) if v is not None}
+        return await retry_transient(lambda: super(AnthropicConversationModel, self).generate(system, user, max_tokens, **kw))
 
     async def extract(self, system: str, user: str, max_tokens: int) -> ModelOutput:
-        return await self.generate(system, user, max_tokens)
+        return await self.generate(system, user, max_tokens, role="extract")
 
     async def _stream_turn(self, system: str, messages: list[dict], tools: list[dict], max_tokens: int):
         """One streaming request with the research tools; returns the final message."""
@@ -205,8 +208,7 @@ class AnthropicConversationModel(AnthropicPrepModel):
     async def _stream_turn_on(self, client, system: str, messages: list[dict], tools: list[dict], max_tokens: int):
         self._stream_started = False
         async with client.messages.stream(
-            model=self.model, max_tokens=max_tokens, system=system, messages=messages, tools=tools,
-            thinking={"type": "adaptive"}, output_config={"effort": "high"},
+            **request_params("research", max_tokens=max_tokens), system=system, messages=messages, tools=tools,
         ) as stream:
             async for ev in stream:
                 self._stream_started = True  # from here a server tool may already have run (and been billed)
@@ -221,7 +223,7 @@ class AnthropicConversationModel(AnthropicPrepModel):
 
     async def research(self, system: str, user: str, max_uses: int, max_fetches: int, max_tokens: int) -> ResearchOutput:
         messages: list[dict] = [{"role": "user", "content": user}]
-        out = ResearchOutput("")
+        out = ResearchOutput("", model=model_of("research"))
         texts: list[str] = []
         usage = Usage()
         for _ in range(MAX_CONTINUATIONS + 1):
@@ -284,7 +286,9 @@ class AnthropicConversationModel(AnthropicPrepModel):
             out.stop_reason = final.stop_reason
             if final.stop_reason != "pause_turn":
                 break
-            messages.append({"role": "assistant", "content": list(final.content)})
+            # The next request offers fewer searches. A thinking block is bound to the tools it was written with, and the 5.6 models
+            # answer a changed list with a 400: the paused turn goes back without them.
+            messages.append({"role": "assistant", "content": [b for b in final.content if _as_dict(b).get("type") not in THINKING_BLOCKS]})
         out.text = "\n".join(texts)
         out.usage = usage
         return out
@@ -302,7 +306,7 @@ class FakeConversationModel:
     verbatim line from the thread; research returns two sourced facts, one fact without a source and one with a URL the
     search never returned, so the unverified path runs end to end."""
 
-    model = PREP_MODEL
+    model = model_of("prep")
     free = True  # the cost report counts no searches
 
     async def extract(self, system: str, user: str, max_tokens: int) -> ModelOutput:

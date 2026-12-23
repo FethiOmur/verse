@@ -8,7 +8,7 @@ Loop per planned question (sim.json `questions`, in order):
   `PUSH: <text>` | `NEXT`; a FOLLOW/PUSH text is the next interviewer line and streams as `say` the same way) ->
   at most `max_followups` follow-ups -> COACH (coach mode only; Haiku, 2-3 lines, evidence ids from the pack only)
   -> next question. After the last question: "Do you have any questions for us?" -> `listen` (q_id `candidate`)
-  -> ANSWER (Sonnet, facts from the posting only) -> close line -> sim_results.json -> `build_report` ->
+  -> ANSWER (route D, facts from the posting only) -> close line -> sim_results.json -> `build_report` ->
   `sim_report`.
 
 Prompt layout (all calls): system (interviewer persona for the pack's type and difficulty) -> sim_pack.md
@@ -49,14 +49,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from ..prep.model import spend_usd
+from ..models import model_of, models_in_use, rounded, spend_usd
 from ..prep.voice import VOICE_HEADING
 from ..sim.checks import answer_checks, check_lines
 from .engine import INVALID_API_KEY, NO_CONNECTION, NO_CREDIT, usage_obj
 from .fake import CallInfo, Script, lines_script
 from .prompt import EPHEMERAL, LANG_NAME, bp2_index
 from .protocol import Emitter
-from .settings import HAIKU, SONNET, route_params
+from .settings import route_params, warm_route
 from .transport import (AuthFailed, CreditExhausted, Offline, Overloaded, RateLimited, Transport, TransportError)
 
 log = logging.getLogger("verse.sim")
@@ -181,11 +181,11 @@ class SimConfig:
     answer_max_tokens: int = 600
     coach_max_lines: int = 3
     hedge_after_s: float = 1.5         # Haiku (as the meeting runtime's S/F)
-    hedge_after_s_d: float = 2.0       # Sonnet (as D)
+    hedge_after_s_d: float = 2.0       # as D
     retry_max_wait_s: float = 8.0
     prewarm_attempts: int = 3
     prewarm_attempt_s: float = 12.0
-    answer_warm_wait_s: float = 2.0    # ANSWER waits this long for an in-flight Sonnet pre-warm (one cache write)
+    answer_warm_wait_s: float = 2.0    # ANSWER waits this long for an in-flight pre-warm (one cache write)
     ping_every_s: float = 30.0
     keepalive_idle_s: float = 240.0
     prefetch: bool = True              # speculative ASK for the next planned question while the candidate answers
@@ -307,7 +307,9 @@ class SimRuntime:
         self.cur: QRec | None = None
         self.candidate = {"text": "", "reply": ""}
         self.spend = 0.0
-        self.last_call_mono = {HAIKU: 0.0, SONNET: 0.0}
+        self.models = models_in_use()
+        self.fast, self.deep = model_of("answer_fast"), model_of("answer")   # every question; the candidate's answer and the report
+        self.last_call_mono = dict.fromkeys(self.models, 0.0)
         self._run_task: asyncio.Task | None = None
         self._line_seq = 0
         self._inbox: asyncio.Queue = asyncio.Queue()
@@ -445,28 +447,28 @@ class SimRuntime:
 
     # ------------------------------------------------------------------ warm transport
     async def _warm(self, model: str, kind: str, lane: int = 0) -> None:
-        route = "S" if model == HAIKU else "D"
+        route = warm_route(model)
         req = self._request(route, 0, WARMUP_TAIL)
         self.last_call_mono[model] = time.monotonic()
         t0 = time.time()
         usage, _headers, stop = await self.transport.create(route, req, lane)
         cost = spend_usd(model, usage_obj(usage))
-        self.spend += cost
+        self.spend += cost or 0.0
         self.emitter.metric("", kind, model=model, usage=usage, stop_reason=stop,
-                            ms=round((time.time() - t0) * 1000, 1), cost_usd=round(cost, 6))
+                            ms=round((time.time() - t0) * 1000, 1), cost_usd=rounded(cost))
 
     async def _prewarm(self) -> None:
-        """Haiku (every question) is warmed with the sim prefix at once; Sonnet (only the candidate answer, at the
-        end) gets its connections opened by pings now and its cache written when the closing question is asked."""
-        self._status("warming", f"pre-warming {HAIKU} for the interview")
+        """The fast model (every question) is warmed with the sim prefix at once; the deep one (only the candidate answer, at
+        the end) gets its connections opened by pings now and its cache written when the closing question is asked."""
+        self._status("warming", f"pre-warming {self.fast} for the interview")
         last: Exception | None = None
         try:
             for attempt in range(self.config.prewarm_attempts):
                 warm_lane, ping_lane = attempt % 2, (attempt + 1) % 2
                 try:
                     await asyncio.wait_for(asyncio.gather(
-                        self._warm(HAIKU, "prewarm", warm_lane), self._ping(HAIKU, ping_lane),
-                        self._ping(SONNET, 0), self._ping(SONNET, 1)), timeout=self.config.prewarm_attempt_s)
+                        self._warm(self.fast, "prewarm", warm_lane), self._ping(self.fast, ping_lane),
+                        self._ping(self.deep, 0), self._ping(self.deep, 1)), timeout=self.config.prewarm_attempt_s)
                     last = None
                     break
                 except (Offline, asyncio.TimeoutError) as e:
@@ -488,19 +490,19 @@ class SimRuntime:
         await self.transport.ping(model, lane)
 
     async def _background(self) -> None:
-        """Keep the HTTP/2 connections and the Haiku cache warm through long answers and coach pauses."""
+        """Keep the HTTP/2 connections and the fast model's cache warm through long answers and coach pauses."""
         cfg = self.config
         while not self.stopped.is_set() and not self.finished.is_set():
             await asyncio.sleep(cfg.ping_every_s)
             if self._halted:
                 continue
             try:
-                await asyncio.gather(*(self._ping(m, lane) for m in (HAIKU, SONNET) for lane in (0, 1)))
+                await asyncio.gather(*(self._ping(m, lane) for m in self.models for lane in (0, 1)))
                 if self._offline:
                     self._offline = False
                     self._status("ready", "back online")
-                if time.monotonic() - self.last_call_mono[HAIKU] >= cfg.keepalive_idle_s:
-                    await self._warm(HAIKU, "keepalive")
+                if time.monotonic() - self.last_call_mono[self.fast] >= cfg.keepalive_idle_s:
+                    await self._warm(self.fast, "keepalive")
             except Offline:
                 if not self._offline:
                     self._offline = True
@@ -539,6 +541,7 @@ class SimRuntime:
         self.last_call_mono[model] = time.monotonic()
         usage: dict = {}
         stop: list[str | None] = [None]
+        served = [model]
         seen_text = [False]
         t0 = time.monotonic()
         t_first: list[float] = []
@@ -553,7 +556,7 @@ class SimRuntime:
         try:
             while True:
                 try:
-                    await self._hedged(route, req, usage, stop, text)
+                    await self._hedged(route, req, usage, stop, text, served)
                     break
                 except (RateLimited, Overloaded) as e:
                     wait = e.retry_after if isinstance(e, RateLimited) and e.retry_after is not None else 0.5
@@ -562,14 +565,15 @@ class SimRuntime:
                     retries -= 1
                     await asyncio.sleep(wait)
         finally:
-            cost = spend_usd(model, usage_obj(usage)) if usage else 0.0
-            self.spend += cost
+            cost = spend_usd(served[0], usage_obj(usage)) if usage else 0.0
+            self.spend += cost or 0.0
             self._metric(q_id, "sim_call", task=task, model=model, stop_reason=stop[0], usage=usage,
                          first_text_ms=round((t_first[0] - t0) * 1000, 1) if t_first else None,
-                         ms=round((time.monotonic() - t0) * 1000, 1), cost_usd=round(cost, 6))
+                         ms=round((time.monotonic() - t0) * 1000, 1), cost_usd=rounded(cost))
         return stop[0]
 
-    async def _hedged(self, route: str, req: dict, usage: dict, stop: list, on_text: Callable[[str], None]) -> None:
+    async def _hedged(self, route: str, req: dict, usage: dict, stop: list, on_text: Callable[[str], None],
+                      served: list[str]) -> None:
         winner: list[int] = []
         first = asyncio.Event()
         tasks: dict[int, asyncio.Task] = {}
@@ -586,6 +590,7 @@ class SimRuntime:
                                 t.cancel()
                     elif winner[0] != lane:
                         return
+                    served[0] = ev.model or served[0]
                     if ev.kind == "start":
                         usage.update(ev.usage)
                     elif ev.kind == "text":
@@ -1103,7 +1108,7 @@ class SimRuntime:
     async def _candidate_phase(self) -> None:
         cfg = self.config
         self._drain_inbox()
-        warm = self._spawn(self._warm_sonnet())   # writes the Sonnet cache while the candidate speaks
+        warm = self._spawn(self._warm_deep())   # writes its cache while the candidate speaks
         cq = self._fixed("candidate_q")
         line_id = self._say_fixed(cq)
         last_id, last_text = line_id, cq
@@ -1126,11 +1131,11 @@ class SimRuntime:
         except _Interrupted:
             self._take_action()
 
-    async def _warm_sonnet(self) -> None:
+    async def _warm_deep(self) -> None:
         try:
-            await asyncio.wait_for(self._warm(SONNET, "prewarm"), timeout=self.config.prewarm_attempt_s)
+            await asyncio.wait_for(self._warm(self.deep, "prewarm"), timeout=self.config.prewarm_attempt_s)
         except (TransportError, asyncio.TimeoutError) as e:
-            log.warning("sonnet pre-warm failed: %s", type(e).__name__)
+            log.warning("answer pre-warm failed: %s", type(e).__name__)
 
     # ------------------------------------------------------------------ results / report
     def results(self) -> dict:
@@ -1164,7 +1169,7 @@ class SimRuntime:
                 self._status("error", f"report builder unavailable ({type(e).__name__}: verse_brain.sim.report)")
                 return
         try:
-            path = await builder(self.session_dir, self.transport, model=SONNET)
+            path = await builder(self.session_dir, self.transport)
         except Exception as e:  # noqa: BLE001 - the interview is over; a report problem must not lose it
             log.exception("report failed")
             self._status("error", f"report failed: {type(e).__name__}")

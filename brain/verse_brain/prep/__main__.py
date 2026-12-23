@@ -12,19 +12,19 @@ headings into sections of 12-18k chars; the note header goes into every section 
 section starts when its projected cost would pass it); meta.json "sections" has the usage and cost of every section.
 Notes up to 250000 chars are accepted. See prep/sections.py and prep/pipeline.py.
 
---live runs the bundled sample prep note with the real model (budget < $0.50) and prints a summary.
+--live runs the bundled sample prep note with the real model (budget < $1) and prints a summary.
 --from-event EVENT.json builds the prep note from a calendar event (F5); add --fake for an offline run (no network, no key).
 
 Voice profile (V1): answers should sound like the user. The profile lives outside the repo (personal data):
   python -m verse_brain.prep voice --source FILE [--voice-profile PATH] [--fake]
-distils FILE (an engineering profile, CV, notes: the user's own words) with Sonnet into ~/Library/Application
+distils FILE (an engineering profile, CV, notes: the user's own words) into ~/Library/Application
 Support/Verse/profile/voice.md (at most 650 words). Every later prep run (meeting or --sim) appends it to the pack when the
 file exists; --voice-profile PATH points at another file, --no-voice builds the pack without one. To put it into packs
 that already exist (old pack kept as <pack>.bak-before-voice-v1):
   python -m verse_brain.prep voice --apply SESSION_DIR [--apply SESSION_DIR...] [--voice-profile PATH]
 
 The me layer (anytime calls, A1): The owner's permanent profile, built from his sources and carried by every session.
-  python -m verse_brain.prep me build|refresh|show [--fake] [--budget-usd 0.5]
+  python -m verse_brain.prep me build|refresh|show [--fake] [--budget-usd 1.0]
 writes ~/Library/Application Support/Verse/profile/{me.md, me.meta.json, me.sources.json, me.facts.jsonl, me.library.jsonl,
 me.library.emb}; stdout is the profile dir, the token count and the cost go to stderr. `refresh` rebuilds only when a source
 changed and keeps his edits. See prep/me.py.
@@ -42,7 +42,7 @@ Mock interview from a prepared meeting (spec 2026-10-20, F4b):
   python -m verse_brain.prep --sim --from-session SESSION_DIR [--me ME.md] --type mixed --difficulty standard --length 30
       [--lang en] [--company C] [--role R] --out DIR [--fake]
 builds sessions/sim-<YYYYMMDD-HHMM>-<source session>/ {source_pack.md, sim.json, sim_pack.md} from the meeting's pack.md and
-bank.jsonl. The questions are decided by code (the opener, then the bank entries in order); one Sonnet call writes the
+bank.jsonl. The questions are decided by code (the opener, then the bank entries in order); one model call writes the
 competencies, evidence, rubric and follow-ups. The language is meta.json languages[0] unless --lang is given. --me adds the
 profile as a second evidence source. Stdout and stderr as above.
 
@@ -206,9 +206,9 @@ def _main(argv: list[str]) -> int:
     ap.add_argument("--vault", type=Path, default=DEFAULT_VAULT)
     ap.add_argument("--no-vault", action="store_true", help="skip vault retrieval")
     ap.add_argument("--vault-audience", choices=["internal", "public"], default="internal")
-    ap.add_argument("--budget-usd", type=float, default=1.0,
+    ap.add_argument("--budget-usd", type=float, default=2.0,
                     help="hard cap on the total spend of all section calls: it sizes max_tokens, and no new section starts "
-                         "when its projected cost would pass it (a long note needs about $0.5 per 15k chars section)")
+                         "when its projected cost would pass it (a long note needs about $1 gross per 15k chars section)")
     ap.add_argument("--from-event", type=Path, metavar="EVENT.json",
                     help="build the prep note from a calendar event JSON (id, title, start, end, attendees, notes, url, provider)")
     ap.add_argument("--fake", action="store_true",
@@ -235,12 +235,12 @@ def _main(argv: list[str]) -> int:
     _voice_profile_arg(ap)
     ap.add_argument("--no-voice", action="store_true", help="build the pack without the voice profile")
     ap.add_argument("--live", action="store_true",
-                    help="smoke run: sample prep note (unless --prep-note), real model, budget 0.45 USD, 24 questions")
+                    help="smoke run: sample prep note (unless --prep-note), real model, budget 0.90 USD, 24 questions")
     a = ap.parse_args(argv)
 
     if a.live:
         a.prep_note = a.prep_note or SAMPLE
-        a.budget_usd = min(a.budget_usd, 0.45)
+        a.budget_usd = min(a.budget_usd, 0.90)
         a.max_questions = min(a.max_questions, 24)
     persona_flags = (a.interviewer_name, a.interviewer_role, a.focus, a.answer_target, a.persona_file)
     if any(persona_flags) and not a.sim:
@@ -386,7 +386,7 @@ def _voice_main(argv: list[str]) -> int:
     ap.add_argument("--apply", type=Path, action="append", default=[], metavar="SESSION_DIR",
                     help="rewrite the voice section of this session's pack.md / sim_pack.md (repeatable)")
     ap.add_argument("--fake", action="store_true", help="offline: a fixed fictional profile, no network, no key, no spend")
-    ap.add_argument("--budget-usd", type=float, default=1.0, help="hard cap used to size max_tokens")
+    ap.add_argument("--budget-usd", type=float, default=2.0, help="hard cap used to size max_tokens")
     a = ap.parse_args(argv)
     if a.source is None and not a.apply:
         ap.error("give --source FILE to distil a profile, --apply SESSION_DIR to use one, or both")
@@ -404,9 +404,9 @@ def _voice_main(argv: list[str]) -> int:
             if a.fake:
                 model = FakeVoiceModel()
             else:
-                from .model import PREP_MODEL, AnthropicPrepModel
+                from .model import AnthropicPrepModel
                 key = read_api_key()  # only to scrub error text; the model client reads its own copy
-                model = AnthropicPrepModel(key, PREP_MODEL, progress=True)
+                model = AnthropicPrepModel(key, progress=True)
             async def run():
                 try:
                     return await distill_async(source_text, model, budget_usd=a.budget_usd)

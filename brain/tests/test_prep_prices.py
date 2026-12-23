@@ -1,38 +1,36 @@
-"""Prices (docs/specs/2026-10-20-verse-five-features-design.md 3.4): the 3-tuple table, Opus 5.5, the Haiku long-prompt tier, and
-the numbers of the callers that existed before (Sonnet and Haiku) unchanged."""
+"""Prices (models.py): what one request costs, the cheaper cache reads of the 5.5 and 5.6 models, Haiku's long-prompt tier, and a model
+the table does not know."""
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
-from verse_brain.prep.model import HAIKU, OPUS, PREP_MODEL, PRICES, Usage, spend_usd
+from verse_brain.models import HAIKU, OPUS_5_5, OPUS_5_6, PRICES, SONNET_5_5, SONNET_5_6, rounded, spend_usd
+from verse_brain.prep.model import Usage
+
+M = 1_000_000
 
 
-def old_spend(model: str, u: Usage) -> float:
-    """The formula before F2a (2-tuple prices, cache read = 0.1 x input)."""
-    pin, pout = {PREP_MODEL: (2.00, 10.00), HAIKU: (0.10, 0.50)}[model]
-    return (u.input * pin + u.cache_write * pin * 1.25 + u.cache_read * pin * 0.10 + u.output * pout) / 1e6
+@pytest.mark.parametrize("model,pin,pout,pread", [(SONNET_5_5, 2, 10, 0.10), (SONNET_5_6, 2, 10, 0.10), (OPUS_5_5, 4, 20, 0.20),
+                                                  (OPUS_5_6, 4, 20, 0.20), (HAIKU, 0.10, 0.50, 0.01)])
+def test_each_kind_of_token_has_its_price(model, pin, pout, pread):
+    n = 100_000                                        # up to here Haiku is on its normal tier
+    assert spend_usd(model, Usage(input=n)) == pytest.approx(pin / 10)
+    assert spend_usd(model, Usage(output=M)) == pytest.approx(pout)
+    assert spend_usd(model, Usage(cache_read=n)) == pytest.approx(pread / 10)
+    assert spend_usd(model, Usage(cache_write=n)) == pytest.approx(1.25 * pin / 10)
+    assert spend_usd(model, Usage(1200, 340, 5000, 700)) == pytest.approx(
+        (1200 * pin + 340 * pout + 5000 * pread + 700 * 1.25 * pin) / M)
 
 
-def test_table():
-    assert OPUS == "claude-opus-5-5"
-    assert PRICES[OPUS] == (4.00, 20.00, 0.20)
-    assert PRICES[PREP_MODEL] == (2.00, 10.00, 0.20)
-    assert PRICES[HAIKU] == (0.10, 0.50, 0.01)
-
-
-def test_opus_cache_read_is_020_per_mtok():
-    assert spend_usd(OPUS, Usage(cache_read=1_000_000)) == pytest.approx(0.20)
-    assert spend_usd(OPUS, Usage(input=1_000_000)) == pytest.approx(4.00)
-    assert spend_usd(OPUS, Usage(output=1_000_000)) == pytest.approx(20.00)
-    assert spend_usd(OPUS, Usage(cache_write=1_000_000)) == pytest.approx(5.00)       # 1.25 x input
-
-
-@pytest.mark.parametrize("model", [PREP_MODEL, HAIKU])
-@pytest.mark.parametrize("u", [Usage(1200, 340, 0, 0), Usage(50, 30, 4000, 0), Usage(10, 120, 0, 62_000), Usage(0, 0, 99_000, 0),
-                               Usage(5, 700, 30_000, 20_000)])
-def test_sonnet_and_haiku_numbers_unchanged(model, u):
-    assert spend_usd(model, u) == pytest.approx(old_spend(model, u), rel=1e-12, abs=1e-15)
+def test_a_model_without_a_price_costs_none_and_is_logged_once(caplog):
+    with caplog.at_level(logging.WARNING, logger="verse.models"):
+        assert spend_usd("some-new-model", Usage(input=M)) is None
+        assert spend_usd("some-new-model", Usage(input=M)) is None
+    assert [r.getMessage() for r in caplog.records] == ["no price for model some-new-model: its cost is not counted"]
+    assert rounded(None) is None and rounded(0.12345678) == 0.123457
 
 
 def test_haiku_over_100k_uses_the_long_tier():
@@ -44,5 +42,5 @@ def test_haiku_over_100k_uses_the_long_tier():
     assert spend_usd(HAIKU, Usage(input=10, cache_read=60_000, cache_write=40_001)) == pytest.approx(
         (10 * 0.50 + 40_001 * 0.50 * 1.25 + 60_000 * 0.05) / 1e6)
     # Sonnet and Opus have no long tier
-    assert spend_usd(PREP_MODEL, Usage(input=500_000)) == pytest.approx(1.0)
-    assert spend_usd(OPUS, Usage(input=500_000)) == pytest.approx(2.0)
+    for model in (SONNET_5_5, SONNET_5_6, OPUS_5_5, OPUS_5_6):
+        assert spend_usd(model, Usage(input=500_000)) == pytest.approx(PRICES[model][0] / 2)

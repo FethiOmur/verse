@@ -29,7 +29,7 @@ Output contract towards Swift (in addition to the plan's event list):
 - F2 incremental summary, lowest priority. Tier R (Haiku, the S/F tuple and cached prefix, lane 1, no hedge) runs
   every `summary_every_turns` finalized turns or `summary_every_s` of speech, only when no turn is open and no
   S/F/D call is in flight and the Haiku bucket and the budget have room; its lines are merged (deduped) into a
-  running list and sent as `actions{items}` plus `summary{decisions,actions,open}`. Tier A (Sonnet, the D tuple,
+  running list and sent as `actions{items}` plus `summary{decisions,actions,open}`. Tier A (the D tuple,
   lane 1, no hedge) runs on `control stop|summarize`, merges everything and writes `summary.md` into the session
   folder; its `summary` event adds `final`, `conflicts`, `text`, `path` (and `draft_reason` when the merge failed and
   summary.md holds the rolling notes only). R and A never emit `delta`, and spend counts in the session budget.
@@ -78,7 +78,8 @@ from itertools import count
 from pathlib import Path
 from typing import Callable
 
-from ..prep.model import Usage, spend_usd
+from ..models import ROLES, model_of, models_in_use, rounded, spend_usd
+from ..prep.model import Usage
 from .embed import (PREFIX, Embedder, EmbedPath, EmbedUnavailable, Job, MatchState, Result, Scores, gate_failed, gates_ok,
                     question_anchors, question_clause, question_heads, step)
 from .events import CARD_CHARS, CARD_FULL_CHARS, EventLog, clip
@@ -96,7 +97,7 @@ from .lang import DominantLanguage
 from .protocol import (LANGS, MARKS, REMOTE_SPEAKERS, Emitter, Session, history_turns, load_session, msg_lang, turn_closed_by,
                        turn_continues, turn_kind)
 from .ratelimit import ModelLimiter
-from .settings import HAIKU, MODEL_ROUTE, SONNET, Config, route_params
+from .settings import Config, route_params, warm_route
 from .summary import Running, parse_lines, render_markdown
 from .transport import (AuthFailed, BadRequest, CreditExhausted, Offline, Overloaded, RateLimited, Transport,
                         TransportError)
@@ -133,7 +134,7 @@ NO_VERDICT_STOPS = ("refusal", "max_tokens")
 # request (Sonnet, D's tuple, D's system prompt, pack and transcript prefix, so it reads the cache D and the Sonnet pre-warm write;
 # sent on route label "D" because D's tuple carries the beta header the transport sends only for that label); `haiku` sends F's
 # (route label "K"). A session without `nudges.jsonl`, or VERSE_NUDGES=0, never reaches any of it.
-NUDGE_MAX_TOKENS = 100      # one line: an id, a quote of up to 30 words, the speaker
+NUDGE_MAX_TOKENS = ROLES["judge"].max_tokens      # one line: an id, a quote of up to 30 words, the speaker
 NUDGE_BUCKET_MIN = 0.5      # skip the K call while the judge model's bucket has less than half left
 NUDGE_JUDGES = {"sonnet": ("D", "D"), "haiku": ("F", "K")}   # judge -> (request tuple, route label)
 _kseq = count(1)            # K ids have their own counter: the S/F/D/C call ids are the same with and without nudges
@@ -407,6 +408,7 @@ class Call:
         self.input_tokens = tokens(input_text)
         self.request = request
         self.model = request["model"]
+        self.served = self.model              # the model that answered: another one after a server-side fallback
         self.seq = next(_kseq) if tier == "K" else next(_seq)
         self.id = f"{tier.lower()}{self.seq:04d}"
         self.nudge_eval: Evaluation | None = None   # tier K: what it was asked about (runtime/nudges.py)
@@ -620,7 +622,12 @@ class Call:
             self.opener_ok = line.startswith("OPENER_OK")
             self._out({"type": "opener_status", "turn_id": self.turn_id, "ok": self.opener_ok})
 
+    def cost(self) -> float | None:
+        """What the call cost at the price of the model that answered; None when that model has no price."""
+        return spend_usd(self.served, usage_obj(self.usage)) if self.usage else 0.0
+
     def _on_event(self, ev) -> None:
+        self.served = ev.model or self.served
         if ev.kind == "start":
             self.usage.update(ev.usage)
         elif ev.kind == "text":
@@ -674,7 +681,7 @@ class Call:
             self._stage("done", stop_reason=self.stop_reason, usage=self.usage, hedged=self.hedged,
                         winner_lane=self.winner_lane, new_connection=self.new_connection,
                         error=self.error.kind if self.error else None, discarded=self.discarded,
-                        cost_usd=round(spend_usd(self.model, usage_obj(self.usage)), 6) if self.usage else 0.0)
+                        cost_usd=rounded(self.cost()))
 
 
 @dataclass
@@ -816,8 +823,9 @@ class Brain:
         self.halted: str | None = None
         self.offline = False
         self.pending_turn: str | None = None
-        self.limiters = {HAIKU: ModelLimiter(self.config.bucket_fraction), SONNET: ModelLimiter(self.config.bucket_fraction)}
-        self.last_call_mono = {HAIKU: 0.0, SONNET: 0.0}
+        self.models = models_in_use()
+        self.limiters = {m: ModelLimiter(self.config.bucket_fraction) for m in self.models}
+        self.last_call_mono = dict.fromkeys(self.models, 0.0)
         self.bg: list[asyncio.Task] = []
         self.tasks: set[asyncio.Task] = set()
         self.stopped = asyncio.Event()
@@ -1009,16 +1017,16 @@ class Brain:
         return bank_hint(self._bank_rec(st)) if call is not None and call.prefer_bank else ""
 
     async def _warm(self, model: str, kind: str, lane: int = 0) -> None:
-        route = MODEL_ROUTE[model]
+        route = warm_route(model)
         req = self._prefix_request(route, 0, WARMUP_TAIL)
         self.last_call_mono[model] = time.monotonic()
         t0 = time.time()
         usage, headers, stop = await self.transport.create(route, req, lane)
         self.limiters[model].update_from_headers(headers)
         cost = spend_usd(model, usage_obj(usage))
-        self.spend += cost
+        self.spend += cost or 0.0
         self.emitter.metric("", kind, time.time(), model=model, usage=usage, stop_reason=stop,
-                            ms=round((time.time() - t0) * 1000, 1), cost_usd=round(cost, 6))
+                            ms=round((time.time() - t0) * 1000, 1), cost_usd=rounded(cost))
 
     async def on_start(self, msg: dict) -> None:
         try:
@@ -1059,7 +1067,7 @@ class Brain:
         self._follow_want = bool(msg.get("follow", self.config.follow_default))
         self._follow_start(msg)
         self._nudges_load()
-        self._status("warming", f"pre-warming {HAIKU} and {SONNET}")
+        self._status("warming", f"pre-warming {' and '.join(self.models)}")
         # Review L3: the pre-warm can take `prewarm_attempts * prewarm_attempt_s` (36 s) on a stalled network. It runs as a task
         # so the input loop goes on reading: `control stop` ends it, everything else waits in `_warm_queue` until it is over.
         self._warm_queue = []
@@ -1169,8 +1177,8 @@ class Brain:
             more = attempt + 1 < cfg.prewarm_attempts
             try:
                 await asyncio.wait_for(asyncio.gather(
-                    self._warm(HAIKU, "prewarm", warm_lane), self._warm(SONNET, "prewarm", warm_lane),
-                    *(self._ping_one(m, ping_lane) for m in (HAIKU, SONNET))),
+                    *(self._warm(m, "prewarm", warm_lane) for m in self.models),
+                    *(self._ping_one(m, ping_lane) for m in self.models)),
                     timeout=cfg.prewarm_attempt_s)
                 return None
             except (Offline, asyncio.TimeoutError) as e:
@@ -1464,7 +1472,7 @@ class Brain:
             if self.halted:
                 continue
             try:
-                await asyncio.gather(*(self._ping_one(m, lane) for m in (HAIKU, SONNET) for lane in (0, 1)))
+                await asyncio.gather(*(self._ping_one(m, lane) for m in self.models for lane in (0, 1)))
             except Offline:
                 if not self.offline:
                     self.offline = True
@@ -1483,7 +1491,7 @@ class Brain:
             await asyncio.sleep(self.config.keepalive_check_s)
             if self.halted or self.offline or self.session is None:
                 continue
-            for model in (HAIKU, SONNET):
+            for model in self.models:
                 if time.monotonic() - self.last_call_mono[model] >= self.config.keepalive_idle_s:
                     try:
                         await self._warm(model, "keepalive")
@@ -1664,7 +1672,7 @@ class Brain:
 
     def on_call_done(self, call: Call) -> None:
         if call.usage:
-            cost = spend_usd(call.model, usage_obj(call.usage))
+            cost = call.cost() or 0.0
             self.spend += cost
             if call.tier in ("R", "A"):
                 self.summary_spend += cost
@@ -3236,7 +3244,7 @@ class Brain:
         """Launch the K call for `ev`; the reason it was not launched, or None."""
         if self.offline:
             return "offline"
-        if self.limiters[SONNET if self._nudge_route == "D" else HAIKU].fraction_left() < NUDGE_BUCKET_MIN:
+        if self.limiters[route_params(self._nudge_route)["model"]].fraction_left() < NUDGE_BUCKET_MIN:
             return "bucket_low"
         return "not_started" if self._launch_k(ev) is None else None
 
@@ -3389,7 +3397,7 @@ class Brain:
             return
         if self._turn_in_flight():
             return self._defer("turn_in_flight")
-        if self.limiters[HAIKU].fraction_left() < cfg.summary_bucket_min:
+        if self.limiters[model_of("rolling")].fraction_left() < cfg.summary_bucket_min:
             return self._defer("bucket_low")
         if cfg.budget_usd is not None and self.spend >= cfg.budget_usd * cfg.summary_budget_frac:
             return self._defer("budget")
@@ -3419,7 +3427,7 @@ class Brain:
     def _write_summary(self, r: Running, *, note: str | None, n: int) -> Path | None:
         assert self.session is not None
         md = render_markdown(r, text=r.text, meta={"session": self.session.meta.get("session_id"), "turns": n,
-                                                   "model": SONNET if note is None else HAIKU,
+                                                   "model": model_of("final" if note is None else "rolling"),
                                                    "follow": dict(self.follow_counts) if self.follow_on else None},
                              note=note)
         path = self.session.path / "summary.md"
@@ -3433,7 +3441,7 @@ class Brain:
         return path
 
     async def summarize(self, timeout: float | None = None) -> None:
-        """Final merge (one Sonnet call on the D prefix) into summary.md. Idempotent for an unchanged transcript."""
+        """Final merge (one call on the D prefix) into summary.md. Idempotent for an unchanged transcript."""
         if self.session is None or not self.turns:
             return
         task = self._final_task
@@ -3487,7 +3495,7 @@ class Brain:
         for e in events:
             self.emitter.emit(e)
         self.emitter.metric("", "summary_final", ok=reason is None, reason=reason, turns=n,
-                            cost_usd=round(spend_usd(SONNET, usage_obj(call.usage)), 6) if call and call.usage else 0.0)
+                            cost_usd=rounded(call.cost()) if call else 0.0)
         if reason is None:
             self._final_n, self._final_events = n, events
 

@@ -6,7 +6,7 @@ questions are decided by code (the opener, then the session's `bank.jsonl` entri
 the model only writes competencies, evidence, rubric and per question the kind, links and follow-ups. The pack is the
 quoted source (`source_pack.md` replaces `posting.txt`) and the profile (`me.md`) may add evidence.
 
-Contract: docs/plans/2026-10-14-verse-interview-sim.md (Shared contracts). One Sonnet call (system prompt and sources are
+Contract: docs/plans/2026-10-14-verse-interview-sim.md (Shared contracts). One model call (system prompt and sources are
 cache-marked) returns a JSON plan; code then checks it. Competencies must quote the posting; every evidence item needs at
 least one source whose quote is really in that source and whose numbers appear in the quotes. What fails is dropped and
 named in `warnings`. Ids are renumbered after the drops, so references never dangle.
@@ -27,7 +27,8 @@ from typing import Protocol
 
 from .git_digest import Commit, GitError, read_commits
 from .keychain import read_api_key
-from .model import PREP_MODEL, AnthropicPrepModel, ModelOutput, PrepError, Usage
+from ..models import request_params
+from .model import AnthropicPrepModel, ModelOutput, PrepError, Usage
 from .pipeline import MAX_VAULT_SEED_RECORDS, seed_queries
 from .sim_persona import apply_persona
 from .sim_pack import MAX_LENGTH_MIN, MIN_LENGTH_MIN, QUESTION_KINDS, question_count, render_sim_pack
@@ -121,7 +122,7 @@ class SimPrepModel(Protocol):
 
 
 class AnthropicSimModel(AnthropicPrepModel):
-    """Sonnet through the prep client. The system prompt and the sources block carry cache_control, so a second build
+    """The prep model with a cached prompt. The system prompt and the sources block carry cache_control, so a second build
     for the same posting and CV (another type, difficulty or length) reads them from the cache."""
 
     async def generate_sim(self, system: str, sources: str, params: str, max_tokens: int) -> ModelOutput:
@@ -131,15 +132,12 @@ class AnthropicSimModel(AnthropicPrepModel):
         parts: list[str] = []
         shown = 0
         async with client.messages.stream(
-            model=self.model,
-            max_tokens=max_tokens,
+            **request_params(self.role, max_tokens=max_tokens),
             system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
             messages=[{"role": "user", "content": [
                 {"type": "text", "text": sources, "cache_control": {"type": "ephemeral"}},
                 {"type": "text", "text": params},
             ]}],
-            thinking={"type": "adaptive"},
-            output_config={"effort": "high"},
         ) as stream:
             async for chunk in stream.text_stream:
                 parts.append(chunk)
@@ -756,14 +754,14 @@ async def build_sim_async(
 
 
 def build_sim(posting_file: Path, *, model: SimPrepModel | None = None, **kw) -> Path:
-    """Build a sim session folder and return its path. Without `model`, a real Sonnet client is created from the
+    """Build a sim session folder and return its path. Without `model`, a real client is created from the
     Keychain key (service `verse-anthropic`)."""
 
     async def _run() -> Path:
         own = None
         m = model
         if m is None:
-            own = m = AnthropicSimModel(read_api_key(), PREP_MODEL, progress=True)
+            own = m = AnthropicSimModel(read_api_key(), progress=True)
         try:
             return await build_sim_async(posting_file, model=m, **kw)
         finally:
@@ -889,14 +887,14 @@ async def build_sim_from_session_async(
 
 
 def build_sim_from_session(session_dir: Path, *, model: SimPrepModel | None = None, **kw) -> Path:
-    """Build a sim session folder from a prepared meeting session and return its path. Without `model`, a real Sonnet
+    """Build a sim session folder from a prepared meeting session and return its path. Without `model`, a real
     client is created from the Keychain key (service `verse-anthropic`)."""
 
     async def _run() -> Path:
         own = None
         m = model
         if m is None:
-            own = m = AnthropicSimModel(read_api_key(), PREP_MODEL, progress=True)
+            own = m = AnthropicSimModel(read_api_key(), progress=True)
         try:
             return await build_sim_from_session_async(session_dir, model=m, **kw)
         finally:

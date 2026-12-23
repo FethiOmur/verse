@@ -7,7 +7,8 @@ import json
 from test_runtime_helpers import make, run, settle, start, turn
 
 from verse_brain.runtime.prompt import BP2_EVERY, Turn, bp2_index, build_messages
-from verse_brain.runtime.settings import FALLBACK_BETA, HAIKU, SONNET, route_params, tuple_of
+from verse_brain.models import FALLBACK_BETA, HAIKU, SONNET_5_5 as SONNET
+from verse_brain.runtime.settings import route_params, tuple_of
 
 
 def _bp_positions(req: dict) -> list[int]:

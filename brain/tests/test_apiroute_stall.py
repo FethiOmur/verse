@@ -16,7 +16,8 @@ from verse_brain.apiroute import (EV_FALLBACK, EV_PRIMARY, FALLBACK, PROXY, Cred
 from verse_brain.runtime.engine import Brain
 from verse_brain.runtime.fake import FakeTransport, lines_script
 from verse_brain.runtime.protocol import ListEmitter
-from verse_brain.runtime.settings import HAIKU, Config
+from verse_brain.models import HAIKU
+from verse_brain.runtime.settings import Config
 from verse_brain.runtime.transport import (AnthropicTransport, AuthFailed, BadRequest, Ev, Offline, StreamStalled, StreamTap)
 
 URL = "http://127.0.0.1:8317"

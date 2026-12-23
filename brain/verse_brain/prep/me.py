@@ -11,7 +11,7 @@
   me.facts.jsonl   the NUMBERS lines in the facts.jsonl schema (Swift's fact chips and the grounding check)
   me.library.jsonl, me.library.emb   retrieval chunks of the sources and their EmbeddingGemma vectors (float16)
 
-Build: one Sonnet call (the prep tuple) over the core sources. Every line carries a quote of its source that
+Build: one call of the prep model over the core sources. Every line carries a quote of its source that
 `sources.py` finds in the source text; a line that fails is dropped (his own notes are exempt). The same applies to a
 number in a line: it has to be in the quote. Refresh: rebuilds only when a source changed, keeps every line he edited
 (its hash differs from the generated one) or added, and never brings back a line he deleted.
@@ -41,6 +41,7 @@ from typing import Callable
 from ..runtime.me import IDENTITY_LABELS, identity_entry, missing_identity, write_emb
 from .ground import _value_supported
 from .keychain import KeychainError, read_api_key, redact
+from ..models import model_of
 from .model import MAX_OUTPUT_TOKENS, PRICES, PrepError, PrepModel, Usage, spend_usd
 from .sources import MAX_QUOTE_CHARS, MIN_QUOTE_CHARS, SourceBook, norm, numbers_supported
 from .. import extensions
@@ -555,7 +556,7 @@ async def generate(model: PrepModel, docs: list[Doc], previous: str, reserved: l
 class FakeMeModel:
     """Offline stand-in for `--fake`: reads the documents out of the prompt and quotes their first lines. No network."""
 
-    model = "claude-sonnet-5-5"
+    model = model_of("prep")
 
     async def generate(self, system: str, user: str, max_tokens: int):
         from .model import ModelOutput
@@ -1002,7 +1003,7 @@ def me_main(argv: list[str]) -> int:
         "The owner's permanent profile (the me layer): build it from his sources, refresh it, or show its state."))
     ap.add_argument("action", choices=["build", "refresh", "show"])
     ap.add_argument("--fake", action="store_true", help="offline: a fake model and a hashing embedder; no network, no key, no spend")
-    ap.add_argument("--budget-usd", type=float, default=0.5, help="hard cap used to size max_tokens")
+    ap.add_argument("--budget-usd", type=float, default=1.0, help="hard cap used to size max_tokens")
     ap.add_argument("--profile-dir", type=Path, default=PROFILE_DIR, help=f"default {PROFILE_DIR}")
     ap.add_argument("--no-embed", action="store_true", help="do not embed the library chunks now (the brain does it at start)")
     a = ap.parse_args(argv)
@@ -1016,9 +1017,9 @@ def me_main(argv: list[str]) -> int:
             model, factory, embed_path = FakeMeModel(), (None if a.no_embed else HashEmbedder), None
         else:
             from ..runtime.settings import Config
-            from .model import PREP_MODEL, AnthropicPrepModel
+            from .model import AnthropicPrepModel
             key = read_api_key()      # only to scrub error text; the model client reads its own copy
-            model = AnthropicPrepModel(key, PREP_MODEL, progress=True)
+            model = AnthropicPrepModel(key, progress=True)
             cfg = Config()
             embed_path = str(Path(cfg.embed_model).expanduser())
             factory = None

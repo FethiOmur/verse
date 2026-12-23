@@ -10,6 +10,7 @@ from verse_brain.memory.index import session_key
 from verse_brain.persona.extract import (Confirmed, RawItem, build_request, names_in, parse_items, quote_in, system_text,
                                          verify_items)
 from verse_brain.persona.rows import PRow, SessionRows, classify, load_session_rows
+from verse_brain.models import PRICES, model_of
 from verse_brain.runtime.settings import PERSONA_MAX_TOKENS, PERSONA_MIN_TOKENS, persona_params
 
 FIX = Path(__file__).parent / "fixtures" / "persona"
@@ -154,10 +155,11 @@ def test_request_marks_owner_rows_read_rows_and_context_rows():
 
 def test_budget_sizes_max_tokens():
     assert persona_params(10_000)["max_tokens"] == PERSONA_MAX_TOKENS
-    small = persona_params(10_000, budget_usd=0.05)["max_tokens"]
+    pin, pout, _ = PRICES[model_of("persona")]
+    small = persona_params(10_000, budget_usd=0.10)["max_tokens"]
     assert PERSONA_MIN_TOKENS <= small < PERSONA_MAX_TOKENS
-    assert small == int((0.05 - 10_000 * 2 / 1e6) * 1e6 / 10)
+    assert small == int((0.10 - 10_000 * pin / 1e6) * 1e6 / pout)
     with pytest.raises(ValueError):
-        persona_params(10_000, budget_usd=0.02)
+        persona_params(10_000, budget_usd=0.05)
     p = persona_params(1000)
-    assert p["model"] == "claude-sonnet-5-5" and p["output_config"] == {"effort": "medium"} and "thinking" not in p
+    assert p["model"] == model_of("persona") and p["output_config"] == {"effort": "medium"} and "thinking" not in p

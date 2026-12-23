@@ -21,7 +21,7 @@ from test_runtime_helpers import DEEP_OK, FAST_OK, lines_script, make, session_c
 
 from verse_brain.runtime.fake import Script
 from verse_brain.runtime.protocol import turn_closed_by, turn_continues
-from verse_brain.runtime.settings import HAIKU
+from verse_brain.models import HAIKU
 
 FIRST = "can you tell me what your last job title"
 SECOND = "really meant for the daily work"
@@ -354,7 +354,7 @@ def test_a_continuation_for_someone_else_leaves_the_earlier_answer_running(tmp_p
 
 
 def test_a_refused_joined_launch_leaves_the_earlier_answer_running(tmp_path, monkeypatch):
-    from verse_brain.runtime.settings import SONNET
+    from verse_brain.models import SONNET_5_5 as SONNET
 
     async def go():
         b, t, em, sdir = env(tmp_path, monkeypatch, responder(fast_delay=0.3, deep_delay=0.3))

@@ -1,4 +1,4 @@
-"""Model access for the prep stage: Sonnet 5.5 at effort high, streaming, plus free token counting.
+"""Model access for the prep stage: one streamed request per role (models.py), plus free token counting.
 
 Client setup follows bench/api/bench_api.py (SDK 1.x runs on httpx2). Prep is not latency-bound, so the SDK's
 default retries stay on (except on a proxy that has a fallback: apiroute.py). The API keys are passed to the SDK clients and
@@ -11,18 +11,10 @@ import sys
 from dataclasses import dataclass, field
 from typing import Protocol
 
-PREP_MODEL = "claude-sonnet-5-5"
-HAIKU = "claude-haiku-5-5"
-OPUS = "claude-opus-5-5"
-MAX_OUTPUT_TOKENS = 64_000
+from ..models import HAIKU, PRICES, spend_usd  # noqa: F401 - other modules import them from here
+from ..models import ROLES, model_of, models_in_use, request_params
 
-# $/MTok (input, output, cache read); cache write 5m = 1.25x input. Sonnet and Haiku cache reads are 0.1x input (as they
-# always were), Opus 5.5's is $0.20 (claude-api skill, cached 2026-10-06).
-PRICES = {PREP_MODEL: (2.00, 10.00, 0.20), HAIKU: (0.10, 0.50, 0.01), OPUS: (4.00, 20.00, 0.20)}
-# Haiku 5.5 prompts over 100k tokens (input + cache read + cache write) cost more. The 0.05 cache read and the 1.25x write
-# multiplier on this tier are derived, not stated by the skill: unconfirmed (docs/specs/2026-10-20-verse-five-features-design.md 3.4).
-HAIKU_LONG_PRICES = (0.50, 2.50, 0.05)
-HAIKU_LONG_PROMPT_TOKENS = 100_000
+MAX_OUTPUT_TOKENS = ROLES["prep"].max_tokens
 
 
 class PrepError(RuntimeError):
@@ -45,13 +37,7 @@ class ModelOutput:
     text: str
     usage: Usage = field(default_factory=Usage)
     stop_reason: str | None = "end_turn"
-
-
-def spend_usd(model: str, u: Usage) -> float:
-    pin, pout, pread = PRICES[model]
-    if model == HAIKU and u.input + u.cache_read + u.cache_write > HAIKU_LONG_PROMPT_TOKENS:
-        pin, pout, pread = HAIKU_LONG_PRICES
-    return (u.input * pin + u.cache_write * pin * 1.25 + u.cache_read * pread + u.output * pout) / 1e6
+    model: str | None = None      # the model that wrote it, when it is not the client's own (`PrepModel.model`)
 
 
 class PrepModel(Protocol):
@@ -73,9 +59,10 @@ class AnthropicPrepModel:
     """`api_key` is the Anthropic key or an `apiroute.Credentials`; a bare key follows the configured route
     (apiroute.credentials_for). With a base URL each request is tried on the proxy (SDK retries off, short connect timeout) and,
     when the proxy fails, made again from scratch on the direct API with the Anthropic key: prep keeps the whole answer before using it, so a stream that broke
-    half way is simply restarted. Subclasses run their own requests through `_routed(fn)`."""
+    half way is simply restarted. Subclasses run their own requests through `_routed(fn)`. `role` names the row of models.py whose
+    model and settings the requests use."""
 
-    def __init__(self, api_key, model: str = PREP_MODEL, progress: bool = False) -> None:
+    def __init__(self, api_key, role: str = "prep", progress: bool = False) -> None:
         import anthropic
         import httpx2
 
@@ -95,7 +82,8 @@ class AnthropicPrepModel:
                 timeout=anthropic.Timeout(600.0, connect=PROXY_CONNECT_TIMEOUT_S if proxy else 10.0))
         self._client = self._clients.get(DIRECT) or self._clients[PROXY]   # the primary route's client
         del creds
-        self.model = model
+        self.role = role
+        self.model = model_of(role)
         self._progress = progress
 
     async def _routed(self, fn):
@@ -113,21 +101,20 @@ class AnthropicPrepModel:
 
         return await call_routed(self._router, lambda t: fn(client_for(t)))
 
-    async def generate(self, system: str, user: str, max_tokens: int, effort: str = "high") -> ModelOutput:
-        return await self._routed(lambda c: self._generate_on(c, system, user, max_tokens, effort))
+    async def generate(self, system: str, user: str, max_tokens: int, effort: str | None = None,
+                       role: str | None = None) -> ModelOutput:
+        """`effort` and `role` replace the client's own for this request. Thinking counts toward max_tokens and has no budget of its
+        own: a lower effort is what keeps it from eating the answer."""
+        params = request_params(role or self.role, max_tokens=max_tokens, effort=effort)
+        return await self._routed(lambda c: self._generate_on(c, params, system, user))
 
-    async def _generate_on(self, client, system: str, user: str, max_tokens: int, effort: str) -> ModelOutput:
-        # Adaptive thinking has no token budget parameter (SDK 1.13: ThinkingConfigAdaptiveParam is type/display only), so
-        # `effort` is the lever that keeps thinking from eating max_tokens; the prep pipeline asks for "medium".
+    async def _generate_on(self, client, params: dict, system: str, user: str) -> ModelOutput:
         parts: list[str] = []
         shown = 0
         async with client.messages.stream(
-            model=self.model,
-            max_tokens=max_tokens,
+            **params,
             system=system,
             messages=[{"role": "user", "content": user}],
-            thinking={"type": "adaptive"},
-            output_config={"effort": effort},
         ) as stream:
             async for chunk in stream.text_stream:
                 parts.append(chunk)
@@ -146,12 +133,12 @@ class AnthropicPrepModel:
         )
         if final.stop_reason == "refusal":
             raise PrepError("the model refused the prep request (stop_reason=refusal)")
-        return ModelOutput("".join(parts), usage, final.stop_reason)
+        return ModelOutput("".join(parts), usage, final.stop_reason, params["model"])
 
     async def count_tokens(self, text: str) -> int:
-        # The pack is read by Haiku (S/F) and Sonnet (D): size it for the larger count.
+        # The pack is read by the models of the live call: size it for the larger count.
         counts = []
-        for m in (HAIKU, self.model):
+        for m in models_in_use():
             r = await self._routed(lambda c, m=m: c.messages.count_tokens(model=m, messages=[{"role": "user", "content": text}]))
             counts.append(r.input_tokens)
         return max(counts)

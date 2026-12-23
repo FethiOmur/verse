@@ -22,7 +22,7 @@ import pytest
 
 from verse_brain.runtime.fake import FakeTransport, Script, lines_script
 from verse_brain.runtime.protocol import SIM_OUT_TYPES, ListEmitter, parse_line
-from verse_brain.runtime.settings import HAIKU, SONNET
+from verse_brain.models import HAIKU, SONNET_5_5 as SONNET
 from verse_brain.runtime.sim import (ACK_LINES, FIXED_LINES, SILENCE_LINE, SimConfig, SimRuntime, sim_fake_responder)
 from verse_brain.runtime.transport import Offline
 
@@ -76,8 +76,8 @@ class Rig:
         self.report_calls: list[tuple] = []
         self.results_at_report: dict | None = None
 
-        async def stub(session_dir, transport, *, model=SONNET):
-            self.report_calls.append((Path(session_dir), transport, model))
+        async def stub(session_dir, transport):
+            self.report_calls.append((Path(session_dir), transport))
             self.results_at_report = json.loads((Path(session_dir) / "sim_results.json").read_text(encoding="utf-8")) \
                 if (Path(session_dir) / "sim_results.json").exists() else None
             out = Path(session_dir) / "report.html"
@@ -620,7 +620,7 @@ def test_report_called_at_end(tmp_path):
     run(full_run(rig, mode="realistic"))
     run(rig.close())
     assert len(rig.report_calls) == 1
-    sd, transport, _model = rig.report_calls[0]
+    sd, transport = rig.report_calls[0]
     assert sd == rig.session and transport is rig.t
     # sim_results.json is complete on disk before the builder runs
     assert rig.results_at_report is not None and len(rig.results_at_report["questions"]) == 3
@@ -631,7 +631,7 @@ def test_report_called_at_end(tmp_path):
 
 
 def test_report_failure_is_reported_not_fatal(tmp_path):
-    async def boom(session_dir, transport, *, model=SONNET):
+    async def boom(session_dir, transport):
         raise RuntimeError("grader exploded")
 
     rig = Rig(tmp_path, report=boom)

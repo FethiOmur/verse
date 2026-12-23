@@ -2,7 +2,7 @@
 
 `voice.md` lives outside the repo (default ~/Library/Application Support/Verse/profile/voice.md): it is personal data.
 The distillation step reads a source document (an engineering profile, a CV, a few emails; the user's own words) and
-asks the prep model (Sonnet) for a compact block of at most `WORD_CAP` words, so it fits the cache prefix:
+asks the prep model for a compact block of at most `WORD_CAP` words, so it fits the cache prefix:
 
   ### Tone
   ### Sentence length and level
@@ -32,6 +32,7 @@ from pathlib import Path
 
 from .. import extensions
 from ..owner import OWNER
+from ..models import model_of
 from .model import MAX_OUTPUT_TOKENS, PRICES, PrepError, PrepModel, Usage, spend_usd
 
 DEFAULT_VOICE_PATH = Path("~/Library/Application Support/Verse/profile/voice.md")
@@ -411,7 +412,7 @@ def sum_usage(a: Usage, b: Usage) -> Usage:
 
 
 def spent_usd(model: str, usage: Usage) -> float:
-    return spend_usd(model, usage) if model in PRICES else 0.0
+    return (spend_usd(model, usage) or 0.0) if model in PRICES else 0.0
 
 
 def failed_with_usage(err: PrepError, model: str, usage: Usage) -> PrepError:
@@ -465,7 +466,7 @@ async def distill_async(source: str, model: PrepModel, *, budget_usd: float = 1.
 class FakeVoiceModel:
     """Offline stand-in for `--fake`: returns a fixed fictional profile. No network, no key."""
 
-    model = "claude-sonnet-5-5"
+    model = model_of("prep")
 
     async def generate(self, system: str, user: str, max_tokens: int):
         from .model import ModelOutput

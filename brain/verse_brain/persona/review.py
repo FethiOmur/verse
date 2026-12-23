@@ -63,12 +63,11 @@ import math
 import re
 from dataclasses import dataclass, field
 
-from ..prep.model import PRICES
 from ..prep.sources import numbers_in, significant_numbers
 from ..runtime.ask import est_tokens
 from ..runtime.me import content_words, jaccard
 from ..runtime.own import content_stems
-from ..runtime.settings import SONNET
+from ..models import PRICES, model_of
 from .extract import CardFacts, Confirmed, json_object, months_in, name_tokens, names_not_in_row
 from .rows import CardRec, Mark, PRow, SessionRows, _wkey, final_marks, is_backchannel, merge_rows
 from .store import (BETTER_KINDS, LEARNED_KINDS, NOTE_ANSWER_INDENT, TOPIC_OVERLAP, _differs,
@@ -556,7 +555,7 @@ def estimate(pairs: list[Pair], system_add: str, user_add: str) -> dict:
     extra_in = (est_tokens(system_add) if system_add else 0) + (est_tokens(user_add) + 1 if user_add else 0)
     weak = math.ceil(len(pairs) * EST_WEAK_SHARE) + sum(1 for p in pairs if p.mark and p.mark.mark == "bad")
     est_out = len(pairs) * EST_OUT_PER_PAIR + min(len(pairs), weak) * EST_OUT_PER_IMPROVED if pairs else 0
-    pin, pout, _ = PRICES[SONNET]
+    pin, pout, _ = PRICES[model_of("persona")]
     return {"pairs": len(pairs), "marked": sum(1 for p in pairs if p.mark), "extra_input_tokens": extra_in,
             "est_output_tokens": est_out, "extra_cost_usd": round((extra_in * pin + est_out * pout) / 1e6, 4)}
 

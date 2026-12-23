@@ -33,7 +33,7 @@ from pathlib import Path
 from .. import extensions
 from ..memory.index import IndexUnavailable, MemoryIndex, SessionInfo
 from ..memory.search import QueryEmbedder, header_line, render_excerpts, resolve_citations, search
-from ..prep.model import PREP_MODEL, PRICES, spend_usd
+from ..models import rounded, spend_usd
 from .ask import AskRuntime, now_iso, usage_of
 from .me import load_me, priorities_first
 from .protocol import ASK_MODELS
@@ -311,7 +311,7 @@ class MemoryAskRuntime(AskRuntime):
         system = [{"type": "text", "text": self._system()}]
         messages = [{"role": "user", "content": [{"type": "text", "text": grounding}]}]
         try:
-            return await asyncio.wait_for(self.client.count_tokens(PREP_MODEL, system, messages), self.count_timeout)
+            return await asyncio.wait_for(self.client.count_tokens(ask_params(self.model_key)["model"], system, messages), self.count_timeout)
         except Exception as e:  # noqa: BLE001 - includes the timeout
             log.warning("count_tokens failed (%s); estimating", type(e).__name__)
             return math.ceil(len(grounding) / 3)
@@ -363,8 +363,7 @@ class MemoryAskRuntime(AskRuntime):
         u = usage_of(usage)
         if estimated:
             u.output = math.ceil(len(answer) / 4)       # characters / 4: the stream did not report its final usage
-        price_model = model_used if model_used in PRICES else asked_model
-        cost = round(spend_usd(price_model, u), 6)
+        cost = rounded(spend_usd(model_used, u))
         ms_total = round((time.monotonic() - t0) * 1000)
         try:
             cites = resolve_citations(self.index, answer, self.scope) if self.index is not None else []

@@ -10,7 +10,8 @@ from test_runtime_helpers import make, run, session_copy, settle, start
 from verse_brain.runtime import nudges as nudges_mod
 from verse_brain.runtime.fake import Script, default_responder, lines_script
 from verse_brain.runtime.nudges import fake_judge_line
-from verse_brain.runtime.settings import HAIKU, SONNET, tuple_of
+from verse_brain.models import HAIKU, SONNET_5_5 as SONNET
+from verse_brain.runtime.settings import tuple_of
 from verse_brain.runtime.transport import Offline, Overloaded
 
 RECORDS = [

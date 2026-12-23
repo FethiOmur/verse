@@ -7,7 +7,6 @@ call, the pre-warm and the keep-alive. Only `max_tokens` differs: 0 on pre-warm/
 
 from __future__ import annotations
 
-import copy
 from dataclasses import dataclass, field
 
 from .embed import AcceptRule
@@ -15,46 +14,17 @@ from .follow import FollowParams
 from .repeat import RepeatParams
 from .own import OwnParams
 
-from ..prep.model import HAIKU, OPUS, PREP_MODEL
+from ..models import FALLBACK_BETA, MODELS, PRICES, ROLES, model_of, request_params  # noqa: F401 - FALLBACK_BETA is also imported from here
 
-SONNET = PREP_MODEL  # "claude-sonnet-5-5"
+# The live routes and the row of models.py each one uses. S and F share one tuple, and C (follow my answer) takes it byte for byte,
+# so all three ride one prompt cache and its pre-warm; D has its own.
+ROUTE_ROLES = {"S": "answer_fast", "F": "answer_fast", "C": "follow", "D": "answer"}
 
-# The `fallbacks: "default"` scalar form is gated by this beta header (claude-api skill, model-migration ->
-# Migrating to Claude Opus 5 -> New API features). Haiku 5.5 has no server-side fallback: never send it there.
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
-
-_ROUTES: dict[str, dict] = {
-    # S and F share one tuple (and therefore one cache entry): Haiku, thinking off, effort low. max_tokens 200 (was 120): a full
-    # card ran to 172 output tokens, p50 87 / p90 121 (tests/live_bank_verdict.py, 88 runs, 2026-11-12) and 120 cut the last
-    # point in 3-13 of 66 runs; the extra tokens come after the first line at ~4 ms each (first line to done p90 0.55 s).
-    "S": {"model": HAIKU, "max_tokens": 200, "thinking": {"type": "disabled"}, "output_config": {"effort": "low"}},
-    "F": {"model": HAIKU, "max_tokens": 200, "thinking": {"type": "disabled"}, "output_config": {"effort": "low"}},
-    # C (follow my answer): the S/F tuple byte for byte, so it rides their prompt cache (and their pre-warm). Only max_tokens
-    # is its own: a follow card is a SAY line and two or three points, like F's.
-    "C": {"model": HAIKU, "max_tokens": 160, "thinking": {"type": "disabled"}, "output_config": {"effort": "low"}},
-    # D: Sonnet, between_tools (the lowest thinking setting; disabled is a 400 on Sonnet 5.5), effort medium,
-    # server-side fallback opt-in.
-    "D": {"model": SONNET, "max_tokens": 600, "thinking": {"type": "between_tools"},
-          "output_config": {"effort": "medium"}, "betas": [FALLBACK_BETA], "fallbacks": "default"},
-}
-
-# Ask this meeting (spec 2.2, runtime/ask.py): one tuple per picker choice, sent as is on every question. Haiku 5.5 allows
-# `thinking: disabled` at effort high or below and has no server-side fallback. Sonnet 5.5 leaves thinking to the default
-# (adaptive; `disabled` is a 400 there). Opus 5.5 rejects `disabled` too and defaults to effort medium, set explicitly here.
-# Sonnet and Opus opt into the server-side fallback like route D.
-ASK_ROUTES: dict[str, dict] = {
-    "haiku": {"model": HAIKU, "max_tokens": 1500, "thinking": {"type": "disabled"}, "output_config": {"effort": "medium"}},
-    "sonnet": {"model": SONNET, "max_tokens": 4000, "output_config": {"effort": "medium"},
-               "betas": [FALLBACK_BETA], "fallbacks": "default"},
-    "opus": {"model": OPUS, "max_tokens": 4000, "output_config": {"effort": "medium"},
-             "betas": [FALLBACK_BETA], "fallbacks": "default"},
-}
-# The context window of each Ask model (input + output tokens), next to the ids above (review P2, 2026-11-12). 200k is the
-# window the brief for this fix gave ("200k unless the code opts into a larger one"; no context beta is sent). The claude-api
-# skill's model table (cached 2026-11-03) lists 1M for Haiku 5.5, Sonnet 5.5 and Opus 5.5 with no opt-in; not checked live
-# (the Models API `max_input_tokens` would settle it). 200k is the safe side: with a larger real window only more history
-# than needed is dropped. Raise it per model once confirmed (and mind Haiku 5.5's higher price above 100k input tokens).
-ASK_CONTEXT_WINDOW: dict[str, int] = {HAIKU: 200_000, SONNET: 200_000, OPUS: 200_000}
+# Ask this meeting (spec 2.2, runtime/ask.py): the row behind each choice of the picker.
+ASK_ROLES = {"haiku": "ask_haiku", "sonnet": "ask", "opus": "ask_opus"}
+# The most input and output one Ask request may use. The models take more (models.py `context`); above this only history is dropped,
+# and a Haiku prompt over 100k tokens costs five times as much.
+ASK_WINDOW_TOKENS = 200_000
 ASK_CONTEXT_SAFETY_TOKENS = 4_000   # headroom for the token estimate of history and excerpts (characters / 3) and the framing
 ASK_CONTEXT_MAX_TOKENS = 180_000    # at or below: the whole transcript is cached (full mode); above: chunked mode
 ASK_EXCERPT_TOKENS = 60_000         # chunked mode: the excerpts of one question
@@ -62,37 +32,31 @@ ASK_HISTORY_PAIRS = 12              # the last Q/A pairs after the last reset th
 
 
 def ask_params(model: str) -> dict:
-    """A fresh copy of the tuple of an Ask model ("haiku" | "sonnet" | "opus")."""
-    return copy.deepcopy(ASK_ROUTES[model])
+    """The request settings of an Ask choice ("haiku" | "sonnet" | "opus")."""
+    return request_params(ASK_ROLES[model])
 
 
 def ask_input_budget(model: str) -> int:
     """Input tokens one Ask request of `model` ("haiku" | "sonnet" | "opus") may use: the model's window minus its max_tokens
     minus the safety margin. A request over it drops its oldest history pairs (ask.fit_history); the grounding block and the
     question are never cut."""
-    p = ASK_ROUTES[model]
-    return ASK_CONTEXT_WINDOW[p["model"]] - p["max_tokens"] - ASK_CONTEXT_SAFETY_TOKENS
+    p = ask_params(model)
+    return min(ASK_WINDOW_TOKENS, MODELS[p["model"]].context) - p["max_tokens"] - ASK_CONTEXT_SAFETY_TOKENS
 
 
-# Which tier's tuple each model uses for pre-warm / keep-alive / summarize.
-MODEL_ROUTE = {HAIKU: "S", SONNET: "D"}
+def warm_route(model: str) -> str:
+    """The route whose tuple a pre-warm or keep-alive of `model` sends."""
+    return "D" if model == model_of("answer") else "S"
 
 
 def route_params(route: str, *, max_tokens: int | None = None) -> dict:
     """A fresh copy of the route's settings tuple. `max_tokens=0` gives the pre-warm/keep-alive form."""
-    p = copy.deepcopy(_ROUTES[route])
-    if max_tokens is not None:
-        p["max_tokens"] = max_tokens
-    return p
+    return request_params(ROUTE_ROLES[route], max_tokens=max_tokens)
 
 
 def tuple_of(params: dict) -> dict:
     """The settings tuple of a request: everything except max_tokens and the prompt itself."""
     return {k: v for k, v in params.items() if k not in ("max_tokens", "system", "messages")}
-
-
-def uses_beta(route: str) -> bool:
-    return "betas" in _ROUTES[route]
 
 
 @dataclass
@@ -125,7 +89,7 @@ class Config:
     d_retry_max_wait_s: float = 8.0   # a 429 retry-after longer than this makes the answer stale
     # transport
     hedge_after_s: float = 1.5      # S/F (Haiku)
-    hedge_after_s_d: float = 2.0    # D (Sonnet): healthy first bytes reach ~1.5 s (P1-2 live run)
+    hedge_after_s_d: float = 2.0    # D: healthy first bytes reach ~1.5 s (P1-2 live run)
     ping_every_s: float = 30.0
     prewarm_attempts: int = 3
     prewarm_attempt_s: float = 12.0   # a healthy pre-warm takes ~1-2 s; longer means a stalled connection
@@ -147,11 +111,11 @@ class Config:
     # F2 incremental summary (lowest priority: never competes with S/F/D)
     summary_every_turns: int = 6        # finalized turns (both speakers) between rolling passes
     summary_every_s: float = 180.0      # ...or this much speech (audio clock), whichever comes first
-    summary_max_tokens: int = 400       # rolling pass output cap (not part of the settings tuple)
+    summary_max_tokens: int = ROLES["rolling"].max_tokens       # rolling pass output cap (not part of the settings tuple)
     summary_bucket_min: float = 0.5     # skip the rolling pass while the Haiku bucket is below this fraction
     summary_budget_frac: float = 0.9    # ...or the session spend is above this fraction of the budget
     summary_partial_stale_s: float = 5.0   # a remote partial untouched this long no longer counts as "a turn is open"
-    final_max_tokens: int = 1500        # the Sonnet merge writes a whole summary; 600 (D) would truncate it
+    final_max_tokens: int = ROLES["final"].max_tokens
     final_timeout_s: float = 45.0       # `control stop` waits this long for the merge, then closes with the draft
     stop_warm_wait_s: float = 10.0      # `control stop` during the pre-warm with live lines queued (turns, partials) waits this long
                                         # for the pre-warm so they are answered in order, then takes them into the transcript only.
@@ -313,39 +277,30 @@ MEMORY_HISTORY_PAIRS = 6            # Q/A pairs of a memory chat that are sent a
 MEMORY_CATALOG_MAX = 400            # SESSION CATALOG lines (newest first); older meetings are searched but not listed
 BRIEF_MAX_SESSIONS = 8              # past sessions a brief reads
 BRIEF_EXCERPT_TOKENS = 18_000       # ...of excerpts in all, split evenly between them
-BRIEF_MAX_TOKENS = 1_500            # the brief's output cap
+BRIEF_MAX_TOKENS = ROLES["brief"].max_tokens
 BRIEF_PACK_CHARS = 2_400            # brief.md as the live model sees it (about 600 tokens)
 
 
 def brief_params() -> dict:
-    """The brief's request tuple: Sonnet's Ask tuple with the brief's output cap."""
-    p = ask_params("sonnet")
-    p["max_tokens"] = BRIEF_MAX_TOKENS
-    p["output_config"] = {"effort": "low"}       # the default (adaptive) thinking at medium used the whole cap before the text (live check)
-    return p
+    """The brief's request tuple. Its row keeps effort low: at medium, thinking used the whole cap before the text (live check)."""
+    return request_params("brief")
 
 
-# The master persona (verse_brain/persona): ONE Sonnet request per finished session, after the call (never during one).
+# The master persona (verse_brain/persona): ONE request per finished session, after the call (never during one).
 PERSONA_BUDGET_USD = 0.40           # default spend cap of one session's request; it sizes max_tokens (input priced first)
-PERSONA_MAX_TOKENS = 16_000         # output cap, adaptive thinking included
+PERSONA_MAX_TOKENS = ROLES["persona"].max_tokens         # output cap, adaptive thinking included
 PERSONA_MIN_TOKENS = 2_000          # a budget that leaves less than this for the output is refused (error kind `budget`)
 PERSONA_ROWS_TOKENS = 40_000        # CALL ROWS in the request, cut at whole rows (owner rows measured 2.7-14k tokens per meeting)
 PERSONA_CONTEXT_TOKENS = 6_000      # CURRENT PERSONA in the request, cut at whole lines
 
 
 def persona_params(est_input_tokens: int, budget_usd: float | None = None) -> dict:
-    """The persona request tuple: Sonnet's Ask tuple (adaptive thinking, effort medium, server-side fallback) with max_tokens
-    sized so that the estimated input plus the whole output stays within `budget_usd` at Sonnet's prices. Raises ValueError
-    when the budget leaves less than PERSONA_MIN_TOKENS for the output."""
-    from ..prep.model import PRICES
-
+    """The persona request tuple with max_tokens sized so that the estimated input plus the whole output stays within `budget_usd` at
+    its model's prices. Raises ValueError when the budget leaves less than PERSONA_MIN_TOKENS for the output."""
     budget = PERSONA_BUDGET_USD if budget_usd is None else budget_usd
-    pin, pout, _ = PRICES[SONNET]
+    pin, pout, _ = PRICES[model_of("persona")]
     left = budget - est_input_tokens * pin / 1e6
     max_tokens = min(PERSONA_MAX_TOKENS, int(left * 1e6 / pout)) if left > 0 else 0
     if max_tokens < PERSONA_MIN_TOKENS:
         raise ValueError(f"a budget of ${budget:.2f} leaves {max(0, max_tokens)} output tokens (need {PERSONA_MIN_TOKENS})")
-    p = ask_params("sonnet")
-    p["max_tokens"] = max_tokens
-    p["output_config"] = {"effort": "medium"}
-    return p
+    return request_params("persona", max_tokens=max_tokens)

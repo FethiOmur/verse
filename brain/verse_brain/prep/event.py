@@ -13,6 +13,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from ..models import model_of
 from .model import ModelOutput, Usage
 
 PROVIDERS = {"meet": "Google Meet", "zoom": "Zoom", "teams": "Microsoft Teams", "other": "Other"}
@@ -105,7 +106,7 @@ _LINE = re.compile(r"^L(\d+): (.*)$")
 class FakeEventModel:
     """Deterministic offline prep model. It only quotes lines it was given, so every block grounds."""
 
-    model = "claude-sonnet-5-5"
+    model = model_of("prep")
 
     async def generate(self, system: str, user: str, max_tokens: int) -> ModelOutput:
         lang = (re.search(r"\((\w{2,3})\)", user) or [None, "en"])[1]
