@@ -11,15 +11,15 @@ final class StartLineTests: XCTestCase {
 
     private let clock = Clock()
 
-    private func started(type: CallType? = .work, asks: Bool = false) -> OverlayModel {
+    private func started(type: CallType? = .work, asks: Bool = false, profileMissing: Bool = false) -> OverlayModel {
         let m = OverlayModel(config: OverlayConfig(), clock: { [clock] in clock.t })
-        m.sessionStarting(lang: "en", session: "harbor-review", app: nil, callType: type, asksCallType: asks)
+        m.sessionStarting(lang: "en", session: "harbor-review", app: nil, callType: type, asksCallType: asks, profileMissing: profileMissing)
         m.apply(.metric(obj(["type": "metric", "stage": "session_t0", "turn_id": ""])))
         return m
     }
 
-    private func ready(degraded: Bool = false, notes: Any = NSNull(), work: Bool = false) -> RunnerEvent {
-        var o: [String: Any] = ["type": "status", "state": "ready", "message": "", "notes": notes, "work_notes": work]
+    private func ready(degraded: Bool = false, notes: Any = NSNull(), work: Bool = false, me: Any = NSNull()) -> RunnerEvent {
+        var o: [String: Any] = ["type": "status", "state": "ready", "message": "", "notes": notes, "work_notes": work, "me": me]
         if degraded { o["degraded"] = true; o["reason"] = "overloaded" }
         return .brain(obj(o))
     }
@@ -74,7 +74,7 @@ final class StartLineTests: XCTestCase {
         let m = started()
         m.apply(ready(degraded: true))
         XCTAssertEqual(m.state.start?.readiness.answers, .notConfirmed)
-        m.apply(ready())        // the brain's answer to ⌥⌘↩ with nothing heard: it proves nothing
+        m.apply(ready())        // the connection is back: it proves nothing about a request
         XCTAssertEqual(m.state.start?.readiness.answers, .notConfirmed)
         m.apply(delta("F1", "r1", "F", "SAY: Sure"))
         XCTAssertEqual(m.state.start?.readiness.answers, .on)
@@ -97,7 +97,44 @@ final class StartLineTests: XCTestCase {
         let m = started()
         m.apply(status("offline"))
         m.apply(ready())
-        XCTAssertEqual(m.state.start?.readiness.answers, .on, "back online")
+        XCTAssertEqual(m.state.start?.readiness.answers, .notConfirmed, "back online: the ping worked, no request has")
+        m.apply(.brain(obj(["type": "metric", "stage": "keepalive", "turn_id": ""])))
+        XCTAssertEqual(m.state.start?.readiness.answers, .on)
+        m.apply(status("credit_exhausted"))
+        m.apply(ready())
+        XCTAssertEqual(m.state.start?.readiness.answers, .off(.credit))
+    }
+
+    func testADropAfterADegradedStartDoesNotConfirmTheAnswers() {
+        let m = started()
+        m.apply(ready(degraded: true))
+        m.apply(status("offline"))
+        m.apply(ready())
+        XCTAssertEqual(m.state.start?.readiness.answers, .notConfirmed)
+    }
+
+    /// The brain sends the notice while it starts and `ready` after it, which always says what notes are loaded.
+    func testAMissingProfileStaysOnTheLineAfterReadyAndInTheCapsule() {
+        let noticed = started()
+        noticed.apply(.brain(obj(["type": "notice", "kind": "me_missing"])))
+        // Without a profile file the app names none, so the brain has nothing to miss: the app says it.
+        let neverSent = started(profileMissing: true)
+        for m in [noticed, neverSent] {
+            m.apply(ready(notes: ["title": "Harbor review", "answers": 34]))
+            m.apply(remoteText)
+            XCTAssertEqual(line(m), ["Profile missing", "Answers on", "Transcript on"])
+            m.dismissStatus()
+            wait(m, 12)
+            XCTAssertNotNil(m.state.startup)
+            wait(m, 1)
+            XCTAssertNil(m.state.startup)
+            XCTAssertEqual(IslandWidth.capsuleWingText(m.state), "No profile")
+            XCTAssertEqual(IslandSignal.dot(m.state), .amber)
+        }
+        // Another kind of call reads the files again, and this time they are there.
+        noticed.apply(.brain(obj(["type": "metric", "stage": "call_type", "turn_id": "", "notes": NSNull(), "work_notes": true,
+                                  "me": ["tokens": 900, "built_at": ""]])))
+        XCTAssertEqual(line(noticed).first, "Work notes loaded")
     }
 
     func testTheTranscriptPartFollowsTheRecognizer() {

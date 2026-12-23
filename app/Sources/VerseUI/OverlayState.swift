@@ -406,8 +406,9 @@ public struct StartupPanel: Equatable, Sendable {
         switch readiness.answers {
         case .notConfirmed where !isStarting: return IslandWing(L10n.tr("Not confirmed"), tone: .limited)
         case .off: return IslandWing(L10n.tr("Transcript only"), tone: .limited)
-        default: return nil
+        default: break
         }
+        return readiness.notes == .profileMissing && !isStarting ? IslandWing(L10n.tr("No profile"), tone: .limited) : nil
     }
 }
 
@@ -902,7 +903,7 @@ public struct OverlayReducer: Sendable {
     /// start-up panel stays open until the first card or until the user collapses it.
     public mutating func sessionStarting(lang: String, session: String = "", app: String? = nil, route: AudioRoute? = nil,
                                          unprepared: Bool = false, auto: Bool = false, callType: CallType? = nil,
-                                         asksCallType: Bool = false, now: TimeInterval = 0) {
+                                         asksCallType: Bool = false, profileMissing: Bool = false, now: TimeInterval = 0) {
         reset(lang: lang)
         startedAt = now
         state.running = true
@@ -910,7 +911,8 @@ public struct OverlayReducer: Sendable {
         state.route = route
         state.unprepared = unprepared
         state.startup = StartupPanel(phase: .starting(step: L10n.tr("Loading speech recognition and answers")), session: session, app: app,
-                                     route: route, lang: lang, autoLang: auto, callType: callType, asksCallType: asksCallType)
+                                     route: route, lang: lang, autoLang: auto, callType: callType, asksCallType: asksCallType,
+                                     readiness: Readiness(notes: profileMissing ? .profileMissing : .unknown))
     }
 
     /// He said what kind of call this is, or changed it.
@@ -962,13 +964,16 @@ public struct OverlayReducer: Sendable {
 
     /// Reads what the brain says about the call's notes and the state of its first request.
     private mutating func readReadiness(_ o: [String: JSONValue]) {
-        if let notes = CallNotes(brain: o) { state.start?.readiness.notes = .loaded(notes) }
+        if let notes = CallNotes(brain: o) {
+            // A missing profile stays missing until the brain names one it loaded (`me`); the same message always names the notes.
+            let hasProfile = if case .object? = o["me"] { true } else { false }
+            if hasProfile || state.start?.readiness.notes != .profileMissing { state.start?.readiness.notes = .loaded(notes) }
+        }
         switch o.type {
         case "delta": answersProven()
         case "metric":
             if let stage = o[string: "stage"], stage == "keepalive" || stage == "rewarm" { answersProven() }
         case "status" where o[string: "state"] == "ready":
-            // `ready` without `degraded` also comes later in a call, about something else: it proves nothing about a request that failed.
             if o[bool: "degraded"] == true { state.start?.readiness.answers = .notConfirmed }
         case "notice" where o[string: "kind"] == "me_missing":
             state.start?.readiness.notes = .profileMissing
@@ -1059,7 +1064,12 @@ public struct OverlayReducer: Sendable {
             state.activity = .warming
             state.start?.readiness.answers = .warming
         case "ready":
-            if state.start?.readiness.answers != .notConfirmed { state.start?.readiness.answers = .on }
+            // After the warm-up a request has worked. Later in a call `ready` only means that the connection is back.
+            switch state.start?.readiness.answers {
+            case .warming?: state.start?.readiness.answers = .on
+            case .off(.connection)?: state.start?.readiness.answers = .notConfirmed
+            default: break
+            }
             if state.start?.isStarting == true { state.start?.phase = .starting(step: L10n.tr("Answers ready · starting speech recognition")) }
             if state.activity == .warming || state.activity == .offline || state.activity == .idle { state.activity = .listening }
             if state.status == .offline || state.status == .rateLimited || state.status == .restarting { state.status = nil }

@@ -5,6 +5,7 @@ Each failure that stops answers is one `status` event: `offline` + `no_connectio
 
 from __future__ import annotations
 
+import asyncio
 import json
 from argparse import Namespace
 
@@ -55,6 +56,36 @@ def test_offline_in_the_middle_of_a_call_says_no_connection():
     run(go())
     off = [e for e in em.of("status") if e["state"] == "offline"]
     assert off and off[0]["reason"] == "no_connection" and off[0]["message"].startswith("no connection"), em.of("status")
+
+
+def test_back_online_is_followed_by_a_real_request():
+    """The ping answers without a message request, so `ready` alone does not show that answers work."""
+    b, t, em = make(ping_every_s=0.01, offline_ping_every_s=0.01, keepalive_check_s=0.01)
+
+    async def go():
+        await start(b)
+        b.offline = True
+        loops = [asyncio.create_task(b._ping_loop()), asyncio.create_task(b._keepalive_loop())]
+        await asyncio.sleep(0.2)
+        for x in loops:
+            x.cancel()
+
+    run(go())
+    kinds = [e.get("message") or e.get("stage") for e in em.events if e["type"] in ("status", "metric")]
+    assert "back online" in kinds, kinds
+    assert "keepalive" in kinds[kinds.index("back online"):], kinds
+
+
+def test_card_now_with_nothing_heard_does_not_say_ready_while_offline():
+    b, em = brain_with(FaultTransport(None, Offline("APIConnectionError")))
+
+    async def go():
+        await start(b)
+        await b.handle({"type": "control", "action": "card_now"})
+
+    run(go())
+    assert [e for e in em.of("metric") if e["stage"] == "card_now_empty"]
+    assert em.of("status")[-1]["state"] == "offline", em.of("status")
 
 
 def _args(**kw) -> Namespace:

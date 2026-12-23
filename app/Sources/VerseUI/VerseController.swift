@@ -452,7 +452,7 @@ public final class VerseController: ObservableObject {
         o.mode = mode
         o.route = route
         o.roomAuto = settings.roomAuto
-        // The me layer goes into every session when it is on and has been built; without its file nothing is sent.
+        // The me layer goes into every session when it is on and has been built; without its file nothing is sent (`profileMissing`).
         if settings.useMeProfile, FileManager.default.fileExists(atPath: meProfile.appendingPathComponent("me.md").path) {
             o.me = MeProfilePaths(directory: meProfile)
         }
@@ -468,6 +468,9 @@ public final class VerseController: ObservableObject {
         o.transcriptURL = dir.appendingPathComponent("transcript.jsonl")
         return o
     }
+
+    /// The profile is on and has no file: the brain is told nothing about it, so the start line has to say it.
+    static func profileMissing(_ o: RunOptions, settings: AppSettings) -> Bool { settings.useMeProfile && o.me == nil }
 
     /// The first known meeting app that is running ("Comet"), for the ready panel.
     static func meetingAppName(bundleIDs: [String] = defaultMeetingApps) -> String? {
@@ -616,7 +619,7 @@ public final class VerseController: ObservableObject {
         overlay.config = settings.overlayConfig
         overlay.sessionStarting(lang: lang, session: name, app: route == .meeting && rehearsalRun == nil ? Self.meetingAppName() : nil,
                                 route: anytimeStart ? route : nil, unprepared: mode == .unprepared, auto: auto,
-                                callType: type, asksCallType: type == nil)
+                                callType: type, asksCallType: type == nil, profileMissing: Self.profileMissing(o, settings: settings))
         overlay.setCallCue(CallCue.load(sessionDir: dir))
         overlay.startClock()
         runner = r

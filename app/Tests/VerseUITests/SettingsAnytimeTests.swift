@@ -96,11 +96,15 @@ final class SettingsAnytimeTests: XCTestCase {
         let dir = URL(fileURLWithPath: "/tmp/verse-session")
         let withMe = try profileDir(withMe: true)
         s.useMeProfile = false
-        XCTAssertNil(VerseController.runOptions(sessionDir: dir, settings: s, fakeBrain: true, testFile: nil, meProfile: withMe).me,
-                     "off: start.me is null")
+        let off = VerseController.runOptions(sessionDir: dir, settings: s, fakeBrain: true, testFile: nil, meProfile: withMe)
+        XCTAssertNil(off.me, "off: start.me is null")
+        XCTAssertFalse(VerseController.profileMissing(off, settings: s), "he turned it off: nothing is missing")
         s.useMeProfile = true
-        XCTAssertNil(VerseController.runOptions(sessionDir: dir, settings: s, fakeBrain: true, testFile: nil,
-                                                meProfile: try profileDir(withMe: false)).me, "not built yet: nothing to send")
+        let gone = VerseController.runOptions(sessionDir: dir, settings: s, fakeBrain: true, testFile: nil, meProfile: try profileDir(withMe: false))
+        XCTAssertNil(gone.me, "no file: nothing to send")
+        XCTAssertTrue(VerseController.profileMissing(gone, settings: s), "the start line says it")
+        let there = VerseController.runOptions(sessionDir: dir, settings: s, fakeBrain: true, testFile: nil, meProfile: withMe)
+        XCTAssertFalse(VerseController.profileMissing(there, settings: s))
     }
 
     func testAPreparedMeetingRunIsWhatItWas() throws {

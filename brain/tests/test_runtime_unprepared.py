@@ -151,7 +151,7 @@ def test_card_now_without_an_open_partial_answers_the_last_final_remote_turn(tmp
     assert {e["turn_id"] for e in em.of("delta") if e["tier"] == "F"} == {"now-1", "now-2"}
 
 
-def test_card_now_with_nothing_heard_gives_a_status_message_and_calls_nothing(tmp_path):
+def test_card_now_with_nothing_heard_says_so_and_calls_nothing(tmp_path):
     async def go():
         b, t, em, _ = make(tmp_path, embedder=False)
         await start(b, session_dir(tmp_path), me=me_spec(), **UNPREPARED)
@@ -162,8 +162,7 @@ def test_card_now_with_nothing_heard_gives_a_status_message_and_calls_nothing(tm
 
     t, em = run(go())
     assert t.calls == []
-    last = [e for e in em.of("status")][-1]
-    assert last["state"] == "ready" and "nothing" in last["message"]
+    assert len(em.of("metric", stage="card_now_empty")) == 1
 
 
 def test_something_said_after_card_now_still_gets_its_own_card(tmp_path):
@@ -311,7 +310,7 @@ def test_the_new_messages_over_the_pipes(tmp_path):
                   "text": "what was the hardest bug you fixed in production"})
         _send(p, {"type": "control", "action": "lang", "lang": "it"})
         events = [e for _, e in _collect(q, time.time() + 1.5)]
-        assert any(e["type"] == "status" and "nothing" in e.get("message", "") for e in events)
+        assert any(e["type"] == "metric" and e["stage"] == "card_now_empty" for e in events)
         assert any(e["type"] == "delta" and e["tier"] == "F" and e["turn_id"] == "q1" for e in events)
         # a message the brain does not know is still ignored, and a missing me file is a notice, not a crash
         _send(p, {"type": "control", "action": "something_new"})

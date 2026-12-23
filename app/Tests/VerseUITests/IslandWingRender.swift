@@ -88,6 +88,8 @@ final class IslandWingRender: XCTestCase {
             ("start-degraded", start(Readiness(notes: long, answers: .notConfirmed), type: .work)),
             ("start-offline-behind", start(Readiness(notes: long, answers: .off(.connection), transcript: .behind), type: .personal)),
             ("start-no-profile", start(Readiness(notes: .profileMissing, answers: .off(.key)), type: .interview, route: nil)),
+            ("start-no-profile-on", start(Readiness(notes: .profileMissing, answers: .on, transcript: .on), type: .work)),
+            ("capsule-no-profile", start(Readiness(notes: .profileMissing, answers: .on, transcript: .on), type: .work, open: false)),
             ("capsule-quiet", start(Readiness(notes: notes, answers: .on, transcript: .on), type: .interview, open: false)),
             ("capsule-asks", start(Readiness(notes: notes, answers: .on), asks: true, open: false)),
             ("capsule-not-confirmed", start(Readiness(notes: notes, answers: .notConfirmed), type: .work, open: false)),

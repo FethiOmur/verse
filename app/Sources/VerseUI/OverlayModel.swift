@@ -88,9 +88,9 @@ public final class OverlayModel: ObservableObject {
     }
 
     public func sessionStarting(lang: String, session: String = "", app: String? = nil, route: AudioRoute? = nil, unprepared: Bool = false,
-                                auto: Bool = false, callType: CallType? = nil, asksCallType: Bool = false) {
+                                auto: Bool = false, callType: CallType? = nil, asksCallType: Bool = false, profileMissing: Bool = false) {
         reducer.sessionStarting(lang: lang, session: session, app: app, route: route, unprepared: unprepared, auto: auto,
-                                callType: callType, asksCallType: asksCallType, now: clock())
+                                callType: callType, asksCallType: asksCallType, profileMissing: profileMissing, now: clock())
         history.clear()
         turnOrder = [:]
         marks = CardMarks()

@@ -8,13 +8,13 @@ public struct Readiness: Equatable, Sendable {
         /// The brain has not said yet.
         case unknown
         case loaded(CallNotes)
-        /// The profile files are gone.
+        /// He wants his profile in the call, and its files are not there.
         case profileMissing
     }
 
     public enum Answers: Equatable, Sendable {
         case warming, on
-        /// The first request failed and none has worked since.
+        /// The first request failed, or the connection was lost, and no request has worked since.
         case notConfirmed
         case off(Reason)
         public enum Reason: Equatable, Sendable { case connection, credit, key, other }

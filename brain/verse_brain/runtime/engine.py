@@ -1371,7 +1371,6 @@ class Brain:
                 text = last.text
                 src = self.ts.get(last.turn_id)
         if not text.strip():
-            self._status("ready", "card now: nothing has been said by the other side yet", **self._ready_extra())
             self.emitter.metric("", "card_now_empty")
             return
         self._drop_held("card_now")
@@ -1558,6 +1557,9 @@ class Brain:
             if self.offline:
                 self.offline = False
                 self._status("ready", "back online", **self._ready_extra())
+                # The ping shows a connection, not that a request works: the keep-alive loop sends one on its next check.
+                for m in self.last_call_mono:
+                    self.last_call_mono[m] = 0.0
                 self._retry_pending()
 
     async def _keepalive_loop(self) -> None:
