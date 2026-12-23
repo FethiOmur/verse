@@ -137,7 +137,7 @@ public struct CalendarPrep: Sendable {
     public var budgetUSD: Double
     private let runner: any CommandRunning
 
-    public init(brainDir: URL, python: URL? = nil, outRoot: URL? = nil, fake: Bool = true, budgetUSD: Double = 0.45,
+    public init(brainDir: URL, python: URL? = nil, outRoot: URL? = nil, fake: Bool = true, budgetUSD: Double = 0.90,
                 runner: any CommandRunning = ProcessCommandRunner()) {
         self.brainDir = brainDir
         self.python = python ?? brainDir.appendingPathComponent(".venv/bin/python")

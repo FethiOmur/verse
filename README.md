@@ -42,10 +42,10 @@ cd app
 swift build
 
 # 3. Bundle the menu-bar app into app/build/Verse.app (ad-hoc signed)
-scripts/bundle-app.sh
+scripts/bundle-app.sh --dev
 ```
 
-`bundle-app.sh` records the repo's `brain/` folder in the app's Info.plist. Set `VERSE_BRAIN_DIR=/path/to/brain` to use a different folder at run time or at bundle time.
+`bundle-app.sh --dev` records the repo's `brain/` folder in the app's Info.plist, so every edit there reaches the app at once. For daily use, `scripts/release.sh --build` makes an app and brain that belong together. Set `VERSE_BRAIN_DIR=/path/to/brain` to use a different folder at run time or at bundle time.
 
 ## Your Anthropic API key
 

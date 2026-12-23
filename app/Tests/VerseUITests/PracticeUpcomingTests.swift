@@ -453,7 +453,7 @@ final class PracticeUpcomingTestsEventPrep: XCTestCase {
         _ = try await prep.makeSession(for: e, lang: "en")
         let argv = try XCTUnwrap(recorder.calls.first)
         XCTAssertEqual(Array(argv[0..<3]), ["-m", "verse_brain.prep", "--from-event"])
-        XCTAssertEqual(Array(argv[4...]), ["--lang", "en", "--out", "/tmp/sessions", "--budget-usd", "0.45"], "\(argv)")
+        XCTAssertEqual(Array(argv[4...]), ["--lang", "en", "--out", "/tmp/sessions", "--budget-usd", "0.9"], "\(argv)")
         let line = argv.joined(separator: " ")
         for banned in ["--fake", "SECRET-NOTES", "Ingrid", "ingrid@example", "sk-ant", "api-key", "--key", "ANTHROPIC"] {
             XCTAssertFalse(line.contains(banned), "\(banned) is on the line: \(line)")

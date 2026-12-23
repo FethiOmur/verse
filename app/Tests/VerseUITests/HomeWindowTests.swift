@@ -219,7 +219,7 @@ final class HomeUpNextTests: XCTestCase {
     func testTheAppsEventPrepBuildsALivePrepNotTheFake() throws {
         let prep = EventPrep.live(URL(fileURLWithPath: "/tmp/brain"))
         XCTAssertFalse(prep.fake, "the real path must not default to the offline fake")
-        XCTAssertEqual(prep.budgetUSD, 0.45)
+        XCTAssertEqual(prep.budgetUSD, 0.90)
     }
 
     func testPrepareClosureUsesTheInjectedPrepAndStaysOffline() async throws {

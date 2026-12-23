@@ -14,7 +14,7 @@ cd ../app
 swift build
 ```
 
-To run the bundled app, use `app/scripts/bundle-app.sh`. You need your own Anthropic key in the Keychain (see the README).
+To run the bundled app, use `app/scripts/bundle-app.sh --dev`. You need your own Anthropic key in the Keychain (see the README).
 
 ## Running targeted tests
 

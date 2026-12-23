@@ -13,7 +13,7 @@ colleague). A recording made by the meeting app itself is a second option; a scr
 a valid test (it can differ from what the other side receives).
 
 ## Setup (once)
-1. Build and open Verse (`app/scripts/bundle-app.sh`, then open `app/build/Verse.app`).
+1. Build and open Verse (`app/scripts/bundle-app.sh --dev`, then open `app/build/Verse.app`).
 2. Settings > Teleprompter: "Hide Verse from screen sharing (cards and prompter)" ON. Mode: Classic (no microphone needed for this test).
 3. Menu bar > "Teleprompter scripts…", paste a few lines of text, press Read. The prompter appears under the notch.
    Shortcuts while it is open: Ctrl+Option+P start/pause, B/N previous/next page, A/S slower/faster, H back to the top of the

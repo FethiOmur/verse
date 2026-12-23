@@ -23,7 +23,7 @@ Read once when a client is built (each brain process builds its clients at start
 Unset, empty, unreadable, or not an `http://` / `https://` URL: no base URL, and the behaviour is exactly what it was before (the
 direct path is not even wrapped). A URL with a user name, password, query or fragment is ignored too. The value is never logged.
 Today nothing in the app writes `api.json` or the proxy item: both are set by hand, and the brain picks a change up at its next
-start. The proxy must serve the same model ids (`claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-opus-5-5`); there is no model
+start. The proxy must serve the same model ids (all of `ROLES` in `brain/verse_brain/models.py`); there is no model
 mapping.
 
 `http://` sends the proxy's key in clear text. That is fine for a proxy on `127.0.0.1` / `localhost`; for any other host the brain

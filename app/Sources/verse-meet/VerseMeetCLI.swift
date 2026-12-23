@@ -25,7 +25,7 @@ func usage() -> Never {
            verse-meet prep --event-id ID [--repo PATH]... [--live] [--lang en] [--brain-dir DIR] [--python PATH] [--out DIR]
       events   lists events that end after now and start within MIN minutes (default 30)
       watch    polls once per second for microphone input in Brave, Chrome, Safari, Arc, Zoom and Teams
-      prep     builds a session folder from the event; offline and free unless --live (spend cap 0.45 USD)
+      prep     builds a session folder from the event; offline and free unless --live (spend cap 0.90 USD)
     """)
     exit(2)
 }
@@ -165,7 +165,7 @@ struct VerseMeetCLI {
             let outRoot = opts["--out"]?.last.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
             let repos = (opts["--repo"] ?? []).map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
             let prep = CalendarPrep(brainDir: brain, python: python, outRoot: outRoot, fake: !live)
-            out("prep: \(live ? "LIVE (cap 0.45 USD)" : "offline (--fake)") for \"\(event.title)\" | attendees \(event.attendees.count)")
+            out("prep: \(live ? "LIVE (cap 0.90 USD)" : "offline (--fake)") for \"\(event.title)\" | attendees \(event.attendees.count)")
             let session = try await prep.makeSession(for: event, repos: repos, lang: opts["--lang"]?.last ?? "en")
             out("session: \(session.path)")
         } catch { fail(error) }

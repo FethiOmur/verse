@@ -100,7 +100,7 @@ class Config:
     keepalive_check_s: float = 10.0
     bucket_fraction: float = 0.80
     # follow my answer (docs/specs/2026-10-16-verse-follow-my-answer-design.md); thresholds and their evidence: docs/follow-tuning.md
-    follow_default: bool = False       # `start.follow` absent = off (Swift always sends it; its setting defaults to on)
+    follow_default: bool = False       # `start.follow` absent = off (Swift always sends it; its setting defaults to off)
     follow_langs: tuple[str, ...] = ("en",)   # tuned on English only; other languages keep the card as it is
     follow: FollowParams = field(default_factory=FollowParams)
     own: OwnParams = field(default_factory=OwnParams)     # room route: the owner's own voice told by text (runtime/own.py)

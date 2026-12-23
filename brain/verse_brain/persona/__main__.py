@@ -291,7 +291,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--dry-run", action="store_true")
     for p in (u, b):
         p.add_argument("--force", action="store_true", help="run even when the session's fingerprint is unchanged")
-        p.add_argument("--budget-usd", type=float, default=None, help="spend cap per session request (default 0.40)")
+        p.add_argument("--budget-usd", type=float, default=None, help="spend cap per session request (default 0.80)")
         p.add_argument("--no-compile", action="store_true")
         p.add_argument("--compile-out", default=None)
         p.add_argument("--fake", action="store_true", help="empty answers: no network, no Keychain")

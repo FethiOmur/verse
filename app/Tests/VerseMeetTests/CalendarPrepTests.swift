@@ -69,7 +69,7 @@ final class CalendarPrepTests: XCTestCase {
         _ = try await prep.makeSession(for: event)
         let args = try XCTUnwrap(runner.calls.first?.args)
         XCTAssertFalse(args.contains("--fake"))
-        XCTAssertEqual(args[args.firstIndex(of: "--budget-usd")! + 1], "0.45")
+        XCTAssertEqual(args[args.firstIndex(of: "--budget-usd")! + 1], "0.9")
     }
 
     func testLiveFactoryBuildsARealRunAndAMissingKeyIsAClearError() async throws {
