@@ -152,11 +152,12 @@ public actor ListenSession {
         for (channel, p) in built {
             let micEnvelope = p.envelope
             let last = heard[channel]
+            let engine = p.engine
             do {
                 try await p.start(clock: clock, onIssue: { issueCont.yield($0) }) { r, origin in
                     let event = TranscriptEvent(channel: channel, text: r.text, isFinal: r.isFinal,
                                                 audioStart: origin + r.start, audioEnd: origin + r.end,
-                                                emittedAt: clock.now(), lang: lang, confidence: r.confidence)
+                                                emittedAt: clock.now(), lang: lang, confidence: r.confidence, engine: engine.engineName)
                     last?.note(event)
                     if channel == .me, let remoteEnvelope,
                        let f = gate.features(mic: micEnvelope, remote: remoteEnvelope, start: event.audioStart, end: event.audioEnd) {

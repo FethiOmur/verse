@@ -40,12 +40,17 @@ func usage() -> Never {
       --listen-at-once    with --file/--me-file: start the audio before the brain is ready, as live audio always does
                           (the default for a file is to wait for the brain so replays stay comparable)
       --restart-backoff N seconds before the first restart of a crashed brain, doubling after (default 1)
+      --asr-log PATH      append what recognition did (text and levels, no audio) to PATH, as the app does in asr.jsonl
+           verse-run --replay-asr FILE [--labels CSV]
+      --replay-asr FILE   run the turn logic again on a recorded asr.jsonl and print its turns and statistics (no recognizer, no brain)
+      --labels CSV        with --replay-asr: join the turns with labels (columns session,turn,label,reply_wanted; session is the folder's
+                          name, or the run key when the file holds several recordings)
     """)
     exit(2)
 }
 
 func parse(_ args: [String]) -> RunOptions {
-    var session: String?
+    var session: String?, asrLog: String?
     var o: RunOptions?
     var lang = "en", seconds: Double?, file: String?, meFile: String?, noBleedGate = false, gateCorrOnly = false, noEchoGuard = false, mic = true, follow = false
     var bundles: [String]?, brainDir: String?, fake = false, budget: Double?
@@ -84,6 +89,7 @@ func parse(_ args: [String]) -> RunOptions {
         case "--listen-at-once": listenAtOnce = true
         case "--restart-backoff": restartBackoff = Double(value(k))
         case "--trace": trace = true
+        case "--asr-log": asrLog = value(k)
         case "--drain": drain = Double(value(k))
         case "--brain-dir": brainDir = value(k)
         case "--fake-brain": fake = true
@@ -123,11 +129,33 @@ func parse(_ args: [String]) -> RunOptions {
     if listenAtOnce { opts.waitForBrainBeforeListening = false }
     if let restartBackoff { opts.restartBackoffSeconds = restartBackoff }
     opts.trace = trace
+    opts.asrLogURL = asrLog.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
     o = opts
     return o!
 }
 
+/// `--replay-asr FILE [--labels CSV]`: nothing else of a run is needed.
+func replay(_ args: [String]) async -> Int32 {
+    var paths: [String: URL] = [:]
+    var rest = args.dropFirst()
+    while let k = rest.popFirst() {
+        guard ["--replay-asr", "--labels"].contains(k), let v = rest.popFirst() else { stderr("verse-run: --replay-asr FILE goes with --labels CSV only"); usage() }
+        paths[k] = URL(fileURLWithPath: (v as NSString).expandingTildeInPath)
+    }
+    guard let file = paths["--replay-asr"] else { usage() }
+    do {
+        let labels = try paths["--labels"].map { try AsrReplay.labels(csv: String(contentsOf: $0, encoding: .utf8)) }
+        let session = file.absoluteURL.deletingLastPathComponent().lastPathComponent
+        print(AsrReplay.report(try await AsrReplay.run(file: file), session: session, labels: labels))
+        return 0
+    } catch {
+        stderr("verse-run: \(error)")
+        return 2
+    }
+}
+
 signal(SIGPIPE, SIG_IGN)
+if CommandLine.arguments.contains("--replay-asr") { exit(await replay(CommandLine.arguments)) }
 let options = parse(CommandLine.arguments)
 // Once, off the main thread, before any model load: removes compile bundles that killed runs left in the Core ML cache.
 E5BundleCacheCleaner.startOnce { stderr("verse-run: " + $0) }

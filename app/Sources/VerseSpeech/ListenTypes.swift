@@ -15,9 +15,11 @@ public struct TranscriptEvent: Sendable, Codable, Equatable {
     public var lang: String
     /// The engine's mean confidence for a final result, where it reports one.
     public var confidence: Double?
+    /// The engine that made the result.
+    public var engine: String?
 
     public init(channel: Channel, text: String, isFinal: Bool, audioStart: TimeInterval, audioEnd: TimeInterval,
-                emittedAt: TimeInterval, lang: String, confidence: Double? = nil) {
+                emittedAt: TimeInterval, lang: String, confidence: Double? = nil, engine: String? = nil) {
         self.channel = channel
         self.text = text
         self.isFinal = isFinal
@@ -26,6 +28,7 @@ public struct TranscriptEvent: Sendable, Codable, Equatable {
         self.emittedAt = emittedAt
         self.lang = lang
         self.confidence = confidence
+        self.engine = engine
     }
 }
 

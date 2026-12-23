@@ -3,7 +3,7 @@ import VerseAudio
 import VerseSpeech
 
 /// Thresholds and names the turn logic needs. Every number is a config value (plan P1-4).
-public struct TurnConfig: Sendable {
+public struct TurnConfig: Sendable, Codable {
     /// The owner's name and spellings the recognizer is known to produce for it (a short name often comes back as one syllable).
     public var ownerName: String
     public var ownerAliases: [String]
@@ -225,6 +225,13 @@ public actor TurnEngine {
         /// Session time of the end of a `turn`'s last recognized word, for `lag_s`. The event's `t_audio_end` is the end of the
         /// sound where the audio level knows it, which looks current also when the words are half a minute old.
         public var wordsEnd: TimeInterval? = nil
+        /// Session time at which a `turn`'s first recognized word began.
+        public var wordsStart: TimeInterval? = nil
+        /// A `turn` that closed (`quiet`) because the longest wait for the audio ran out (`audioWaitCapMs`). For the log only.
+        public var byCap = false
+
+        /// `closedBy` as the recognition log has it: also `cap`, which nobody else is told.
+        var loggedReason: String? { byCap ? "cap" : closedBy?.rawValue }
     }
 
     /// The language of one turn's text (spec 2.5, per-turn `lang`). In AUTO the speech engine can lag behind the language that is
@@ -453,8 +460,8 @@ public actor TurnEngine {
             // The me result never became credible speech within the window, yet it is still there: the owner is talking.
             out += closeRemote(at: held + Double(config.meCloseHoldMs) / 1000, reason: .meHold)
         }
-        if let r = remote, deadline(r, remote: true) <= now {
-            out += closeRemote(at: max(deadline(r, remote: true), r.lastChange), reason: .quiet)
+        if let r = remote, case let end = endpoint(r, remote: true), end.at <= now {
+            out += closeRemote(at: max(end.at, r.lastChange), reason: .quiet, byCap: end.cap)
         }
         if let m = me, deadline(m, remote: false) <= now {
             out += closeMe(at: max(deadline(m, remote: false), m.lastChange), reason: .quiet)
@@ -522,12 +529,15 @@ public actor TurnEngine {
     /// condition never held and every turn waited out the cap. The recognizer decodes whole chunks and delivers a result
     /// per chunk (a final too), so a result that arrived `recognizerSettleMs` after the quiet began has seen the end of
     /// the speech. When none arrives, `recognizerCatchUpMs` after the quiet is long enough for one chunk.
-    private func deadline(_ t: Turn, remote isRemote: Bool) -> TimeInterval {
+    private func deadline(_ t: Turn, remote isRemote: Bool) -> TimeInterval { endpoint(t, remote: isRemote).at }
+
+    /// `deadline`, and whether it is the cap that ends the turn.
+    private func endpoint(_ t: Turn, remote isRemote: Bool) -> (at: TimeInterval, cap: Bool) {
         var T = Double(isRemote ? endpointMs(t) : config.meEndpointMs) / 1000
         let fragment = isRemote && isFragment(t)
         if fragment { T = max(T, Double(config.fragmentHoldMs) / 1000) }
         let textDue = (isRemote ? t.lastChange : max(t.lastChange, t.lastResult)) + T
-        guard isRemote, levelsSeen, lastActive.isFinite, lastActive >= t.startedAt - 3 else { return textDue }
+        guard isRemote, levelsSeen, lastActive.isFinite, lastActive >= t.startedAt - 3 else { return (textDue, false) }
         var cap = t.lastChange + (fragment ? T : 0) + max(T, Double(config.audioWaitCapMs) / 1000)
         // Judged by where the audio stood when the cap ran out, not by the clock: once extended, a turn stays extended, and the
         // quiet that follows closes it the ordinary way.
@@ -537,7 +547,7 @@ public actor TurnEngine {
         let caughtUp = t.audioEnd >= lastActive - 0.05 || t.lastResult >= lastActive + Double(config.recognizerSettleMs) / 1000
         var due = lastActive + (caughtUp ? T : max(T, Double(config.recognizerCatchUpMs) / 1000))
         due = max(due, t.lastChange + Double(config.burstSettleMs) / 1000)
-        return min(due, cap)
+        return cap < due ? (cap, true) : (due, false)
     }
 
     // MARK: remote channel
@@ -721,7 +731,7 @@ public actor TurnEngine {
 
     /// `reason == .quiet`: the turn ended because the audio went quiet (not because the owner or a new utterance started),
     /// so the end of the sound is known and becomes the turn's `t_audio_end`.
-    private func closeRemote(at t: TimeInterval, reason: TurnCloseReason) -> [Timed] {
+    private func closeRemote(at t: TimeInterval, reason: TurnCloseReason, byCap: Bool = false) -> [Timed] {
         guard let turn = remote else { return [] }
         let byQuiet = reason == .quiet
         remote = nil
@@ -747,7 +757,8 @@ public actor TurnEngine {
         ownerSpokeSinceRemote = false
         return [endHit].compactMap { $0 } + [Timed(at: t, event: .turn(turnID: turn.id, speaker: remoteSpeaker, text: turn.text, addressee: who, tAudioEnd: audioEnd,
                                           kind: remoteKind(turn, lang: turnLanguage, closedBy: reason)), lang: turnLanguage,
-                      cue: Cues.cueMatch(turn.text, lang: turnLanguage), continues: turn.continues, closedBy: reason, wordsEnd: turn.audioEnd)]
+                      cue: Cues.cueMatch(turn.text, lang: turnLanguage), continues: turn.continues, closedBy: reason,
+                      wordsEnd: turn.audioEnd, wordsStart: turn.segments.first?.start, byCap: byCap)]
     }
 
     /// The remote turn a new one starting at audio time `start` goes on with: the last one sent, when it ended less than
@@ -929,7 +940,7 @@ public actor TurnEngine {
         let lang = turnLang(turn.text)
         return [Timed(at: t, event: .turn(turnID: turn.id, speaker: .me, text: turn.text, addressee: .unknown, tAudioEnd: turn.audioEnd,
                                           kind: Cues.kind(of: turn.text, lang: lang, minWords: config.minTurnWords, terms: terms)), lang: lang,
-                      closedBy: reason, wordsEnd: turn.audioEnd)]
+                      closedBy: reason, wordsEnd: turn.audioEnd, wordsStart: turn.segments.first?.start)]
     }
 
     // MARK: addressee

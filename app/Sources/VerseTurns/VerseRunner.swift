@@ -220,6 +220,9 @@ public struct RunOptions: Sendable {
     /// `wall0` (Unix seconds, 3 decimals) and `t_wall` = `wall0 + t_audio_end`, so the app can order several runs of one session
     /// folder. Text only, never audio.
     public var transcriptURL: URL?
+    /// When set, what recognition did is appended here (`AsrLog`: results, levels, engine states, language votes; never audio), and the
+    /// engine states also go to `events.jsonl` in the session folder.
+    public var asrLogURL: URL?
     /// How long after it was sent a question still counts as "being answered" when the brain crashes (it is re-sent
     /// to the restarted brain).
     public var resendWindowSeconds = 20.0
@@ -357,6 +360,7 @@ public final class VerseRunner: @unchecked Sendable {
     private let brainSendLock = NSLock()
     private let state: OSAllocatedUnfairLock<State>
     private let logFn: @Sendable (String) -> Void
+    private let asr: AsrLog?
 
     private struct State {
         var stopRequested = false
@@ -436,6 +440,7 @@ public final class VerseRunner: @unchecked Sendable {
     public init(options: RunOptions, log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.options = options
         self.logFn = log
+        asr = options.asrLogURL.map { AsrLog(url: $0, eventsURL: options.sessionDir.appendingPathComponent("events.jsonl"), say: log) }
         var initial = State()
         initial.route = options.route
         initial.lang = options.lang
@@ -490,6 +495,7 @@ public final class VerseRunner: @unchecked Sendable {
     public func run() async -> Int32 {
         let code = await runInner()
         closeTranscript()
+        asr?.close()
         emitSinkOnly(.ended(exitCode: code))
         return code
     }
@@ -584,6 +590,7 @@ public final class VerseRunner: @unchecked Sendable {
         let originMe = await session.channelOrigin(.me)
         let wall0 = Text.ms(Date().timeIntervalSince1970 - now0)      // as every record has it (`RunKey`)
         state.withLock { $0.wall0 = wall0 }
+        asr?.start(wall0: wall0, config: turnCfg, route: o.route, auto: o.autoLanguage)
         tellRun()
         var t0: [String: Any] = ["type": "metric", "turn_id": "", "stage": "session_t0", "t": Text.ms(wall0), "origin_remote": Text.ms(origin),
                                  "source": "verse-run", "lang": o.lang, "fake_brain": o.fakeBrain, "brain_pid": Int(firstPID)]
@@ -635,6 +642,7 @@ public final class VerseRunner: @unchecked Sendable {
             // 1. What the old pipeline had open is over now: its turns are closed (one final each) before the new recognizer's
             //    first words can be taken for a continuation. Turn numbers go on in the same engine.
             let endOfOld = old.offset + (await old.session.now())
+            asr?.flush(at: endOfOld)
             dispatch(await engine.flush(at: endOfOld))
             // 2. The run time at which the new pipeline's clock started: both clocks run, so it is their difference.
             let offset = old.offset + (await old.session.now()) - (await p.next.now())
@@ -643,6 +651,7 @@ public final class VerseRunner: @unchecked Sendable {
             let follow = o.follow && p.route != .room
             await engine.reconfigure(lang: p.lang, roomMode: p.route == .room, roomAuto: p.route == .room ? o.roomAuto : nil,
                                      emitMePartials: follow)
+            asr?.listen(at: endOfOld, lang: p.lang, route: p.route, roomAuto: p.route == .room ? o.roomAuto : nil, mePartials: follow)
             state.withLock { s in s.route = p.route; s.lang = p.lang }
             if p.route != route0 {
                 sendControl(.setRoute(p.route, roomAuto: p.route == .room ? o.roomAuto : nil, follow: o.follow))
@@ -683,6 +692,7 @@ public final class VerseRunner: @unchecked Sendable {
                 }
                 o.transcriptTap?(e)
                 if o.trace { log(String(format: "trace event %@ t=%.2f audio=%.2f-%.2f final=%@ %@", e.channel.rawValue, e.emittedAt, e.audioStart, e.audioEnd, e.isFinal ? "y" : "n", e.text)) }
+                asr?.result(e)
                 dispatch(await engine.ingestTimed(e))
                 for d in await engine.takeEchoDrops() {
                     emitJSON(["type": "metric", "turn_id": "", "stage": "echo_guard_dropped", "text": d.text, "is_final": d.isFinal,
@@ -699,6 +709,7 @@ public final class VerseRunner: @unchecked Sendable {
                 }
                 if let outcome, !outcome.applied, detector.current == outcome.lang {
                     detector.revert(to: nowLang, lastSwitchAt: autoPrevSwitch)
+                    asr?.decisionFailed(to: outcome.lang, at: t)
                 }
                 if wantAuto != detector.auto {
                     sendControl(.setLanguageAuto(wantAuto))      // the brain's cards follow the dominant language, or the pin
@@ -711,7 +722,10 @@ public final class VerseRunner: @unchecked Sendable {
                 }
                 if detector.auto, !switching {
                     let before = detector.lastSwitchAt
-                    if let d = detector.advance(to: t) {
+                    let decided = detector.advance(to: t)
+                    for v in detector.takeVotes() { asr?.vote(v) }
+                    if let d = decided {
+                        asr?.decision(d, at: t)
                         autoPrevSwitch = before
                         emitJSON(["type": "metric", "turn_id": "", "stage": "lang_auto", "from": d.from, "to": d.to, "finals": d.finals,
                                   "speech_s": Text.ms(d.seconds), "channel": d.channel.rawValue, "t": Text.ms(t), "source": "verse-run"])
@@ -725,6 +739,7 @@ public final class VerseRunner: @unchecked Sendable {
                     }
                 }
                 if o.trace, Int(t * 100) % 10 == 0 { log(String(format: "trace level t=%.2f %@", t, db.map { String(format: "%.1f dBFS", $0) } ?? "silent")) }
+                asr?.tick(t, db: db)
                 dispatch(await engine.noteRemoteLevel(db, at: t))
             case .ended(let gen):
                 guard gen == leg.gen else { continue }
@@ -747,7 +762,9 @@ public final class VerseRunner: @unchecked Sendable {
         timer.cancel()
         for l in legs { l.cancelTasks() }
         let last = leg
-        dispatch(await engine.flush(at: last.offset + (await last.session.now())))
+        let end = last.offset + (await last.session.now())
+        asr?.flush(at: end)
+        dispatch(await engine.flush(at: end))
         // What the two echo defenses discarded (text and times only), one line each plus a total.
         for l in legs {
             for d in l.session.droppedEchoLog {
@@ -820,6 +837,7 @@ public final class VerseRunner: @unchecked Sendable {
     /// What the recognizers say about themselves: into the log (for a front end; `verse-run` prints the lines on stderr, where the
     /// replay tools read them), and to the front end when the transcript falls behind or has caught up.
     private func engineStatus(_ s: ListenStatus) {
+        asr?.status(s)
         if options.sink == nil { ListenStatus.writeToStderr(s) } else { log("speech " + s.jsonLine) }
         switch s.state {
         case "transcription_behind": setTranscriptBehind(true)
@@ -872,7 +890,18 @@ public final class VerseRunner: @unchecked Sendable {
                 self?.emitJSON(Self.issueObject(issue))
             }
         }
-        leg.tasks = [ticker, issues] + (levelTask.map { [$0] } ?? [])
+        let asrLevels: Task<Void, Never>? = asr.map { asr in
+            Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(AsrLog.levelStep))
+                    if Task.isCancelled { break }
+                    let t = await session.now()
+                    let lv = await session.levels(window: AsrLog.levelStep)
+                    asr.level(t + offset, remote: lv[.remote]?.rmsDbfs, me: lv[.me]?.rmsDbfs, hasMe: lv[.me] != nil)
+                }
+            }
+        }
+        leg.tasks = [ticker, issues] + [levelTask, asrLevels].compactMap { $0 }
         return leg
     }
 
@@ -1023,7 +1052,7 @@ public final class VerseRunner: @unchecked Sendable {
     }
 
     /// The owner's mark on a card (`BrainCommand.cardMark`); the brain writes it to the session's events.jsonl. Returns false when
-    /// no brain is running (the mark is then lost: nothing else writes events.jsonl).
+    /// no brain is running (the mark is then lost).
     @discardableResult
     public func markCard(card: String, mark: String, turn: String?, question: String?) -> Bool {
         sendControl(.cardMark(card: card, mark: mark, turn: turn, question: question))
@@ -1425,7 +1454,10 @@ public final class VerseRunner: @unchecked Sendable {
         for t in timed {
             let ev = t.event
             let fields = Self.turnFields(t, now: Date().timeIntervalSince1970 - state.withLock { $0.wall0 })
-            if case .turn = ev { appendTranscript(ev, lang: t.lang, fields: fields) }
+            if case .turn = ev {
+                asr?.turn(t, lag: fields["lag_s"]?.double)
+                appendTranscript(ev, lang: t.lang, fields: fields)
+            }
             if ev.isForBrain {
                 // Words that were already old when they were heard get no card, so there is nothing to ask a later brain again.
                 let question = isAnswerableQuestion(ev) && (fields["lag_s"]?.double ?? 0) <= Self.maxLag

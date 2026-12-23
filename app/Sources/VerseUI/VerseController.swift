@@ -499,6 +499,7 @@ public final class VerseController: ObservableObject {
             o.seconds = liveSessionSeconds
         }
         o.transcriptURL = dir.appendingPathComponent("transcript.jsonl")
+        o.asrLogURL = dir.appendingPathComponent("asr.jsonl")
         return o
     }
 
