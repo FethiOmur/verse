@@ -1686,6 +1686,22 @@
         }
       }
     },
+    "Add credit": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiungi credito"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kredi ekle"
+          }
+        }
+      }
+    },
     "Add details": {
       "localizations": {
         "it": {
@@ -2006,6 +2022,22 @@
         }
       }
     },
+    "Allow the calendar…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consenti il calendario…"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Takvime izin ver…"
+          }
+        }
+      }
+    },
     "Allow Verse in System Settings > Privacy & Security > Calendars.": {
       "localizations": {
         "it": {
@@ -2066,6 +2098,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hazırlıksız görüşme, Mülakat'ı seçene kadar iş görüşmesidir. Genel yanıtların o zaman yüklenir."
+          }
+        }
+      }
+    },
+    "and %lld more": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e altri %lld"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ve %lld tane daha"
+          }
+        }
+      }
+    },
+    "Another app uses %@. Start works from here and from the menu.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un’altra app usa %@. Puoi avviare da qui e dal menu."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Başka bir uygulama %@ kullanıyor. Buradan ve menüden başlatabilirsin."
           }
         }
       }
@@ -2694,6 +2758,22 @@
         }
       }
     },
+    "Asked at the first call": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Viene chiesto alla prima chiamata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İlk görüşmede sorulur"
+          }
+        }
+      }
+    },
     "Audio error: %@": {
       "localizations": {
         "it": {
@@ -3142,6 +3222,22 @@
         }
       }
     },
+    "Change": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambia"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Değiştir"
+          }
+        }
+      }
+    },
     "Changes what Verse reads for this call": {
       "localizations": {
         "it": {
@@ -3154,6 +3250,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "Verse'ün bu görüşme için ne okuyacağını değiştirir"
+          }
+        }
+      }
+    },
+    "Choose a preparation…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scegli una preparazione…"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hazırlık seç…"
+          }
+        }
+      }
+    },
+    "Chooses another preparation": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sceglie un’altra preparazione"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Başka bir hazırlık seçer"
+          }
+        }
+      }
+    },
+    "Chosen by you": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scelta da te"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Senin seçimin"
           }
         }
       }
@@ -4766,6 +4910,22 @@
         }
       }
     },
+    "Dictation cannot type: Verse needs the Accessibility permission.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La dettatura non può scrivere: Verse ha bisogno del permesso Accessibilità."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dikte yazamıyor: Verse’in Erişilebilirlik iznine ihtiyacı var."
+          }
+        }
+      }
+    },
     "Dictation failed: %@": {
       "localizations": {
         "it": {
@@ -6298,6 +6458,22 @@
         }
       }
     },
+    "It could not be prepared. Try again, or start without it.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non è stato possibile prepararla. Riprova, o avvia senza."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hazırlanamadı. Yeniden dene ya da hazırlıksız başlat."
+          }
+        }
+      }
+    },
     "It has no sessions. No session is deleted.": {
       "localizations": {
         "it": {
@@ -6550,6 +6726,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Diller"
+          }
+        }
+      }
+    },
+    "Last call": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultima chiamata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Son görüşme"
+          }
+        }
+      }
+    },
+    "Later": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Più tardi"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daha sonra"
           }
         }
       }
@@ -7814,6 +8022,22 @@
         }
       }
     },
+    "Needs attention": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Da sistemare"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dikkat gerekiyor"
+          }
+        }
+      }
+    },
     "Never": {
       "localizations": {
         "it": {
@@ -8034,6 +8258,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sıradaki"
+          }
+        }
+      }
+    },
+    "Next call": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prossima chiamata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sıradaki görüşme"
           }
         }
       }
@@ -8472,6 +8712,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Eşleşme yok"
+          }
+        }
+      }
+    },
+    "No meeting ahead": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna riunione in vista"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yaklaşan toplantı yok"
           }
         }
       }
@@ -8972,6 +9228,22 @@
         }
       }
     },
+    "Not prepared yet. You can start without it.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non ancora preparata. Puoi avviare anche così."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Henüz hazırlanmadı. Hazırlıksız da başlatabilirsin."
+          }
+        }
+      }
+    },
     "Not prepared yet: Verse prepares it from the invite first": {
       "localizations": {
         "it": {
@@ -9244,6 +9516,22 @@
         }
       }
     },
+    "Now": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adesso"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Şimdi"
+          }
+        }
+      }
+    },
     "Number of people, and who does what": {
       "localizations": {
         "it": {
@@ -9336,6 +9624,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Toplantı algılandığında başlatmayı öner"
+          }
+        }
+      }
+    },
+    "on now": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "in corso"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "şu an sürüyor"
           }
         }
       }
@@ -9500,6 +9804,38 @@
         }
       }
     },
+    "Open Network Settings": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri impostazioni di rete"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ağ ayarlarını aç"
+          }
+        }
+      }
+    },
+    "Open prep": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri preparazione"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hazırlığı aç"
+          }
+        }
+      }
+    },
     "Open Sessions": {
       "localizations": {
         "it": {
@@ -9512,6 +9848,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Oturumları Aç"
+          }
+        }
+      }
+    },
+    "Open Settings": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri Impostazioni"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ayarları aç"
           }
         }
       }
@@ -9768,6 +10120,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Yapıştır"
+          }
+        }
+      }
+    },
+    "Paste an invitation or a conversation, and Verse prepares your answers. In a call they show at the top of the screen.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incolla un invito o una conversazione e Verse prepara le tue risposte. Durante la chiamata appaiono in cima allo schermo."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bir davet ya da yazışma yapıştır, Verse yanıtlarını hazırlasın. Görüşmede ekranın üstünde görünürler."
           }
         }
       }
@@ -10124,22 +10492,6 @@
         }
       }
     },
-    "Practise": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Esercitati"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pratik yap"
-          }
-        }
-      }
-    },
     "Practise for": {
       "localizations": {
         "it": {
@@ -10204,6 +10556,22 @@
         }
       }
     },
+    "Prepare a call": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prepara una chiamata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Görüşme hazırla"
+          }
+        }
+      }
+    },
     "Prepare for this meeting": {
       "localizations": {
         "it": {
@@ -10248,6 +10616,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Yaklaşan toplantıları otomatik hazırla"
+          }
+        }
+      }
+    },
+    "Prepare your first call": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prepara la tua prima chiamata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İlk görüşmeni hazırla"
           }
         }
       }
@@ -10354,6 +10738,54 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "Prepared, with %lld answers.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparata, con %lld risposte."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hazır, %lld yanıtla."
+          }
+        }
+      }
+    },
+    "Prepared, with one answer.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparata, con una risposta."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hazır, bir yanıtla."
+          }
+        }
+      }
+    },
+    "Prepared.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparata."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hazırlandı."
           }
         }
       }
@@ -11244,6 +11676,22 @@
         }
       }
     },
+    "Review": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rivedi"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gözden geçir"
+          }
+        }
+      }
+    },
     "Role, employer and product": {
       "localizations": {
         "it": {
@@ -12034,6 +12482,22 @@
         }
       }
     },
+    "Shows it on Today": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo mostra in Oggi"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bugün sayfasında gösterir"
+          }
+        }
+      }
+    },
     "Shows the normal Verse card under the notch.": {
       "localizations": {
         "it": {
@@ -12376,6 +12840,22 @@
         }
       }
     },
+    "Start now uses %@.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avviando ora si usa %@."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Şimdi başlatırsan %@ kullanılır."
+          }
+        }
+      }
+    },
     "Start practice": {
       "localizations": {
         "it": {
@@ -12420,6 +12900,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hazırlıksız başlat"
+          }
+        }
+      }
+    },
+    "Start uses this preparation from %@. Before that it begins an unprepared call.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avvia usa questa preparazione dalle %@. Prima inizia una chiamata non preparata."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Başlat bu hazırlığı saat %@ itibarıyla kullanır. Öncesinde hazırlıksız bir görüşme başlar."
+          }
+        }
+      }
+    },
+    "Start works at any time, also without a preparation.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Puoi avviare in ogni momento, anche senza preparazione."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İstediğin an başlatabilirsin, hazırlık olmadan da."
           }
         }
       }
@@ -14008,6 +14520,22 @@
         }
       }
     },
+    "Try again": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riprova"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yeniden dene"
+          }
+        }
+      }
+    },
     "Turkish": {
       "localizations": {
         "it": {
@@ -14772,6 +15300,22 @@
         }
       }
     },
+    "Verse is preparing it now. You can go on with something else.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse la sta preparando. Intanto puoi fare altro."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse şimdi hazırlıyor. Bu arada başka işine bakabilirsin."
+          }
+        }
+      }
+    },
     "Verse is writing…": {
       "localizations": {
         "it": {
@@ -14836,6 +15380,38 @@
         }
       }
     },
+    "Verse may not record system audio, so it cannot hear the others.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse non può registrare l’audio di sistema, quindi non sente gli altri."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse’in sistem sesini kaydetme izni yok, bu yüzden diğerlerini duyamaz."
+          }
+        }
+      }
+    },
+    "Verse may not use the microphone, so it cannot hear you.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse non può usare il microfono, quindi non ti sente."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse’in mikrofon izni yok, bu yüzden seni duyamaz."
+          }
+        }
+      }
+    },
     "Verse needs System Audio Recording to hear the meeting app. Allow it in System Settings, then press Start again.": {
       "localizations": {
         "it": {
@@ -14864,6 +15440,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Verse’ün görüşmede senin tarafını duyabilmesi için mikrofon gerekir. Sistem Ayarları’nda izin ver, sonra tekrar Başlat’a bas."
+          }
+        }
+      }
+    },
+    "Verse needs your Claude key to answer.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per rispondere, a Verse serve la tua chiave Claude."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse’in yanıt vermesi için Claude anahtarın gerekiyor."
           }
         }
       }

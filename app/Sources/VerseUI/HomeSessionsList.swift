@@ -118,6 +118,18 @@ struct HomeSessionsList: View {
             Text("Sessions", bundle: .module).font(VT.Font.largeTitle).tracking(VT.Font.largeTitleTracking).foregroundStyle(ink.primary)
                 .padding(.leading, 10)
             Spacer(minLength: 8)
+            Button { router.page = .prepare } label: {
+                Image(systemName: "plus").font(.system(size: 12.5, weight: .medium)).foregroundStyle(ink.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(ink.fill, in: RoundedRectangle(cornerRadius: VT.Radius.chip, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(HomePressStyle())
+            .keyboardShortcut("n", modifiers: .command)
+            .help(Text("New preparation", bundle: .module))
+            .accessibilityLabel(Text("New preparation", bundle: .module))
+            .accessibilityIdentifier("verse.home.sessions.new")
+            .padding(.trailing, 6)
             // Ask all meetings (memory spec 5.2): opens the panel in the scope across every indexed session.
             Button { router.showAsk(.all) } label: {
                 Image(systemName: "bubble.left.and.text.bubble.right").font(.system(size: 12.5, weight: .medium)).foregroundStyle(ink.secondary)

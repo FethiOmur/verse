@@ -4,11 +4,12 @@ import VerseAudio
 
 /// The home window's pages (UI redesign spec 4.2).
 public enum HomePage: String, CaseIterable, Identifiable, Sendable {
-    case prepare, me, sessions, people, practice, scripts, settings
+    case today, sessions, me, settings, practice, scripts, people, prepare
 
     public var id: String { rawValue }
     public var title: String {
         switch self {
+        case .today: L10n.tr("Today")
         case .prepare: L10n.tr("Prepare")
         case .me: L10n.tr("Me")
         case .sessions: L10n.tr("Sessions")
@@ -20,6 +21,7 @@ public enum HomePage: String, CaseIterable, Identifiable, Sendable {
     }
     var symbol: String {
         switch self {
+        case .today: "sun.max"
         case .prepare: "checklist"
         case .me: "person.text.rectangle"
         case .sessions: "clock.arrow.circlepath"
@@ -29,6 +31,47 @@ public enum HomePage: String, CaseIterable, Identifiable, Sendable {
         case .settings: "gearshape"
         }
     }
+}
+
+/// What the sidebar offers. Four pages always; the rest under "More", where People and Folders are only worth a row once they have
+/// something in them. Prepare has no row: Today and Sessions open it (⌘N).
+enum HomeNavigation {
+    enum Item: Hashable, Identifiable {
+        case page(HomePage)
+        /// Sessions, grouped by folder.
+        case folders
+
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .page(let p): p.title
+            case .folders: L10n.tr("Folders")
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .page(let p): p.symbol
+            case .folders: "folder"
+            }
+        }
+    }
+
+    static let main: [HomePage] = [.today, .sessions, .me, .settings]
+
+    static func more(people: Bool, folders: Bool) -> [Item] {
+        [.page(.practice), .page(.scripts)] + (people ? [.page(.people)] : []) + (folders ? [.folders] : [])
+    }
+
+    /// Someone he has met: a person, not hidden, with a meeting that was held.
+    static func hasPeople(_ file: PeopleFile, folders: FoldersFile, sessions: [HomeSession]) -> Bool {
+        let held = sessions.filter(EntityResolver.wasHeld)
+        return !held.isEmpty && file.entities.contains { e in
+            e.kind == .person && !e.hidden && held.contains { EntityResolver.belongs($0.name, to: e, file: file, folders: folders) }
+        }
+    }
+
+    /// The row that is lit for `page`: Prepare is a step of Today.
+    static func lit(for page: HomePage) -> HomePage { page == .prepare ? .today : page }
 }
 
 /// What the Ask panel is about (memory spec 2.3): one session, one person or company, or every indexed session.
@@ -62,10 +105,12 @@ public final class HomeRouter: ObservableObject {
     public nonisolated static let windowID = "home"
     static let windowIdentifier = NSUserInterfaceItemIdentifier("\(AppIdentity.bundleID).home")
 
-    @Published public var page: HomePage = .prepare
+    @Published public var page: HomePage = .today
+    /// "More" is open in the sidebar.
+    @Published var moreOpen = false
     /// The session folder name the Sessions page has selected.
     @Published public var selectedSession: String?
-    /// A prepared session Up next asked Practice to select ("Practise"); the Practice page takes it and clears it.
+    /// A prepared session Practice is asked to select; the Practice page takes it and clears it.
     @Published public var practiceSession: String?
     /// The person or company the People page has selected (an entity id; it may be an old id that `merged` redirects).
     @Published public var selectedEntity: String?
@@ -91,8 +136,8 @@ public final class HomeRouter: ObservableObject {
         raise()
     }
 
-    /// Opens Practice with `session` chosen as "A meeting" (the page selects it when it appears). From inside the home
-    /// window, like the other Up next buttons: it changes the page and does not raise the window.
+    /// Opens Practice with `session` chosen as "A meeting" (the page selects it when it appears). It changes the page and does not
+    /// raise the window.
     public func showPractice(session: String) {
         practiceSession = session
         page = .practice
@@ -128,6 +173,13 @@ public final class HomeRouter: ObservableObject {
     public func show(_ page: HomePage, openWindow: OpenWindowAction) {
         register(openWindow: openWindow)
         show(page)
+    }
+
+    /// The menu's Open Verse: a window that is open comes to the front as it is, a closed one opens on Today.
+    public func open(openWindow: OpenWindowAction) {
+        register(openWindow: openWindow)
+        if Self.homeWindow().map({ $0.isVisible || $0.isMiniaturized }) != true { page = .today }
+        raise()
     }
 
     /// Testing: `VERSE_HOME_NOACTIVATE=1` shows the window without taking the keyboard focus.

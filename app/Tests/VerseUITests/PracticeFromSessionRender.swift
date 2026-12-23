@@ -51,7 +51,7 @@ final class PracticeFromSessionRender: XCTestCase {
             router.page = .practice
             let url = outDir.appendingPathComponent("home-practice-meeting-\(dark ? "dark" : "light").png")
             try await HomeRender.capture(HomeRender.Scene(context: fixtures.context(router: router), dark: dark, override: nil), size: HomeRender.canvas, dark: dark, to: url)
-            // Up next with the Practise button.
+            // Up next.
             let prep = HomeRouter()
             prep.page = .prepare
             let up = outDir.appendingPathComponent("home-prepare-upnext-practise-\(dark ? "dark" : "light").png")

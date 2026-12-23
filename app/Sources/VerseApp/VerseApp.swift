@@ -80,14 +80,14 @@ struct VerseMenu: View {
         } else {
             IdleMenuSection(controller: controller, selector: controller.selector, autoPrep: controller.autoPrep,
                             watcher: controller.calendarWatcher, meetingSettings: controller.meeting.settings, sim: sim,
-                            rehearsal: rehearsal)
+                            health: controller.health, rehearsal: rehearsal)
         }
         Divider()
         // The last dictation, while dictation is on and one is kept (rows and their divider, or nothing).
         DictationMenuItems(dictation: controller.dictation)
         // Dictation's language and the per-app choice for the app in front (submenu and its divider, or nothing).
         DictationLanguageMenu(dictation: controller.dictation)
-        Button { HomeRouter.shared.show(HomeRouter.shared.page, openWindow: openWindow) } label: { Text("Open Verse", bundle: L10n.bundle) }
+        Button { HomeRouter.shared.open(openWindow: openWindow) } label: { Text("Open Verse", bundle: L10n.bundle) }
         Button {
             HomeRouter.shared.show(.settings, openWindow: openWindow)
         } label: { Text("Settings…", bundle: L10n.bundle) }
@@ -108,6 +108,7 @@ struct IdleMenuSection: View {
     @ObservedObject var watcher: CalendarWatcher
     @ObservedObject var meetingSettings: MeetingSettings
     @ObservedObject var sim: SimController
+    @ObservedObject var health: ReadinessModel
     let rehearsal: RehearsalDesk
     @Environment(\.openWindow) private var openWindow
 
@@ -115,6 +116,15 @@ struct IdleMenuSection: View {
         let picker = controller.pickerModel()
         let next = NextMeetingRows.make(target: selector.target, picker: picker, now: controller.clock(), calendar: controller.calendar)
         let preview = controller.startPreview()
+        // Only what is in the way; a click does the one thing that helps.
+        let problems = controller.healthRows
+        ForEach(problems) { p in
+            Button { controller.perform(p) { HomeRouter.shared.show(.settings, openWindow: openWindow) } } label: {
+                Label { Text(verbatim: p.sentence) } icon: { Image(systemName: "exclamationmark.triangle") }
+            }
+            .accessibilityHint(Text(verbatim: p.actionTitle))
+        }
+        if !problems.isEmpty { Divider() }
         if let next {
             Text(verbatim: next.meeting)
             Text(verbatim: next.stateText)
@@ -327,7 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let args = CommandLine.arguments
         // `--open-home [page]`: opens the home window at launch (testing).
         if let i = args.firstIndex(of: "--open-home") {
-            let page = (i + 1 < args.count ? HomePage(rawValue: args[i + 1]) : nil) ?? .prepare
+            let page = (i + 1 < args.count ? HomePage(rawValue: args[i + 1]) : nil) ?? .today
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(1))
                 if ProcessInfo.processInfo.environment["VERSE_HOME_NOACTIVATE"] != nil {

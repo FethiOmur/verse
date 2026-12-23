@@ -259,7 +259,7 @@ public struct HomeContext {
     }
 }
 
-/// The home window: one glass sheet with a sidebar (Prepare, Me, Sessions, People, Practice, Scripts, Settings) and the page.
+/// The home window: one glass sheet with a sidebar (`HomeNavigation`) and the page.
 public struct HomeRoot: View {
     let context: HomeContext
     var a11yOverride: HomeA11yOverride?
@@ -324,6 +324,8 @@ public struct HomeRoot: View {
 
     @ViewBuilder private var page: some View {
         switch router.page {
+        case .today:
+            TodayPage(context: context)
         case .prepare:
             ConversationSetupView(model: context.conversation, upNext: context.upNext, meeting: context.controller, settings: settings,
                                   memory: SessionMemoryEnvironment(memory: context.memory, people: context.people, sessions: context.sessions,
@@ -353,55 +355,76 @@ private struct HomeSidebar: View {
     let context: HomeContext
     @ObservedObject private var router: HomeRouter
     @ObservedObject private var sessions: HomeSessionsModel
+    @ObservedObject private var people: EntityStore
     @Environment(\.homeInk) private var ink
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(context: HomeContext) {
         self.context = context
         router = context.router
         sessions = context.sessions
+        people = context.people
+    }
+
+    private var more: [HomeNavigation.Item] {
+        // A page he is on has a row, however he came there.
+        HomeNavigation.more(people: router.page == .people || HomeNavigation.hasPeople(people.file, folders: sessions.folders.file, sessions: sessions.sessions),
+                            folders: !sessions.folders.folders.isEmpty)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             // The traffic lights sit in the top-left corner (the window moves them there).
             Color.clear.frame(height: 60)
-            ForEach(Array(HomePage.allCases.enumerated()), id: \.element) { i, p in
-                row(p, index: i)
-            }
-            .padding(.horizontal, 10)
-
-            if !sessions.sessions.isEmpty {
-                Text("Recent", bundle: .module).font(VT.Font.caption).foregroundStyle(ink.tertiary)
-                    .padding(.leading, 20).padding(.top, 22).padding(.bottom, 4)
-                ForEach(sessions.sessions.prefix(3)) { s in
-                    Button {
-                        router.selectedSession = s.name
-                        router.page = .sessions
-                    } label: {
-                        Text(s.title).font(VT.Font.body).foregroundStyle(ink.secondary).lineLimit(1)
-                            .padding(.horizontal, 20).frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+            Group {
+                ForEach(Array(HomeNavigation.main.enumerated()), id: \.element) { i, p in row(.page(p), key: i + 1) }
+                moreRow.padding(.top, 10)
+                if router.moreOpen {
+                    ForEach(Array(more.enumerated()), id: \.element) { i, item in row(item, key: HomeNavigation.main.count + i + 1) }
                 }
             }
+            .padding(.horizontal, 10)
+            // A page under More that opens from somewhere else shows where it is.
+            .onChange(of: router.page, initial: true) { _, p in if more.contains(.page(p)) { router.moreOpen = true } }
 
             Spacer()
-            SidebarCallControl(controller: context.controller, sim: context.sim)
+            SidebarCallControl(controller: context.controller, sim: context.sim, router: router)
                 .padding(.horizontal, 20).padding(.bottom, 20)
         }
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    private func row(_ p: HomePage, index: Int) -> some View {
-        let on = p == router.page
-        return Button { router.page = p } label: {
+    private var moreRow: some View {
+        Button { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { router.moreOpen.toggle() } } label: {
             HStack(spacing: 10) {
-                Image(systemName: p.symbol).font(.system(size: 14, weight: .medium)).frame(width: 20)
-                    .foregroundStyle(on ? ink.primary : ink.secondary)
-                Text(p.title).font(VT.Font.sidebar).foregroundStyle(ink.primary)
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(router.moreOpen ? 90 : 0)).frame(width: 20)
+                Text("More", bundle: .module).font(VT.Font.callout)
                 Spacer()
-                if p == .sessions, !sessions.sessions.isEmpty {
+            }
+            .foregroundStyle(ink.secondary)
+            .padding(.horizontal, 10).frame(height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(router.moreOpen ? Text("Expanded", bundle: .module) : Text("Collapsed", bundle: .module))
+        .accessibilityIdentifier("verse.home.more")
+    }
+
+    private func row(_ item: HomeNavigation.Item, key: Int) -> some View {
+        let on = item == .page(HomeNavigation.lit(for: router.page))
+        return Button {
+            switch item {
+            case .page(let p): router.page = p
+            case .folders:
+                sessions.setMode(.folders)
+                router.page = .sessions
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: item.symbol).font(.system(size: 14, weight: .medium)).frame(width: 20)
+                    .foregroundStyle(on ? ink.primary : ink.secondary)
+                Text(verbatim: item.title).font(VT.Font.sidebar).foregroundStyle(ink.primary)
+                Spacer()
+                if item == .page(.sessions), !sessions.sessions.isEmpty {
                     Text(verbatim: "\(sessions.sessions.count)").font(VT.Font.caption).foregroundStyle(ink.tertiary).monospacedDigit()
                 }
             }
@@ -410,7 +433,7 @@ private struct HomeSidebar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+        .keyboardShortcut(KeyEquivalent(Character("\(key)")), modifiers: .command)
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
@@ -440,7 +463,7 @@ struct HomeCallStatus: Equatable {
         guard let session = preview.session else {
             return HomeCallStatus(label: L10n.tr("Unprepared call"), detail: L10n.tr("Without a prepared session"), start: preview)
         }
-        // A session with no meeting to name it is listed by its folder: shown as the title it has under Recent.
+        // A session with no meeting to name it is listed by its folder: shown as the title it has in Sessions.
         let label = controller.pickerModel().label(of: session) ?? session
         return HomeCallStatus(label: label == session ? HomeSession.title(forFolder: session) : label, detail: L10n.tr("Prepared session"), start: preview)
     }
@@ -453,17 +476,24 @@ private struct SidebarCallControl: View {
     /// Publishes when a meeting enters or leaves the start window (its minute tick) and when he picks a session, so the line and the
     /// menu's Start row change together.
     @ObservedObject var selector: SessionSelector
+    @ObservedObject var router: HomeRouter
+    @ObservedObject var health: ReadinessModel
     /// The texts are built here, not looked up by the view, so a language change has to redraw them.
     @ObservedObject private var language = L10nState.shared
 
-    init(controller: VerseController, sim: SimController) {
+    init(controller: VerseController, sim: SimController, router: HomeRouter) {
         self.controller = controller
         self.sim = sim
+        self.router = router
+        health = controller.health
         selector = controller.selector
     }
 
     var body: some View {
+        // Today has the problems with their buttons, and the lime Start: neither is there twice.
+        let today = router.page == .today
         SidebarCallStatusView(status: .of(controller, practising: sim.running), stopping: controller.stopping,
+                              problem: today ? nil : health.problems.first?.sentence, quietStart: today, showProblem: { router.page = .today },
                               startKey: controller.startHotKeyAvailable ? "⌥⌘V" : nil,
                               unpreparedKey: controller.startUnpreparedHotKeyAvailable ? "⌥⇧⌘V" : nil,
                               start: controller.startNow, startUnprepared: controller.startUnprepared) {
@@ -475,6 +505,11 @@ private struct SidebarCallControl: View {
 struct SidebarCallStatusView: View {
     var status: HomeCallStatus
     var stopping = false
+    /// What is in the way of the call; a click shows it on Today.
+    var problem: String?
+    /// The page has a lime action of its own.
+    var quietStart = false
+    var showProblem: () -> Void = {}
     /// The global keys, nil when another app holds them.
     var startKey: String?
     var unpreparedKey: String?
@@ -494,17 +529,38 @@ struct SidebarCallStatusView: View {
             }
             .help(Text(verbatim: status.label))
             .accessibilityElement(children: .combine)
+            if let problem { problemRow(problem) }
             if status.inCall {
                 SidebarStopButton(stopping: stopping, action: stop)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    HomePrimaryButton("Start", symbol: "play.fill", hint: startKey, action: start)
-                        .disabled(status.start == nil)
-                        .accessibilityIdentifier("verse.home.start")
+                    Group {
+                        if quietStart {
+                            HomeButton("Start", symbol: "play.fill", action: start).help(Text(verbatim: startKey ?? ""))
+                        } else {
+                            HomePrimaryButton("Start", symbol: "play.fill", hint: startKey, action: start)
+                        }
+                    }
+                    .disabled(status.start == nil)
+                    .accessibilityIdentifier("verse.home.start")
                     if status.start?.showsUnpreparedRow == true { unpreparedRow }
                 }
             }
         }
+    }
+
+    private func problemRow(_ sentence: String) -> some View {
+        Button(action: showProblem) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)).foregroundStyle(ink.warning).accessibilityHidden(true)
+                Text(verbatim: sentence).font(VT.Font.caption).foregroundStyle(ink.secondary).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HomePressStyle())
+        .accessibilityHint(Text("Shows it on Today", bundle: .module))
+        .accessibilityIdentifier("verse.home.problem")
     }
 
     /// A sudden call while Start names a session: the selection and the manual pick stay.
@@ -519,8 +575,8 @@ struct SidebarCallStatusView: View {
     }
 }
 
-/// The sidebar's Stop: a small neutral button under the status line while a session runs.
-private struct SidebarStopButton: View {
+/// Stop, in the sidebar and on Today: a small neutral button while a session runs.
+struct SidebarStopButton: View {
     var stopping: Bool
     var action: () -> Void
     @Environment(\.homeInk) private var ink

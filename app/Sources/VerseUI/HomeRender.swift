@@ -32,6 +32,7 @@ public enum HomeRender {
 
         static let small = Size(name: "900x600", window: CGSize(width: 900, height: 600))
         static let large = Size(name: "1440x900", window: CGSize(width: 1440, height: 900))
+        static let normal = Size(name: "1100x680", window: CGSize(width: 1100, height: 680))
         static func whole(_ height: CGFloat) -> Size { Size(name: "whole", window: CGSize(width: 900, height: height)) }
     }
 
@@ -44,6 +45,8 @@ public enum HomeRender {
             case full
             /// Both sizes in English, light and dark.
             case english
+            /// The app's default window: the three languages, light and dark.
+            case languages
             /// The whole page in one window of this height: the three languages, light.
             case whole(CGFloat)
         }
@@ -79,6 +82,8 @@ public enum HomeRender {
                 switch state.coverage {
                 case .whole(let height):
                     return [Shot(state: state, size: .whole(height), language: language, dark: false)]
+                case .languages:
+                    return [false, true].map { Shot(state: state, size: .normal, language: language, dark: $0) }
                 case .english where language != .en:
                     return []
                 case .english, .full:
@@ -181,7 +186,21 @@ public enum HomeRender {
                 return scene
             }
         }
+        func today(_ kind: TodayFixtures.Kind) -> @MainActor (Stage, Bool) throws -> Scene {
+            { stage, dark in Scene(context: try stage.today(kind).context(), dark: dark, override: nil) }
+        }
         return [
+            State(name: "today", page: .today, coverage: .full, scene: today(.prepared)),
+            // Answers without credit, the others' sound closed and a taken key; the call is hours away.
+            State(name: "today-attention", page: .today, coverage: .languages, scene: today(.attention)),
+            State(name: "today-notprepared", page: .today, coverage: .languages, scene: today(.notPrepared)),
+            State(name: "today-preparing", page: .today, coverage: .languages, scene: today(.preparing)),
+            State(name: "today-running", page: .today, coverage: .languages, scene: today(.running)),
+            State(name: "today-nothing", page: .today, coverage: .languages, scene: today(.nothing)),
+            State(name: "today-first", page: .today, coverage: .languages, scene: today(.first)),
+            // The same problems away from Today: one line above Start. "More" is open, the page is in it.
+            State(name: "practice-attention", page: .practice, coverage: .languages, scene: today(.attention)),
+
             State(name: "prepare", page: .prepare, coverage: .full, scene: plain(.prepare)),
             State(name: "prepare-filled", page: .prepare, scene: filled(.prepare)),
             State(name: "prepare-running", page: .prepare, running: true, scene: plain(.prepare)),
@@ -263,6 +282,7 @@ public enum HomeRender {
         private var folderFixtures: FolderFixtures?
         private var memoryFixtures: MemoryRenderFixtures?
         private var peopleFixtures: [Bool: PeopleFixtures] = [:]
+        private var todayFixtures: [TodayFixtures.Kind: TodayFixtures] = [:]
 
         init(language: InterfaceLanguage) throws {
             self.language = language
@@ -297,6 +317,13 @@ public enum HomeRender {
             return p
         }
 
+        func today(_ kind: TodayFixtures.Kind) throws -> TodayFixtures {
+            if let t = todayFixtures[kind] { return t }
+            let t = try TodayFixtures(kind, language: language)
+            todayFixtures[kind] = t
+            return t
+        }
+
         func setRunning(_ on: Bool) {
             daily.controller.setRunningForPreview(on, session: daily.sessions.root.appendingPathComponent(daily.selectedSession))
         }
@@ -307,6 +334,7 @@ public enum HomeRender {
             folderFixtures?.cleanUp()
             memoryFixtures?.cleanUp()
             peopleFixtures.values.forEach { $0.cleanUp() }
+            todayFixtures.values.forEach { $0.cleanUp() }
         }
     }
 
@@ -774,7 +802,7 @@ public enum HomeRender {
             try Self.writeTranscriptSession(into: sessionsRoot)
             if filled { try Self.writePractice(practiceSession, into: sessionsRoot) }
             // The controller was built over the real sessions folder (its init lists it); point it at the fictional one and list again,
-            // so nothing a render shows (the sidebar's Recent, Practice's meetings, Ask) can be one of the owner's own sessions.
+            // so nothing a render shows (Today's last call, Practice's meetings, Ask) can be one of the owner's own sessions.
             controller.sessionsRoot = sessionsRoot
             controller.eventSessions = EventSessionMap(url: root.appendingPathComponent("event-sessions.json"))
             controller.refreshSessions()

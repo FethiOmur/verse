@@ -342,8 +342,6 @@ struct HomeUpNextGroup: View {
                     Label { Text("Prepared", bundle: .module) } icon: { Image(systemName: "checkmark") }.font(VT.Font.callout).foregroundStyle(ink.secondary)
                 }
                 briefButton(item, about: about, making: makingBrief)
-                HomeSecondaryButton("Practise") { HomeRouter.shared.showPractice(session: session) }
-                    .disabled(meeting.running)
                 HomeSecondaryButton("Open") {
                     if meeting.sessions.contains(session), !meeting.running { meeting.selector.choose(session) }
                     HomeRouter.shared.selectedSession = session

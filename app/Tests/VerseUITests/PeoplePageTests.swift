@@ -259,7 +259,6 @@ final class PeoplePageTests: XCTestCase {
         XCTAssertEqual(router.revealRequest?.serial, 2, "asking for the same place twice is two requests")
         XCTAssertEqual(HomePage.people.title, "People")
         XCTAssertEqual(HomePage.people.symbol, "person.2")
-        XCTAssertEqual(HomePage.allCases.firstIndex(of: .people), (HomePage.allCases.firstIndex(of: .sessions) ?? 0) + 1)
     }
 
     /// A brief made while the entity page was away is read once the run ends: the page's load key changes when it does.

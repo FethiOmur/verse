@@ -196,7 +196,7 @@ enum ContactSheet {
     /// More rows than this go on a second sheet (`…-2.png`): a taller picture cannot be read.
     static let maxRows = 6
 
-    /// `sheet-<page>.png` (languages by sizes and appearances), `-states.png` (the other states) and `-whole.png` (the long page), each only
+    /// `sheet-<page>.png` (languages by sizes and appearances), `-states.png` (the other states), `-languages.png` (those that come in every language) and `-whole.png` (the long page), each only
     /// when `shots` has pictures for it.
     static func write(_ shots: [HomeRender.Shot], in dir: URL) throws -> [URL] {
         var out: [URL] = []
@@ -214,6 +214,7 @@ enum ContactSheet {
             func look(_ s: HomeRender.Shot) -> String { "\(s.size.name) \(s.mode)" }
             try sheet("", mine.filter { $0.state.coverage == .full }, row: { $0.language.rawValue }, column: look)
             try sheet("-states", mine.filter { $0.state.coverage == .english }, row: { $0.state.name }, column: look)
+            try sheet("-languages", mine.filter { $0.state.coverage == .languages }, row: { $0.state.name }, column: { "\($0.language.rawValue) \($0.mode)" })
             try sheet("-whole", mine.filter { if case .whole = $0.state.coverage { true } else { false } }, row: { $0.state.name }, column: { $0.language.rawValue })
         }
         return out

@@ -242,6 +242,13 @@ struct HomeButton: View {
         self.action = action
     }
 
+    init(verbatim title: String, symbol: String? = nil, role: HomeButtonRole = .secondary, action: @escaping () -> Void) {
+        self.title = HomeText(verbatim: title)
+        self.symbol = symbol
+        self.role = role
+        self.action = action
+    }
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
