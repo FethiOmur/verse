@@ -48,7 +48,7 @@ public final class AppSettings: ObservableObject {
     /// The short card or the classic answers. `VerseController.chooseAnswerRoute` also tells a running call.
     @Published public var answerRoute: AnswerRoute { didSet { defaults.set(answerRoute.rawValue, forKey: "answerRoute") } }
     /// What everybody has who never chose.
-    public static let defaultAnswerRoute = AnswerRoute.classic
+    public static let defaultAnswerRoute = AnswerRoute.single
     @Published public var cardWidth: Double { didSet { defaults.set(cardWidth, forKey: "cardWidth") } }
     @Published public var cardMaxHeight: Double { didSet { defaults.set(cardMaxHeight, forKey: "cardMaxHeight") } }
     @Published public var islandOpacity: Double { didSet { defaults.set(islandOpacity, forKey: "islandOpacity") } }
