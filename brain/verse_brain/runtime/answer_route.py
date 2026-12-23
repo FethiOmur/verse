@@ -828,6 +828,13 @@ class AnswerRoute:
         for a in list(self.open):
             self._end(a, why)
 
+    def leave(self) -> None:
+        """Classic answers take over. The app closes the card on screen, and the call type may change before he comes back: no request
+        quotes these cards again, his words mark nothing on them, and a question that waits for the connection is not asked again."""
+        self.end_all("answer_route")
+        self.shown.clear()
+        self.on_screen = self._offline = None
+
     def _replace_older(self, a: Answer, *, said: bool) -> None:
         """A newer question takes the place of an older one: with its header when the older has nothing to read yet, else with its answer. A
         card he asked for with a key is not taken away by one that comes by itself, and a new answer to an old card does not drop the

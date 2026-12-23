@@ -646,6 +646,51 @@ def test_switching_the_route_ends_the_card_and_answers_with_the_route_in_force(t
     assert {i.model for i in c.t.calls if i.route in ("F", "D")} and len(c.asked) == 2
 
 
+@pytest.mark.parametrize("to", [None, "work", "private"])
+def test_a_card_from_before_the_other_route_is_gone_when_he_comes_back(tmp_path, to):
+    """The app has closed it, and the call type may have changed in between: no request quotes it and his words mark nothing on it."""
+    async def play():
+        c = await Call(tmp_path, CARD, "SAY: In Ghent.").start(me=me_spec(profile(tmp_path)))
+        await c.turn("r1")
+        await c.turn("m1", "Seven run today", "me")            # he used it
+        await c.control("answer_route", answer_route="classic")
+        if to is not None:
+            await c.control("call_type", call_type=to)
+        await c.control("answer_route", answer_route="single")
+        k = len(c.cards)
+        await c.turn("m2", "Two are in Utrecht", "me")
+        marked = c.cards[k:]
+        await c.turn("r2", "and in which towns are they")
+        await c.control("card_now")
+        await c.control("regenerate", turn="r1", avoid="Seven run today.")
+        return marked, c
+
+    marked, c = run(play())
+    later = c.check().asked[1:]
+    assert marked == [] and len(later) == (2 if to == "private" else 3)
+    assert all("SAY: Seven run today." not in i.tail and "ASK: How many kiosks" not in i.tail for i in later)
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_question_lost_offline_is_not_asked_again_after_the_route_changed(tmp_path, back):
+    async def play(switch):
+        c = await Call(tmp_path, Offline("down"), Offline("down"), CARD, offline_ping_every_s=0.02, ping_every_s=0.02).start()
+        await c.turn("r1")
+        assert c.b.offline and len(c.asked) == 2
+        for route in (["classic", "single"] if back else ["classic"]) if switch else []:
+            await c.control("answer_route", answer_route=route)
+        ping = asyncio.create_task(c.b._ping_loop())
+        await asyncio.sleep(0.2)
+        ping.cancel()
+        await settle(c.b)
+        assert not c.b.offline
+        return c
+
+    c = go(play(True))
+    assert c.states == [("none", "failed")] and len(c.asked) == 2
+    assert len(go(play(False)).asked) == 3                     # without the switch the same ping loop does ask it again
+
+
 def test_a_classic_answer_on_its_way_never_reaches_the_other_route(tmp_path):
     async def play():
         c = Call(tmp_path, responder=lambda i: late("SAY: Seven.\n- One\n- Two\nBANK: none", 0.1, 0.02))

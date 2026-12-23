@@ -1098,7 +1098,7 @@ class Brain:
         want = value if value in ANSWER_ROUTES and (value == "classic" or self.can_single) else "classic" if value == "single" else self.answer_route
         if want != self.answer_route:
             if self.single:
-                self.writer.end_all("answer_route")
+                self.writer.leave()
             else:
                 self._end_classic()
             self._use_route(want)
