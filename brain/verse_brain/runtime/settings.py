@@ -287,7 +287,7 @@ def brief_params() -> dict:
 
 
 # The master persona (verse_brain/persona): ONE request per finished session, after the call (never during one).
-PERSONA_BUDGET_USD = 0.40           # default spend cap of one session's request; it sizes max_tokens (input priced first)
+PERSONA_BUDGET_USD = 0.80           # default spend cap of one session's request; it sizes max_tokens (input priced first)
 PERSONA_MAX_TOKENS = ROLES["persona"].max_tokens         # output cap, adaptive thinking included
 PERSONA_MIN_TOKENS = 2_000          # a budget that leaves less than this for the output is refused (error kind `budget`)
 PERSONA_ROWS_TOKENS = 40_000        # CALL ROWS in the request, cut at whole rows (owner rows measured 2.7-14k tokens per meeting)

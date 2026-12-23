@@ -153,6 +153,12 @@ def test_request_marks_owner_rows_read_rows_and_context_rows():
     assert cut.rows_cut > 0
 
 
+@pytest.mark.parametrize("est_input", [10_000, 40_000, 95_000])
+def test_the_default_budget_leaves_room_for_a_whole_answer(est_input):
+    # The answer is one JSON object: cut at max_tokens it cannot be read, so the request is paid for and nothing is learned.
+    assert persona_params(est_input)["max_tokens"] == PERSONA_MAX_TOKENS
+
+
 def test_budget_sizes_max_tokens():
     assert persona_params(10_000)["max_tokens"] == PERSONA_MAX_TOKENS
     pin, pout, _ = PRICES[model_of("persona")]
