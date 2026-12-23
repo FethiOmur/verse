@@ -49,7 +49,7 @@ public enum GroqWhisper {
     /// Groq's prompt limit.
     public static let promptTokenLimit = 224
     /// What the prompt is built to, by `estimatedTokens`: a margin under the limit, since the real tokenizer is not here.
-    public static let promptTokenBudget = 200
+    public static let promptTokenBudget = 215
 
     /// Shorter audio is not sent (Groq's minimum is 0.01 s; anything this short has no words in it).
     public static let minimumSeconds: TimeInterval = 0.1
@@ -63,10 +63,11 @@ public enum GroqWhisper {
         min(20, 8 + max(0, audioSeconds) * 0.05)
     }
 
-    /// A conservative token count for a Whisper prompt: one token per two UTF-8 bytes. Whisper's byte-level BPE averages
-    /// about four characters a token on English and fewer on Turkish; two bytes a token over-counts both, so a prompt built
-    /// to `promptTokenBudget` by this count stays under the real limit.
-    public static func estimatedTokens(_ s: String) -> Int { (s.utf8.count + 1) / 2 }
+    /// The token count of a Whisper prompt, estimated at one token per three UTF-8 bytes. Whisper's own tokenizer gives a
+    /// list of names and everyday terms a little less than that. A list of nothing but short acronyms, version numbers or
+    /// Turkish-lettered names can take more and pass Groq's limit; a refused prompt is left out (`GroqDictationTranscriber`).
+    public static func estimatedTokens(_ s: String) -> Int { estimatedTokens(bytes: s.utf8.count) }
+    static func estimatedTokens(bytes: Int) -> Int { (bytes + 2) / 3 }
 
     /// Whisper's subtitle-credit hallucination in Turkish ("Altyazı M.K."), which it writes over silence or a trailing
     /// pause: learned from subtitle files, never something the owner said. Any spelling, anywhere in the text.
@@ -82,20 +83,37 @@ public enum GroqWhisper {
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// The vocabulary as a short natural list ("Claude Code, Groq, Whisper."), the form Whisper takes as spelling and context
-    /// bias. Terms are added in their order until the next one would pass the budget: a term is never cut in half. nil when
-    /// there is no term (the field is then left out).
-    public static func prompt(terms: [String], budget: Int = promptTokenBudget) -> String? {
-        var kept: [String] = []
-        for raw in terms {
-            let term = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !term.isEmpty else { continue }
-            let candidate = (kept + [term]).joined(separator: ", ") + "."
-            if estimatedTokens(candidate) > budget { break }
-            kept.append(term)
+    /// The vocabulary as a short natural list ("Claude Code, Groq, whisper."), the form Whisper takes as spelling and context
+    /// bias. Names (a term with a capital letter or a digit) come first, then the rest, each group in the owner's order. A
+    /// term that would pass the budget is left out and the next one is tried: a term is never cut in half.
+    public static func prompt(terms: [String], budget: Int = promptTokenBudget) -> GroqPrompt {
+        let terms = terms.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        func isName(_ term: String) -> Bool { term.contains { $0.isUppercase || $0.isNumber } }
+        var kept: [String] = [], leftOut: [String] = []
+        var bytes = 1    // the final period
+        for term in terms.filter(isName) + terms.filter({ !isName($0) }) {
+            let more = term.utf8.count + (kept.isEmpty ? 0 : 2)    // ", "
+            if estimatedTokens(bytes: bytes + more) > budget {
+                leftOut.append(term)
+            } else {
+                kept.append(term)
+                bytes += more
+            }
         }
-        return kept.isEmpty ? nil : kept.joined(separator: ", ") + "."
+        return GroqPrompt(terms: kept, leftOut: leftOut)
     }
+}
+
+/// What of the vocabulary goes to Whisper (`GroqWhisper.prompt`).
+public struct GroqPrompt: Sendable, Equatable {
+    /// The terms in the prompt, names first.
+    public var terms: [String]
+    /// The terms there was no room for.
+    public var leftOut: [String]
+
+    public var total: Int { terms.count + leftOut.count }
+    /// The prompt field; nil when there is no term (the field is then left out).
+    public var text: String? { terms.isEmpty ? nil : terms.joined(separator: ", ") + "." }
 }
 
 // MARK: - Short answers
@@ -286,8 +304,11 @@ public enum GroqDictationOutcome: String, Sendable, Equatable {
 /// not) is retried the same way, and what is still missing is put in from the Apple text. A normal take sends one request,
 /// as before.
 ///
+/// A prompt that Groq refuses (HTTP 400: too long by its own count) costs the vocabulary, not the take: the audio is sent
+/// again without it.
+///
 /// Each take logs one line (`record`): outcome, durations, input device, sample count, peak and RMS level, voiced share,
-/// the character counts of the Groq answers and of the Apple text, and which text was used (`path=first|retry|apple`).
+/// how many vocabulary terms were sent, the character counts of the Groq answers and of the Apple text, and which text was used (`path=first|retry|apple`).
 /// Never any transcript text.
 ///
 /// `cancel` (Esc, a run starting) cancels the request too; the controller drops whatever `finish` then returns.
@@ -313,6 +334,9 @@ final class GroqDictationTranscriber: DictationTranscribing {
         var sampleCount = 0
         var stats: DictationTakeStats?
         var appleChars = 0
+        /// Vocabulary terms in the prompt, of all there are; whether Groq refused that prompt.
+        var promptTerms: (sent: Int, total: Int)?
+        var promptRejected = false
         var chars: Int?
         var retry: String?
         var retryChars: Int?
@@ -393,7 +417,9 @@ final class GroqDictationTranscriber: DictationTranscribing {
             key = k
         }
         let wav = DictationWAV.encode(samples)
-        let prompt = GroqWhisper.prompt(terms: vocabulary)
+        let hints = GroqWhisper.prompt(terms: vocabulary)
+        var prompt = hints.text
+        take?.promptTerms = (hints.terms.count, hints.total)
         let request = GroqTranscriptionRequest(audio: wav, language: lang, prompt: prompt, model: model)
         let timeout = GroqWhisper.timeout(audioSeconds: seconds)
         let started = now()
@@ -405,7 +431,20 @@ final class GroqDictationTranscriber: DictationTranscribing {
             text = try await task.value
         } catch {
             upload = nil
-            return failed(error, appleText, audioMs: audioMs, ms: elapsedMs(since: started))
+            let remaining = timeout - (now() - started)
+            guard case .http(400)? = error as? GroqTranscriptionError, prompt != nil, !cancelled,
+                  remaining >= GroqShortAnswer.minimumRetrySeconds else {
+                return failed(error, appleText, audioMs: audioMs, ms: elapsedMs(since: started))
+            }
+            take?.promptRejected = true
+            prompt = nil
+            do {
+                text = try await startUpload(GroqTranscriptionRequest(audio: wav, language: lang, prompt: nil, model: model),
+                                             key: key, timeout: remaining).value
+            } catch {
+                upload = nil
+                return failed(error, appleText, audioMs: audioMs, ms: elapsedMs(since: started))
+            }
         }
         upload = nil
         guard !cancelled else {
@@ -586,6 +625,8 @@ final class GroqDictationTranscriber: DictationTranscribing {
             line += String(format: " peak_db=%.1f rms_db=%.1f voiced=%.2f voiced_ms=%d",
                            DictationTakeStats.dBFS(s.peak), DictationTakeStats.dBFS(s.rms), s.voicedShare,
                            Int((s.voicedSeconds * 1000).rounded()))
+            if let p = t.promptTerms { line += " prompt_terms=\(p.sent)/\(p.total)" }
+            if t.promptRejected { line += " prompt_rejected" }
             if let c = t.chars { line += " chars=\(c)" }
             if let r = t.retry { line += " retry=\(r)" }
             if let c = t.retryChars { line += " retry_chars=\(c)" }

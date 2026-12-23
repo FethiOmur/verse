@@ -66,13 +66,25 @@ struct SettingsDictationSection: View {
         L10n.tr("Esc cancels a dictation under way, nothing is typed. Like \(DictationController.fnSpaceLabel), it needs the Accessibility permission.")
     }
 
-    /// The vocabulary field's help: what it does, and that only the Turkish engine uses it (`AppleDictationTranscriber.config`).
-    static func vocabularyDetail(lang: String) -> String {
+    /// The vocabulary field's help: what it does, and what the selected engine does with it. Groq takes it in every language;
+    /// on device only the Turkish engine does (`AppleDictationTranscriber.config`).
+    static func vocabularyDetail(lang: String, engine: DictationEngine = .apple) -> String {
         let what = L10n.tr("Names and terms dictation should know, one per line (up to \(DictationSettings.vocabularyCap)).")
+        if engine == .groq {
+            return what + " " + L10n.tr("Groq uses them as spelling hints in every language. Its space is limited: terms with a capital letter or a number go first.")
+        }
         if AppleDictationTranscriber.vocabularyTakesEffect(lang: lang) {
             return what + " " + L10n.tr("Turkish dictation uses them as hints.")
         }
         return what + " " + L10n.tr("Only Turkish dictation uses them: the English and Italian engine ignores them.")
+    }
+
+    /// Shown with Groq selected: how many terms go out with a dictation, and which do not. nil without terms.
+    static func vocabularyFit(_ prompt: GroqPrompt) -> String? {
+        guard prompt.total > 0 else { return nil }
+        let fit = L10n.tr("\(prompt.terms.count) of \(prompt.total) terms fit.")
+        guard !prompt.leftOut.isEmpty else { return fit }
+        return fit + " " + L10n.tr("Left out: \(prompt.leftOut.joined(separator: ", ")).")
     }
 
     /// The corrections field's help (gap G11).
@@ -167,14 +179,8 @@ struct SettingsDictationSection: View {
                 .padding(.leading, 16)
                 .disabled(!settings.enabled || !settings.showIndicator)
             HomeRowDivider()
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Vocabulary", bundle: .module).font(VT.Font.body).foregroundStyle(ink.primary)
-                Text(verbatim: Self.vocabularyDetail(lang: settings.language))
-                    .font(VT.Font.caption).foregroundStyle(ink.tertiary).fixedSize(horizontal: false, vertical: true)
-                HomeTextArea(text: $settings.vocabulary, placeholder: "One term per line", minHeight: 54)
-            }
-            .padding(14)
-            .disabled(!settings.enabled)
+            DictationVocabularyField(settings: settings)
+                .disabled(!settings.enabled)
             HomeRowDivider()
             VStack(alignment: .leading, spacing: 6) {
                 Text("Corrections", bundle: .module).font(VT.Font.body).foregroundStyle(ink.primary)
@@ -225,5 +231,32 @@ struct SettingsDictationSection: View {
     private func refresh() {
         accessibilityTrusted = AXIsProcessTrusted()
         dictation.refreshFnSpace()
+    }
+}
+
+/// The vocabulary: what the selected engine does with it, with Groq how many terms fit in its prompt, and the terms.
+struct DictationVocabularyField: View {
+    @ObservedObject var settings: DictationSettings
+    @Environment(\.homeInk) private var ink
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Vocabulary", bundle: .module).font(VT.Font.body).foregroundStyle(ink.primary)
+            Text(verbatim: SettingsDictationSection.vocabularyDetail(lang: settings.language, engine: settings.engine))
+                .font(VT.Font.caption).foregroundStyle(ink.tertiary).fixedSize(horizontal: false, vertical: true)
+            // Above the terms: the field grows with them, and below a long list this would be out of sight.
+            if settings.engine == .groq {
+                let prompt = GroqWhisper.prompt(terms: settings.vocabularyTerms)
+                if let fit = SettingsDictationSection.vocabularyFit(prompt) {
+                    Text(verbatim: fit)
+                        .font(VT.Font.caption).foregroundStyle(prompt.leftOut.isEmpty ? ink.tertiary : ink.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+            HomeTextArea(text: $settings.vocabulary, placeholder: "One term per line", minHeight: 54)
+                .padding(.top, 4)
+        }
+        .padding(14)
     }
 }

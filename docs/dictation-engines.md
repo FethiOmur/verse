@@ -52,9 +52,20 @@ English terms inside a Turkish or Italian sentence, which is what "handles mixed
 Settings compares against: the Apple engine, which is locked to one locale.
 
 The prompt is the Settings vocabulary written as a short list ("Claude Code, Groq, Whisper.").
-Whisper reads it as a spelling and context hint. Groq caps the prompt at 224 tokens. Verse has no
-Whisper tokenizer, so it estimates one token per two UTF-8 bytes (an over-estimate) and stops adding
-terms at an estimated 200. A term is never cut in half.
+Whisper reads it as a spelling and context hint. It goes out in every
+language; the Apple engine uses the vocabulary only in Turkish.
+
+Groq caps the prompt at 224 tokens. Verse has no Whisper tokenizer, so it estimates one token per
+three UTF-8 bytes, rounded up, and fills the prompt to an estimated 215 (`GroqWhisper.prompt`):
+
+- Names go first: terms with a capital letter or a digit, then the rest, each group in the order of
+  the Settings field.
+- A term that does not fit is left out and the next one is tried. A term is never cut in half.
+- Settings shows how many terms fit and which are left out. The log line has `prompt_terms=73/83`.
+
+The estimate is a little high for a usual mix of names and everyday terms, and too low for a list of
+only short acronyms, version numbers or Turkish-lettered names. If Groq refuses the prompt (HTTP
+400), the same audio is sent once more without it, and the log line has `prompt_rejected`.
 
 ### Fallback: the dictation is never lost
 

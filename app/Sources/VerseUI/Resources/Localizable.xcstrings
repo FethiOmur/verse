@@ -836,6 +836,22 @@
         }
       }
     },
+    "%lld of %lld terms fit.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termini che ci stanno: %1$lld su %2$lld."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$lld terimin %1$lld tanesi sığıyor."
+          }
+        }
+      }
+    },
     "%lld pages": {
       "localizations": {
         "en": {
@@ -5397,6 +5413,22 @@
         }
       }
     },
+    "Groq uses them as spelling hints in every language. Its space is limited: terms with a capital letter or a number go first.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Groq li usa come suggerimenti di ortografia in ogni lingua. Lo spazio è limitato: i termini con una maiuscola o un numero hanno la precedenza."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Groq bunları her dilde yazım ipucu olarak kullanır. Yer sınırlı: büyük harf veya rakam içeren terimler önce gelir."
+          }
+        }
+      }
+    },
     "Hidden": {
       "localizations": {
         "it": {
@@ -6087,6 +6119,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bu görüşmeden öğreniliyor…"
+          }
+        }
+      }
+    },
+    "Left out: %@.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esclusi: %@."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dışarıda kalanlar: %@."
           }
         }
       }

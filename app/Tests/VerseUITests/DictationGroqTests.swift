@@ -144,24 +144,56 @@ extension DictationTests {
     // MARK: prompt
 
     func testGroqPromptIsANaturalListOfTheTerms() {
-        XCTAssertEqual(GroqWhisper.prompt(terms: ["Claude Code", " Groq ", "", "Whisper"]), "Claude Code, Groq, Whisper.")
-        XCTAssertNil(GroqWhisper.prompt(terms: []))
-        XCTAssertNil(GroqWhisper.prompt(terms: ["  "]))
+        XCTAssertEqual(GroqWhisper.prompt(terms: ["Claude Code", " Groq ", "", "Whisper"]).text, "Claude Code, Groq, Whisper.")
+        XCTAssertNil(GroqWhisper.prompt(terms: []).text)
+        XCTAssertNil(GroqWhisper.prompt(terms: ["  "]).text)
+        XCTAssertEqual(GroqWhisper.prompt(terms: ["  "]).total, 0)
     }
 
-    func testGroqPromptIsCutByWholeTermsUnderTheTokenLimit() {
-        // Budget 10 estimated tokens = about 20 bytes: "Alpha, Bravo." is 13 bytes (7), adding ", Charlie" makes 22 (11).
-        XCTAssertEqual(GroqWhisper.prompt(terms: ["Alpha", "Bravo", "Charlie", "D"], budget: 10), "Alpha, Bravo.")
-        XCTAssertNil(GroqWhisper.prompt(terms: [String(repeating: "x", count: 50)], budget: 10), "a term is never cut in half")
-        // A full vocabulary (100 terms, Turkish letters included) stays under Groq's 224-token limit by a margin.
-        let terms = (0..<100).map { "Terim çğışöü \($0)" }
-        let p = try! XCTUnwrap(GroqWhisper.prompt(terms: terms))
-        XCTAssertLessThanOrEqual(GroqWhisper.estimatedTokens(p), GroqWhisper.promptTokenBudget)
+    func testGroqPromptPutsNamesFirstAndKeepsTheOrderOtherwise() {
+        XCTAssertEqual(GroqWhisper.prompt(terms: ["worktree", "Lantern", "branch", "iPhone", "şube", "Çınar", "mp3", "deploy"]).terms,
+                       ["Lantern", "iPhone", "Çınar", "mp3", "worktree", "branch", "şube", "deploy"])
+    }
+
+    func testGroqPromptSkipsATermThatDoesNotFitAndGoesOn() {
+        // 5 estimated tokens are 15 bytes; "Alpha, Bravo." is 13.
+        let p = GroqWhisper.prompt(terms: ["Alpha", "Charlemagne", "Bravo"], budget: 5)
+        XCTAssertEqual(p.text, "Alpha, Bravo.")
+        XCTAssertEqual(p.leftOut, ["Charlemagne"])
+        XCTAssertEqual(p.total, 3)
+        let none = GroqWhisper.prompt(terms: [String(repeating: "x", count: 50)], budget: 5)
+        XCTAssertNil(none.text, "a term is never cut in half")
+        XCTAssertEqual(none.leftOut.count, 1)
+    }
+
+    func testGroqPromptFillsTheBudgetAndNeverPassesIt() throws {
+        XCTAssertEqual(GroqWhisper.estimatedTokens("abc"), 1)
+        XCTAssertEqual(GroqWhisper.estimatedTokens("abcd"), 2, "rounded up")
+        XCTAssertEqual(GroqWhisper.estimatedTokens("ışık"), 3, "UTF-8 bytes, not letters")
         XCTAssertLessThan(GroqWhisper.promptTokenBudget, GroqWhisper.promptTokenLimit)
-        XCTAssertLessThanOrEqual(p.utf8.count, 2 * GroqWhisper.promptTokenBudget)
-        let kept = p.dropLast().components(separatedBy: ", ")
-        XCTAssertEqual(kept, Array(terms.prefix(kept.count)), "whole terms, in order")
-        XCTAssertLessThan(kept.count, terms.count)
+        // The everyday terms come first in the field, as a long list typed over time does: every name is still sent.
+        let words = (0..<50).map { "terim çğışöü" + String(repeating: "a", count: $0 % 7) }
+        let names = (10..<50).map { "Name \($0)" }
+        let p = GroqWhisper.prompt(terms: words + names)
+        XCTAssertEqual(Array(p.terms.prefix(names.count)), names)
+        XCTAssertFalse(p.leftOut.isEmpty)
+        XCTAssertEqual(p.total, words.count + names.count, "every term is either sent or named as left out")
+        let tokens = GroqWhisper.estimatedTokens(try XCTUnwrap(p.text))
+        XCTAssertLessThanOrEqual(tokens, GroqWhisper.promptTokenBudget)
+        let shortest = try XCTUnwrap(p.leftOut.map(\.utf8.count).min())
+        XCTAssertGreaterThan(GroqWhisper.estimatedTokens(p.text! + String(repeating: "x", count: shortest + 2)),
+                             GroqWhisper.promptTokenBudget, "no left-out term would still fit")
+    }
+
+    func testGroqVocabularySettingTextsSayWhatIsSent() {
+        let groq = SettingsDictationSection.vocabularyDetail(lang: "en", engine: .groq)
+        XCTAssertTrue(groq.contains("every language"), groq)
+        XCTAssertFalse(groq.contains("Only Turkish"), groq)
+        XCTAssertEqual(groq, SettingsDictationSection.vocabularyDetail(lang: "tr", engine: .groq))
+        XCTAssertNil(SettingsDictationSection.vocabularyFit(GroqPrompt(terms: [], leftOut: [])))
+        XCTAssertEqual(SettingsDictationSection.vocabularyFit(GroqPrompt(terms: ["Lantern", "Harbor"], leftOut: [])), "2 of 2 terms fit.")
+        XCTAssertEqual(SettingsDictationSection.vocabularyFit(GroqPrompt(terms: ["Lantern"], leftOut: ["deploy", "branch"])),
+                       "1 of 3 terms fit. Left out: deploy, branch.")
     }
 
     // MARK: audio
@@ -277,6 +309,33 @@ extension DictationTests {
         let g = groqRig(.fail(.http(429)))
         _ = try await run(g)
         XCTAssertTrue(g.logs.value.contains { $0.contains("outcome=http") && $0.hasSuffix("status=429") }, "\(g.logs.value)")
+    }
+
+    func testGroqARefusedPromptCostsTheVocabularyNotTheTake() async throws {
+        let g = groqRig(.text("never"), replies: [.fail(.http(400)), .text("Claude Code çalışıyor")])
+        let text = try await run(g, vocabulary: ["Claude Code"])
+        XCTAssertEqual(text, "Claude Code çalışıyor")
+        XCTAssertNil(g.transcriber.finishNotice)
+        XCTAssertEqual(g.client.requests.map(\.prompt), ["Claude Code.", nil])
+        let line = g.logs.value.joined()
+        XCTAssertTrue(line.contains("outcome=ok") && line.contains("prompt_terms=1/1 prompt_rejected"), line)
+
+        // Without a prompt a 400 means something else, and a second 400 ends it: the Apple text, as for any other error.
+        for (vocabulary, count) in [([String](), 1), (["Claude Code"], 2)] {
+            let f = groqRig(.fail(.http(400)))
+            let fallback = try await run(f, vocabulary: vocabulary)
+            XCTAssertEqual(fallback, "cloud kod")
+            XCTAssertEqual(f.client.requests.count, count)
+            XCTAssertEqual(f.transcriber.finishNotice, .cloudUnavailable)
+            XCTAssertTrue(f.logs.value.joined().hasSuffix("status=400"), "\(f.logs.value)")
+        }
+    }
+
+    func testGroqLogSaysHowManyTermsWereSent() async throws {
+        let g = groqRig(.text("Claude Code çalışıyor"))
+        _ = try await run(g, vocabulary: ["Claude Code", String(repeating: "x", count: 700), "deploy"])
+        XCTAssertTrue(g.logs.value.joined().contains(" prompt_terms=2/3 "), "\(g.logs.value)")
+        XCTAssertFalse(g.logs.value.joined().contains("deploy"), "numbers only")
     }
 
     func testGroqNoAnswerInTimeFallsBackAndCancelsTheRequest() async throws {
