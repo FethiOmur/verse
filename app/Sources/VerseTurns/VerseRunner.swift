@@ -389,8 +389,8 @@ public final class VerseRunner: @unchecked Sendable {
         var brainStartedWith: (route: AudioRoute, lang: String)?
         /// The current brain process knows the key of this run (`RunKey` of `wall0`), from its `start` or from `tellRun`.
         var brainKnowsRun = false
-        /// The call type he chose while no brain was there to hear it; a brain that starts later reads it from `call.json`.
-        var untoldCallType: CallType?
+        /// The call type he chose in this run. Every brain that starts later is told it first: its `call.json` may not have it.
+        var callType: CallType?
         /// The turn engine of the running session, for the brain's paraphrase hits (`noteBrainBankHit`).
         var engine: TurnEngine?
         /// The session's names for the recognizers (`SessionTerms.vocabulary`, `ListenConfig.contextualStrings`).
@@ -574,7 +574,7 @@ public final class VerseRunner: @unchecked Sendable {
         let now0 = await session.now()
         let origin = await session.channelOrigin(.remote) ?? 0
         let originMe = await session.channelOrigin(.me)
-        let wall0 = Date().timeIntervalSince1970 - now0
+        let wall0 = Text.ms(Date().timeIntervalSince1970 - now0)      // as every record has it (`RunKey`)
         state.withLock { $0.wall0 = wall0 }
         tellRun()
         var t0: [String: Any] = ["type": "metric", "turn_id": "", "stage": "session_t0", "t": Text.ms(wall0), "origin_remote": Text.ms(origin),
@@ -1038,17 +1038,18 @@ public final class VerseRunner: @unchecked Sendable {
         try CallMaterial.load(sessionDir: options.sessionDir, meFacts: options.me.map { URL(fileURLWithPath: $0.facts) }, type: type)
     }
 
-    /// The running call is of this type from now on; its folder already says so. Told to the brain, now or when it is there again.
+    /// The running call is of this type from now on. Told to the brain at once (an answer under way may have to stop), and to every brain
+    /// that is there later.
     public func setCallType(_ type: CallType) async {
-        if let engine = state.withLock({ $0.engine }) {
-            do { await engine.setMaterial(try loadMaterial(type)) } catch { log("cannot read the session folder again: \(error)") }
-        }
         brainSendLock.withLock {
             let brain: BrainProcess? = state.withLock { s in
-                if s.phase != .running { s.untoldCallType = type }
+                s.callType = type
                 return s.phase == .running ? s.brain : nil
             }
             brain?.send(BrainCommand.setCallType(type).jsonLine())
+        }
+        if let engine = state.withLock({ $0.engine }) {
+            do { await engine.setMaterial(try loadMaterial(type)) } catch { log("cannot read the session folder again: \(error)") }
         }
     }
 
@@ -1228,7 +1229,8 @@ public final class VerseRunner: @unchecked Sendable {
             }
             guard let taken, let b = taken.3 else { return nil }
             let (resend, lang, history, _, controls) = taken
-            let fields = resend.flatMap { q in state.withLock { $0.questionFields[q.turnID] } } ?? [:]
+            var fields = resend.flatMap { q in state.withLock { $0.questionFields[q.turnID] } } ?? [:]
+            fields["lag_s"] = nil       // measured for its first sending
             for c in controls { b.send(c.jsonLine()) }
             let (before, after) = Self.replayPlan(history: history, resend: resend)
             if !before.isEmpty { b.send(BrainCommand.history(before).jsonLine()) }
@@ -1252,11 +1254,12 @@ public final class VerseRunner: @unchecked Sendable {
         }
     }
 
-    /// The `control route` / `control lang` lines that bring a brain started with another route or language up to the call's
-    /// current ones (a switch made while it was warming up). Called under the state lock.
+    /// What a brain that was just started has to know before the call: the call type he chose, the run, and the `control route` /
+    /// `control lang` lines that bring one started with another route or language up to the call's current ones (a switch made while it
+    /// was warming up). Called under the state lock.
     private func catchUpControls(_ s: inout State) -> [BrainCommand] {
         guard let w = s.brainStartedWith else { return [] }
-        var out: [BrainCommand] = []
+        var out: [BrainCommand] = s.callType.map { [.setCallType($0)] } ?? []
         if !s.brainKnowsRun, s.wall0 > 0 {
             out.append(.run(RunKey.of(s.wall0)))
             s.brainKnowsRun = true
@@ -1266,8 +1269,6 @@ public final class VerseRunner: @unchecked Sendable {
         }
         if w.lang != s.lang { out.append(.setLanguage(s.lang)) }
         s.brainStartedWith = (s.route, s.lang)
-        if let t = s.untoldCallType { out.append(.setCallType(t)) }
-        s.untoldCallType = nil
         return out
     }
 
@@ -1331,6 +1332,9 @@ public final class VerseRunner: @unchecked Sendable {
         }
         return nil
     }
+
+    /// Words older than this (`lag_s`) get no card by themselves: `lag_max_s` in brain/verse_brain/runtime/settings.py.
+    public static let maxLag = 5.0
 
     /// `waitReady`'s answer when Stop came before the brain was ready.
     static let stoppedWhileStarting = "stopped"
@@ -1406,7 +1410,8 @@ public final class VerseRunner: @unchecked Sendable {
             let fields = Self.turnFields(t, now: Date().timeIntervalSince1970 - state.withLock { $0.wall0 })
             if case .turn = ev { appendTranscript(ev, lang: t.lang, fields: fields) }
             if ev.isForBrain {
-                let question = isAnswerableQuestion(ev)
+                // Words that were already old when they were heard get no card, so there is nothing to ask a later brain again.
+                let question = isAnswerableQuestion(ev) && (fields["lag_s"]?.double ?? 0) <= Self.maxLag
                 let shown: Bool = brainSendLock.withLock {
                     let (target, held): (BrainProcess?, Bool) = state.withLock { s in
                         // Recorded with the phase decision: a turn is either in a new brain's `history` or sent to it live.

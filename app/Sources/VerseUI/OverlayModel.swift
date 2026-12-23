@@ -124,6 +124,13 @@ public final class OverlayModel: ObservableObject {
         publish()
     }
 
+    /// The choice counts for the running call, but the session's folder could not be written.
+    public func callTypeNotSaved() {
+        reducer.setStatus(.error(L10n.tr("The kind of call could not be saved. It counts for this call only."),
+                                 wing: L10n.tr("Not saved")))
+        publish()
+    }
+
     /// The pointer is over the island, or has left it. It has to rest there: one that only passes to the menu bar opens nothing.
     public func pointer(over: Bool) {
         pointerRest?.cancel()
@@ -604,7 +611,7 @@ extension OverlayState {
     }
 }
 
-/// The start panel's chips: the route chip changes the route, the kind-of-call chip (or the two answers to "Interview or work?") sets the
+/// The start panel's chips: the route chip changes the route, the kind-of-call choice sets the
 /// kind of call. There is no language chip.
 public enum StartChipAction: Equatable, Sendable {
     case cycleRoute

@@ -107,15 +107,6 @@ extension CallType {
         }
     }
 
-    /// The type after this one when its chip is clicked.
-    var next: CallType {
-        switch self {
-        case .work: return .interview
-        case .interview: return .personal
-        case .personal: return .work
-        }
-    }
-
     static var question: String { L10n.tr("Interview or work?") }
 }
 
@@ -179,24 +170,55 @@ struct StartupPanelView: View {
     }
 }
 
-/// The kind of call and the route. While nobody has said what kind of call it is, the first is a question with two buttons, in amber: the
-/// call runs without waiting for the answer.
+/// The three kinds of call side by side, the running one lit. One click picks any of them: a click that only stepped to the next kind would
+/// load what that one reads on the way (the whole career profile between Work and Private). `selected` nil: an open question, in amber.
+struct CallTypeChoice: View {
+    static let kinds = CallType.allCases
+    var selected: CallType?
+    var onPick: (CallType) -> Void
+    @Environment(\.islandContrast) private var contrast
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Self.kinds, id: \.self) { type in
+                let on = type == selected
+                Button { onPick(type) } label: {
+                    HStack(spacing: 5) {
+                        if on { Image(systemName: type.symbol).font(.system(size: 11, weight: .medium)) }
+                        Text(verbatim: type.label).fixedSize()
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(selected == nil ? VT.amber : on ? VT.Island.primary : VT.Island.secondary)
+                    .padding(.horizontal, 8).frame(height: 20)
+                    .background(on ? VT.Island.fillStrong : .clear, in: RoundedRectangle(cornerRadius: VT.Radius.chip - 2, style: .continuous))
+                    .overlay { if contrast, on { RoundedRectangle(cornerRadius: VT.Radius.chip - 2, style: .continuous).strokeBorder(Color.white.opacity(0.5)) } }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Kind of call: \(type.label)", bundle: .module))
+                .accessibilityHint(Text("Changes what Verse reads for this call", bundle: .module))
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(selected == nil ? VT.amber.opacity(0.18) : VT.Island.fill, in: RoundedRectangle(cornerRadius: VT.Radius.chip, style: .continuous))
+    }
+}
+
+/// The kind of call and the route. While nobody has said what kind of call it is, the first is a question, in amber: the call runs without
+/// waiting for the answer.
 struct StartCardChips: View {
     var panel: StartupPanel
     var onAction: (StartChipAction) -> Void
 
+    var choice: CallTypeChoice? {
+        guard panel.asksCallType || panel.callType != nil else { return nil }
+        return CallTypeChoice(selected: panel.asksCallType ? nil : panel.callType) { onAction(.callType($0)) }
+    }
+
     var body: some View {
         HStack(spacing: 6) {
-            if panel.asksCallType {
-                Text(verbatim: CallType.question).font(VT.Font.meta).foregroundStyle(VT.amber).fixedSize().padding(.trailing, 4)
-                ForEach([CallType.interview, .work], id: \.self) { type in
-                    StartChip(label: type.label, tint: VT.amber) { onAction(.callType(type)) }
-                }
-            } else if let type = panel.callType {
-                StartChip(label: type.label, symbol: type.symbol, trailingSymbol: "chevron.up.chevron.down") { onAction(.callType(type.next)) }
-                    .accessibilityLabel(Text("Kind of call: \(type.label)", bundle: .module))
-                    .accessibilityHint(Text("Changes what Verse reads for this call", bundle: .module))
-            }
+            choice
             if let route = panel.route {
                 // Language has no chip (owner, 24 Nov 2026): it is always automatic, and a manual override lives only in Settings.
                 StartChip(label: StartRoutes.label(route), symbol: StartRoutes.symbol(route), trailingSymbol: "chevron.up.chevron.down") {

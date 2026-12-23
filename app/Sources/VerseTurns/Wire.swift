@@ -273,7 +273,7 @@ public struct HistoryTurn: Sendable, Equatable {
 /// The key of one recording: `run_start` of its transcript lines (Unix seconds) with three decimals, as a string. Every line the brain logs
 /// about the call carries it as `run`; turn and card ids start again with every run.
 public enum RunKey {
-    public static func of(_ runStart: Double) -> String { String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), runStart) }
+    public static func of(_ runStart: Double) -> String { String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), Text.ms(runStart)) }
 }
 
 /// What became visible on the island (`shown`), for the session's event log: numbers and short names, never text.

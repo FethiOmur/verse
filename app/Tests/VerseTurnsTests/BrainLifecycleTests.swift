@@ -175,7 +175,13 @@ final class BrainLifecycleTests: XCTestCase {
         o.sink = rec.sink
         let transcriptURL = session.dir.appendingPathComponent("transcript.jsonl")
         o.transcriptURL = transcriptURL
-        _ = await VerseRunner(options: o).run()
+        // He changes the kind of call while the first brain listens; the folder never gets it (its save failed).
+        let runner = VerseRunner(options: o)
+        let run = Task { await runner.run() }
+        let limit = Date().addingTimeInterval(30)
+        while !fake.stdin.contains(where: { $0.obj.type == "partial" }), Date() < limit { try await Task.sleep(for: .milliseconds(20)) }
+        await runner.setCallType(.personal)
+        _ = await run.value
 
         let transcript = ((try? String(contentsOf: transcriptURL, encoding: .utf8)) ?? "").split(separator: "\n")
             .compactMap { JSONValue.decodeObject(String($0)) }
@@ -197,12 +203,18 @@ final class BrainLifecycleTests: XCTestCase {
         XCTAssertLessThan(first.firstIndex { $0[string: "action"] == "run" } ?? .max, first.firstIndex { $0.type == "partial" } ?? .max)
         XCTAssertEqual(second.first?[string: "run"], key)
         XCTAssertFalse(second.contains { $0[string: "action"] == "run" }, "it knows already")
+        let types = { (lines: [[String: JSONValue]]) in lines.filter { $0[string: "action"] == "call_type" }.map { $0[string: "call_type"] } }
+        XCTAssertEqual(types(first), ["private"])
+        XCTAssertEqual(types(second), ["private"])
+        XCTAssertEqual(second.dropFirst().first?[string: "action"], "call_type", "before the history and every question")
         let historyLines = second.enumerated().filter { $0.element.type == "history" }
         XCTAssertEqual(historyLines.count, 2, "before and after the re-sent question: \(second.map(\.type))")
         let liveTurns = second.enumerated().filter { $0.element.type == "turn" }
         let resent = liveTurns.filter { $0.element[string: "turn_id"] == q }
         XCTAssertEqual(resent.count, 1, "the question the first brain crashed on is answered again, once")
         guard historyLines.count == 2, let r = resent.first else { return }
+        XCTAssertNotNil(first.last { $0.type == "turn" }?["lag_s"])
+        XCTAssertNil(r.element["lag_s"], "measured for the first sending")
         let before = ids(historyLines[0].element["turns"]?.array)
         let after = ids(historyLines[1].element["turns"]?.array)
         XCTAssertLessThan(historyLines[0].offset, r.offset)

@@ -68,13 +68,15 @@ KNOWN_EVENTS = {
     "start", "turn", "probe", "card", "card_done", "card_suppressed", "card_held", "card_released", "own_card", "bank_verdict",
     "point_dropped", "room_gate", "room_text", "card_now", "card_mark", "regenerate", "lang_dominant", "route", "history",
     "follow_state", "follow_embed_state", "follow_diverged", "call_dropped",
-    "nudge_gate", "nudge_judge", "nudge_fire", "nudge_retire", "shown",
+    "nudge_gate", "nudge_judge", "nudge_fire", "nudge_retire", "shown", "call_type",
 }
 NORMAL_STATUS = {"warming", "ready", "restarting"}     # restarting is reported from the log's restart line itself
 HIGH_STATUS = {"error", "offline", "credit_exhausted"}
 OK_SUPPRESS = {"card_now_covers"}                      # the question was answered by a card-now card
-# turns that reach no tier on purpose (addressed to someone else, the owner reading his own card aloud)
-BENIGN_NO_TIER = OK_SUPPRESS | {"for_others", "probe_skipped_own_score"}
+# no card by itself, by rule: a private call, or words that reached the brain too late to answer (⌥⌘↩ still answers both)
+EXPECTED_SUPPRESS = {"private": "(private call: only on the key)", "behind": "(words too old)"}
+# turns that reach no tier on purpose (also: addressed to someone else, the owner reading his own card aloud)
+BENIGN_NO_TIER = OK_SUPPRESS | EXPECTED_SUPPRESS.keys() | {"for_others", "probe_skipped_own_score"}
 ROUTES = ("meeting", "phone", "room")
 ROOM_NUDGES_WHAT = ("ran on the microphone-only route; nudges are off on this route and the other side is not separated")
 ROOM_MEETING_WHAT = ("a meeting app took the microphone after Start; the session stayed on the microphone-only route")
@@ -546,7 +548,7 @@ def fill_run(run: Run, unknown: Counter) -> None:
             run.turn(tid).released = True
         elif ev == "point_dropped":
             run.points_dropped += 1
-        elif ev == "regenerate":
+        elif ev == "regenerate" and e.get("why") != "call_type":      # that one the brain did by itself
             run.regens.append(e)
         elif ev == "card_mark":
             run.marks.append(e)
@@ -1327,6 +1329,10 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
         timeline.append(row)
         if not t.to_owner or not t.question:
             continue
+        reasons = [text_of(s.get("reason")) for s in t.suppressed]
+        if fc is None and (rule := next((EXPECTED_SUPPRESS[r] for r in reasons if r in EXPECTED_SUPPRESS), None)):
+            row["card"] = rule           # not one of the questions that should have got a card
+            continue
         q_owner += 1
         if fc is not None:
             q_card += 1
@@ -1339,7 +1345,6 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
                           run=run, turn=t, s_to_card=r2(lat), basis=basis, tier=fc["tier"], card=fc["id"],
                           s_turn_to_brain=row["s_turn_to_brain"])
             continue
-        reasons = [text_of(s.get("reason")) for s in t.suppressed]
         if any(r in OK_SUPPRESS for r in reasons):
             row["card"] = "(answered by card-now)"
             row["tier"] = "now"

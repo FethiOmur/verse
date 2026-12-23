@@ -64,6 +64,12 @@ LOADS: dict[str | None, Loads] = {
 }
 
 
+def reads_more(before: str | None, after: str | None) -> bool:
+    """A call of type `before` reads something of his that one of type `after` may not."""
+    a, b = LOADS[before], LOADS[after]
+    return any(getattr(a, x) and not getattr(b, x) for x in ("career", "wishes", "work", "standing_prep"))
+
+
 def _read_call(folder: Path) -> object:
     try:
         return json.loads((folder / CALL_FILE).read_text(encoding="utf-8"))

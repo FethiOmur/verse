@@ -232,6 +232,46 @@ final class StartLineTests: XCTestCase {
         XCTAssertEqual(m.state.startup?.asksCallType, false)
     }
 
+    /// Work to Private must not pass through Interview, which loads the whole career profile: every kind is one click away.
+    func testEveryKindOfCallIsOneClickAway() throws {
+        XCTAssertEqual(CallTypeChoice.kinds, [.interview, .work, .personal])
+        for (type, asks) in [(CallType.work, false), (.interview, false), (.personal, false), (nil, true)] as [(CallType?, Bool)] {
+            var seen: [StartChipAction] = []
+            let panel = StartupPanel(phase: .ready, session: "x", app: nil, route: .meeting, callType: type, asksCallType: asks)
+            let choice = try XCTUnwrap(StartCardChips(panel: panel, onAction: { seen.append($0) }).choice)
+            XCTAssertEqual(choice.selected, type)
+            for kind in CallTypeChoice.kinds { choice.onPick(kind) }
+            XCTAssertEqual(seen, [.callType(.interview), .callType(.work), .callType(.personal)])
+        }
+    }
+
+    func testAChangeToPrivateClosesACardThatNobodyWillFill() {
+        for (line, open) in [(nil, false), ("SAY: We start in March.", true)] as [(String?, Bool)] {
+            let m = started(type: .interview)
+            m.apply(ready())
+            m.apply(turn("r1", "What is the plan for the harbor?"))
+            if let line { m.apply(delta("F1", "r1", "F", line, done: true)) }
+            m.callTypeChosen(.personal)
+            XCTAssertEqual(m.state.card != nil, open)
+            XCTAssertEqual(m.state.activity, .listening)
+        }
+        let asked = started(type: .interview)
+        asked.apply(turn("r1", "What is the plan for the harbor?"))
+        asked.cardNowAsked()
+        asked.apply(delta("F1", "now-1", "F", "SAY:"))
+        asked.callTypeChosen(.personal)
+        XCTAssertNotNil(asked.state.card, "he asked for this one")
+    }
+
+    func testAChoiceThatCouldNotBeSavedIsSaid() {
+        let m = started(type: .work)
+        m.apply(ready())
+        m.callTypeChosen(.interview)
+        m.callTypeNotSaved()
+        XCTAssertEqual(m.state.status?.shortTitle, "Not saved")
+        XCTAssertEqual(m.state.start?.callType, .interview)
+    }
+
     func testAPrivateCallAndOldWordsOpenNoCardButTheKeyDoes() {
         let m = started(type: .personal)
         m.apply(turn("r1", "What is the plan for the harbor?"))

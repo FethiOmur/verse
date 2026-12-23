@@ -1048,11 +1048,12 @@ final class DictationTests: XCTestCase {
         dictation.activate()
 
         let ids = reg.live.values.map(\.id)
-        XCTAssertEqual(ids.count, 9, "⌥⌘V, ⌥⇧⌘V, the six session keys and ⌃⌥⌘D")
+        XCTAssertEqual(ids.count, 10, "⌥⌘V, ⌥⇧⌘V, the seven session keys and ⌃⌥⌘D")
         XCTAssertEqual(Set(ids).count, ids.count, "ids \(ids.sorted()) repeat")
         let declared: [UInt32] = [GlobalHotKeys.startStopID, GlobalHotKeys.cardNowID, GlobalHotKeys.earlierAnswerID,
                                   GlobalHotKeys.newerAnswerID, GlobalHotKeys.earlierAnswerShiftID, GlobalHotKeys.startUnpreparedID,
-                                  GlobalHotKeys.regenerateID, GlobalHotKeys.markBadID, DictationController.hotKeyID]
+                                  GlobalHotKeys.regenerateID, GlobalHotKeys.myUpdateID, GlobalHotKeys.markBadID,
+                                  DictationController.hotKeyID]
         XCTAssertEqual(Set(declared).count, declared.count)
 
         // ⌃⌥⌘D during a session presses dictation (its gate then decides), never the earlier answer.

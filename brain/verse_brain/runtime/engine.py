@@ -88,7 +88,7 @@ from .lines import LineAssembler
 from .own import OwnSpeech
 from .me import LibraryPath, MeLayer, conflicts as me_conflicts, content_words, load_me, pack_snippet_refs, select_hits
 from .answer_prompt import CALL_TYPES
-from .call import LOADS, bank_hint, for_call, resolve_call_type
+from .call import LOADS, bank_hint, for_call, reads_more, resolve_call_type
 from .repeat import embed_all, filter_card, his_chunks
 from .size import FOLLOW_POINTS, card_size, points_cap
 from .prompt import (WARMUP_TAIL, Turn, bank_check, build_request, card_now_tail, deep_tail, fast_tail,
@@ -523,6 +523,11 @@ class Call:
             # waits on the call (the statement decider, D's bank wait, `settle`) would wait forever.
             self.task.add_done_callback(self._release_waiters)
 
+    @property
+    def unseen(self) -> bool:
+        """Something of it can still reach the screen: it runs, is held back, or is a follow card before the repeat guard."""
+        return not self.discarded and (not self.done.is_set() or self.buffered or (self.tier == "C" and not self.follow_sent))
+
     def _release_waiters(self, _task=None) -> None:
         self.bank_known.set()
         self.kind_known.set()
@@ -729,6 +734,9 @@ class TurnState:
     fast: Call | None = None
     verdict_sent: bool = False
     check_call: Call | None = None     # V: the bank verdict check, when the card's call (st.fast) is no verdict on the hit
+    decider: asyncio.Task | None = None    # decides about D (or waits for the statement probe's verdict)
+    # its answer was written under a call type that read what the call may not read now: nothing of that card goes into a request
+    outdated: bool = False
     d_done: bool = False               # `_decide_d` has fired, confirmed or skipped this turn's D (a held D may still wait)
     turns_before: list[Turn] = field(default_factory=list)
     retried_offline: bool = False
@@ -1314,6 +1322,7 @@ class Brain:
             log.warning("the session folder cannot be read again (%s); the call goes on with what it has", type(e).__name__)
             session = self.session
         before, self.call_type = self.call_type, value
+        cut = self._drop_older_type(before)
         self.session = for_call(session, value, self.mode == "unprepared")
         self._snippet_refs = pack_snippet_refs(self.session.pack)
         self._load_me(self._me_spec)
@@ -1323,12 +1332,10 @@ class Brain:
             self.lib.start()
         if self.follow is not None:
             self._follow_pack = follow_pack_lines(self.session)
-        if not self.auto_cards:
-            self._drop_held("call_type")
-            for st in self.ts.values():
-                self._drop_speculation(st)
         self._ev("call_type", call_type=value, prev=before)
         self.emitter.metric("", "call_type", **self._ready_extra())
+        if cut is not None and (self.auto_cards or cut.card_now):
+            self._answer_cut(cut)
         if self._rewarm_task is not None:
             self._rewarm_task.cancel()
         if self.start_background and not self.halted:
@@ -1343,9 +1350,54 @@ class Brain:
             except TransportError as e:
                 log.warning("warming the changed prompt failed: %s", e)
 
+    def _drop_older_type(self, before: str | None) -> TurnState | None:
+        """The call type has changed from `before`. What was started ahead for an open turn, the held card and the passages found in
+        his files go in any case. When `before` read something the new type may not read, everything that is not on screen yet goes
+        too, also an answer in the middle of a line: what is on screen stays, nothing is added to it. Returns the turn whose answer
+        was cut off, when it is still the current one."""
+        self._drop_held("call_type")
+        for st in self.ts.values():
+            self._drop_speculation(st)
+            st.me_hits = []
+        if not reads_more(before, self.call_type):
+            return None
+        cut = None
+        for st in self.ts.values():
+            if not st.finished:
+                continue
+            st.outdated = self._line_out(st)
+            if st.decider is not None:
+                st.decider.cancel()
+            if (st.fast is not None and st.fast.unseen
+                    and (st.turn_id == self.latest_remote_turn or self._regen_current(st.turn_id))):
+                cut = st
+        for c in self.calls:
+            if c.unseen:
+                c.discard("call_type")
+        self._regen = None
+        followed = self.ts.get(self.follow.turn_id or "") if self.follow is not None else None
+        if followed is not None and followed.outdated:
+            self.follow.end("call_type")      # a follow card is written from the card on screen
+            self._follow_apply()
+        return cut
+
+    @staticmethod
+    def _line_out(st: TurnState) -> bool:
+        return any("visible" in c.t for c in (st.fast, st.d_call) if c is not None)
+
+    def _answer_cut(self, st: TurnState) -> None:
+        """Asks the question of an answer that a change of the call type cut off again, with what the new type may read."""
+        if st.fast.tier == "F" and not self._line_out(st):
+            self._answer_again(st)
+            return
+        # The screen already shows (or, for an S, has selected) the old card under this turn's id: the new one needs an id of its own.
+        self._regenerate({"turn": st.turn_id}, why="call_type")
+        if self._regen is not None:
+            st.answered_by, st.answered_text = self._regen, st.final_text
+
     @staticmethod
     def _drop_speculation(st: TurnState) -> None:
-        """Discards what was started on the partials of a turn that gets no card by itself."""
+        """Discards what was started on the partials of a turn; its next partial may start again."""
         if st.d_timer is not None and not st.d_timer.done():
             st.d_timer.cancel()
         if st.finished and st.fast is not None:
@@ -1354,6 +1406,7 @@ class Brain:
             c.discard()
         if st.d_call is not None:
             st.d_call.discard()
+        st.s_calls, st.d_call, st.last_fire_text = [], None, None
 
     def _set_lang(self, lang: object) -> None:
         """`control lang`: the session language from now on (Swift restarts its engines). The bank matcher and follow mode
@@ -1475,12 +1528,12 @@ class Brain:
             return False
         return not st.fast.done.is_set()
 
-    def _regenerate(self, msg: dict) -> None:
+    def _regenerate(self, msg: dict, why: str | None = None) -> None:
         """`control regenerate`: answer the question of the card on screen again, at once (the island's button, ⌥⌘R). The card-now
         path on a new `now-<n>` turn, for that turn's words rather than the latest ones; listening and the other turns' cards go
         on untouched. `lang` names the language of the new answer; with `reset` (AUTO) the dominant language is reset to it first.
         `avoid` is the SAY line on screen: the new answer is a fresh variant, not the same text. One at a time: a regenerate while
-        the previous one's fast card is still streaming is ignored (`regenerate_busy`)."""
+        the previous one's fast card is still streaming is ignored (`regenerate_busy`). `why`: not he asked for it."""
         t0 = time.time()
         if self.session is None or self.halted or self.closing:
             return
@@ -1509,7 +1562,8 @@ class Brain:
         st.kind, st.addressee, st.card_now, st.card_now_t0 = "question", "me", True, t0
         st.lang = lang or (src.lang if src is not None else None)
         st.regen_of, st.regen_lang = of or None, lang
-        st.regen_avoid = clip(msg["avoid"], CARD_FULL_CHARS) if isinstance(msg.get("avoid"), str) and msg["avoid"].strip() else ""
+        avoid = msg.get("avoid") if src is None or not src.outdated else None
+        st.regen_avoid = clip(avoid, CARD_FULL_CHARS) if isinstance(avoid, str) and avoid.strip() else ""
         st.turns_before = list(self.turns)
         if src is not None:
             st.me_hits = list(src.me_hits)
@@ -1517,7 +1571,7 @@ class Brain:
         # Not `latest_remote_turn`: regenerate answers an earlier card while the call goes on, so the newest remote question keeps
         # its retries (`retry_ok`) and its late bank hits; the regenerated turn's own calls may retry through `_regen_turn`.
         self._regen_turn = (nid, self.latest_remote_turn)
-        self._ev("regenerate", turn=nid, of=of or None, lang=lang, reset=reset or None, words=len(tokens(text)))
+        self._ev("regenerate", turn=nid, of=of or None, lang=lang, reset=reset or None, words=len(tokens(text)), why=why)
         self.emitter.metric(nid, "regenerate", of=of or None, lang=lang, reset=reset, question=clip(text, 200))
         self._lib_final(st)
         self._endpoint(st)
@@ -1565,7 +1619,7 @@ class Brain:
                             top=round(hits[0].score, 4) if hits else None, ids=[h.chunk.id for h in hits],
                             final=job.final, words=len(tokens(job.text)))
         st = self.ts.get(job.turn_id)
-        if st is None:
+        if st is None or self.lib is None:       # None: the call type changed while it searched
             return
         if job.final or st.me_final is None or not st.me_final.is_set():
             st.me_hits = hits
@@ -2706,8 +2760,7 @@ class Brain:
             if st.fast is not None and not st.card_now:
                 st.fast.check_id = self._check_id(st)
             self._ensure_verdict_src(st)
-        self._deciding += 1
-        self._spawn(self._decide_d_tracked(st))
+        self._decide(st, self._decide_d(st))
 
     def _endpoint_statement(self, st: TurnState) -> None:
         """A statement (addressee me|unknown): speculation is dropped (it answered a question nobody asked) and no D
@@ -2733,7 +2786,7 @@ class Brain:
         size = self._size(st, st.final_text)
         st.fast = self._launch("F", st.turn_id, st.final_text,
                                statement_tail(st.final_text, self._answer_lang(st), self._files(st), room=st.room,
-                                      card=self._own.visible_lines() if st.room else None, size=size,
+                                      card=self._room_card_lines() if st.room else None, size=size,
                                       card_lines=self._card_lines()),
                                st.turns_before, buffered=False, probe=True, size=size)
         if st.fast is not None:
@@ -2743,34 +2796,35 @@ class Brain:
         self.emitter.metric(st.turn_id, "statement_probe", launched=st.fast is not None)
         if st.fast is None:
             return
+        self._decide(st, self._decide_statement(st, st.fast))
+
+    def _decide(self, st: TurnState, coro) -> None:
         self._deciding += 1
-        self._spawn(self._decide_statement_tracked(st, st.fast))
+        st.decider = self._spawn(coro)
+        st.decider.add_done_callback(self._decided)     # also for one cancelled before its first step
 
-    async def _decide_statement_tracked(self, st: TurnState, probe: Call) -> None:
-        try:
-            await probe.kind_known.wait()
-            if probe.discarded or probe.error is not None:
-                self._ev("probe", turn=st.turn_id, id=probe.id, verdict="none", error=probe.error.kind if probe.error else None,
-                         discarded=probe.discarded or None)
-                return
-            self._ev("probe", turn=st.turn_id, id=probe.id, verdict=probe.kind, room=st.room or None, text=clip(st.final_text),
-                     demoted=probe.demoted or None, content_words=len(content_words(st.final_text)) if probe.demoted else None)
-            if probe.kind == "question":
-                self.emitter.metric(st.turn_id, "statement_escalated", id=probe.id)
-                await self._decide_d(st)
-                return
-            self._ev("card_suppressed", turn=st.turn_id, reason="probe_statement")
-            self.emitter.metric(st.turn_id, "statement_no_reply", id=probe.id)
-        finally:
-            self._deciding -= 1
-            self._maybe_roll()
+    def _decided(self, _task: asyncio.Task) -> None:
+        self._deciding -= 1
+        self._maybe_roll()
 
-    async def _decide_d_tracked(self, st: TurnState) -> None:
-        try:
+    async def _decide_statement(self, st: TurnState, probe: Call) -> None:
+        await probe.kind_known.wait()
+        if probe.discarded or probe.error is not None:
+            self._ev("probe", turn=st.turn_id, id=probe.id, verdict="none", error=probe.error.kind if probe.error else None,
+                     discarded=probe.discarded or None)
+            return
+        self._ev("probe", turn=st.turn_id, id=probe.id, verdict=probe.kind, room=st.room or None, text=clip(st.final_text),
+                 demoted=probe.demoted or None, content_words=len(content_words(st.final_text)) if probe.demoted else None)
+        if probe.kind == "question":
+            self.emitter.metric(st.turn_id, "statement_escalated", id=probe.id)
             await self._decide_d(st)
-        finally:
-            self._deciding -= 1
-            self._maybe_roll()
+            return
+        self._ev("card_suppressed", turn=st.turn_id, reason="probe_statement")
+        self.emitter.metric(st.turn_id, "statement_no_reply", id=probe.id)
+
+    def _room_card_lines(self) -> list[tuple[str, str]]:
+        shown = self.ts.get(self._own.turn_id or "")
+        return [] if shown is not None and shown.outdated else self._own.visible_lines()
 
     async def _decide_d(self, st: TurnState) -> None:
         """Fire, confirm or skip the turn's D. With a bank hit whose verdict is still to come (`_verdict_src` names the call that
@@ -3312,13 +3366,17 @@ class Brain:
         if st is None or st.retried_offline:
             return
         st.retried_offline = True
+        self.emitter.metric(tid, "offline_retry")
+        self._answer_again(st)
+
+    def _answer_again(self, st: TurnState) -> None:
+        """The turn's answer never reached the screen: the same question from the start."""
         st.s_calls = []
         st.d_call = None
         st.fast = None
         st.check_call = None
         st.d_done = False
         st.verdict_sent = False
-        self.emitter.metric(tid, "offline_retry")
         self._endpoint(st)
 
     # ------------------------------------------------------------------ live nudges (tier K; runtime/nudges.py)

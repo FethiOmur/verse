@@ -270,14 +270,17 @@ public final class VerseController: ObservableObject {
     public func chooseCallType(_ type: CallType) {
         guard running, !stopping, type != callType, let r = runner, let dir = runSessionDir else { return }
         log("call type \(callType?.rawValue ?? "open") → \(type.rawValue)")
-        if !CallFile.save(type, in: dir) { log("the call type could not be saved") }
         // The answer to a rehearsal's question holds for the session, not only for its temporary copy.
-        if let rehearsal { CallFile.save(type, in: rehearsal.original) }
+        let unsaved = [dir, rehearsal?.original].compactMap { $0 }.filter { !CallFile.save(type, in: $0) }
         GeneralPrep.callTypeChanged(to: type, in: dir, root: sessionsRoot, use: settings.useGeneralPrep,
                                     personaOn: OwnerProfile.current.personaURL != nil)
         callType = type
         overlay.bank = BankOpener.load(sessionDir: dir)
         overlay.callTypeChosen(type)
+        if !unsaved.isEmpty {
+            log("the call type could not be saved")
+            overlay.callTypeNotSaved()
+        }
         callTypeTask = Task { [previous = callTypeTask] in
             await previous?.value
             await r.setCallType(type)

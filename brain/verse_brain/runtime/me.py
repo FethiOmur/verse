@@ -83,7 +83,7 @@ class MeLayer:
         if loads.career:
             core = without_wishes(self.core)
             return replace(self, core=core, tokens=max(1, len(core) // 4), chunks=[], work="",
-                           facts=[f for f in self.facts if not is_wish(str(f.get("text", "")))])
+                           facts=[f for f in self.facts if not is_private(str(f.get("text", "")))])
         core = identity_only(self.core)
         if loads.work and self.work:
             core += "\n" + WORK_HEADING + "\n" + self.work + "\n"
@@ -100,6 +100,7 @@ _WHO_HEADING = "who i am"
 # prices are not in it on purpose: the card goes into every call, also one with his employer. They belong in LOOKING FOR.
 IDENTITY_LABELS = ("Name", "Home city", "Citizenship", "Languages", "Current job", "Team", "Team size", "In this job since", "Studies",
                    "Experience", "Contract", "Countries visited")
+_IDENTITY_NAMES = frozenset(x.casefold() for x in IDENTITY_LABELS)
 REQUIRED_IDENTITY = ("Home city", "Languages", "Current job", "Studies", "Experience")
 IDENTITY_HEADING = "IDENTITY (he confirmed these himself; when another line of this profile differs, these are right)"
 _UNKNOWN = frozenset({"", "-", "?", "unknown", "tbd"})
@@ -179,6 +180,10 @@ WORK_FILE = "work.md"
 WORK_CHARS = 8000        # about two pages
 WORK_HEADING = OWNER.fill("WORK NOTES (written by {owner}: people, what he owns, current work; the meeting pack wins when they differ)")
 
+# An amount as money is written (55k, 55 bin, 55.000, 55 000, 55000), but not a year.
+_AMOUNT = r"\d[\d.,]*\s?(?:k|bin|mila|thousand)\b|\b\d{1,3}(?:[.,'’\s]\d{3})+(?!\d)|\b(?!(?:19|20)\d\d\b)\d{4,}"
+_CURRENCY = r"[€$£₺]|\b(?:eur|euros?|usd|dollars?|chf|francs?|gbp|pounds?|tl|(?-i:TRY)|lir[ae]|avro)\b"
+_PERIOD = r"al mese|all['’]anno|annu[oi]|mensil[ei]|ayl[ıi]k|y[ıi]ll[ıi]k|ayda|y[ıi]lda"
 # What he earns or asks for, and where else he applies, in the three languages he writes in: for the lines that stand outside LOOKING FOR
 # all the same. Used only to leave text out, so a line too many is the cheap mistake.
 _WISH = re.compile(
@@ -189,6 +194,9 @@ _WISH = re.compile(
     r"notice period|relocat\w*|colloqui\w*|candidatur\w*|preavviso|mülakat\w*|başvur\w*|iş aray\w*|ihbar süre\w*)\b"
     r"|\b(?:ask|want|expect|offer|target|range|floor|minimum|said|named)\w*\b[^.\n]{0,40}\b\d{2,3}(?:[.,]\d{3}\b|\s?k\b)"
     r"|\bearn(?:s|ed|ing)?\b[^.\n]{0,40}\d"
+    rf"|(?:{_AMOUNT})\s?(?:{_CURRENCY})?\s*(?:/|\bal |\ball['’]\s?)\s*(?:mese|anno|ay|yıl)\b"
+    rf"|(?:{_AMOUNT})\s?(?:{_CURRENCY})?\s*(?:{_PERIOD})\b"
+    rf"|\b(?:{_PERIOD})\s+(?:{_CURRENCY})?\s?(?:{_AMOUNT})\s*(?:{_CURRENCY}|$|[|,;.)])"
     r"|(?:[€$£]|\b(?:eur|euros?|usd|chf|gbp)\b)\s?\d[\d.,]*\s?k?\s*(?:/|an? |per )\s*(?:year|month|day|hour|annum)"
     r"|\d\s?k?\s?(?:[€$£]|euros?\b|eur\b|usd\b|chf\b|gbp\b)?\s*(?:/|\ban? |\bper )\s*(?:year|month|day|hour|annum)\b",
     re.IGNORECASE)
@@ -199,20 +207,34 @@ def is_wish(text: str) -> bool:
     return _WISH.search(text) is not None
 
 
+# "8 yıllık" and "12 aylık" are lengths of time: a Turkish period word counts after three digits or more.
+_MONEY = re.compile(rf"{_AMOUNT}|{_CURRENCY}|\d{{3,}}\s*(?:{_PERIOD})\b|\b(?:{_PERIOD})\s+\d"
+                    r"|\d\s*(?:al mese|all['’]anno|annu[oi]|mensili|/\s?(?:mese|anno|ay|yıl|month|mo|year|yr|day|hour|h))\b", re.IGNORECASE)
+
+
+def is_private(line: str) -> bool:
+    """A line of the profile that only an interview reads. The identity card goes into every call, so there anything that looks like money
+    counts, whoever wrote the line; losing a harmless value is the cheap mistake."""
+    body = _LINE_ID.sub("", line.strip())
+    label, _, value = (body.rpartition(" | ")[0] or body).partition(":")
+    identity = label.strip().casefold() in _IDENTITY_NAMES
+    return is_wish(line) or (identity and _MONEY.search(value) is not None)
+
+
 def without_wishes(core: str) -> str:
     """The career profile without the LOOKING FOR section and without any other line about pay or applications."""
     out, skip = [], False
     for ln in core.splitlines():
         if ln.strip().startswith("## "):
             skip = ln.strip()[3:].strip().casefold() == "looking for"
-        if not skip and not is_wish(ln):
+        if not skip and not is_private(ln):
             out.append(ln)
     return "\n".join(out).strip() + "\n"
 
 
 def identity_only(core: str) -> str:
     """The identity card alone, in the form a call reads it. Without a card: his name, never a line of the career profile."""
-    lines = [(e[0], s) for s in _who_lines(core) if (e := identity_entry(s)) and e[1] and not is_wish(s)]
+    lines = [(e[0], s) for s in _who_lines(core) if (e := identity_entry(s)) and e[1] and not is_private(s)]
     lines.sort(key=lambda x: IDENTITY_LABELS.index(x[0]))
     return IDENTITY_HEADING + "\n" + ("\n".join(s for _, s in lines) or f"Name: {OWNER.display_name}") + "\n"
 

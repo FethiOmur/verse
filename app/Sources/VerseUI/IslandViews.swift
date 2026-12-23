@@ -688,8 +688,6 @@ struct StartChip: View {
     var label: String
     var symbol: String?
     var trailingSymbol: String?
-    /// The chip is an open question's button: its words and its ground take this colour.
-    var tint: Color?
     var action: () -> Void
     @Environment(\.islandContrast) private var contrast
 
@@ -701,9 +699,9 @@ struct StartChip: View {
                 if let trailingSymbol { Image(systemName: trailingSymbol).font(.system(size: 8, weight: .semibold)).opacity(0.7) }
             }
             .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(tint ?? VT.Island.primary)
+            .foregroundStyle(VT.Island.primary)
             .padding(.horizontal, 9).frame(height: 24)
-            .background(tint?.opacity(0.18) ?? VT.Island.fillStrong, in: RoundedRectangle(cornerRadius: VT.Radius.chip, style: .continuous))
+            .background(VT.Island.fillStrong, in: RoundedRectangle(cornerRadius: VT.Radius.chip, style: .continuous))
             .overlay { if contrast { RoundedRectangle(cornerRadius: VT.Radius.chip, style: .continuous).strokeBorder(Color.white.opacity(0.5)) } }
             .contentShape(Rectangle())
         }

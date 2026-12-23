@@ -295,6 +295,28 @@ def test_cli_writes_both_files_and_refuses_session_folder(tmp_path, capsys):
 
 
 # ------------------------------------------------------------------------------------------------ audio route checks
+def test_a_call_type_and_turns_without_a_card_by_rule_are_expected(tmp_path):
+    s = tmp_path / NAME
+    s.mkdir()
+    texts = {f"r{i}": f"What do you think about the plan for the old harbor number {i}?" for i in range(1, 5)}
+    write_jsonl(s / "transcript.jsonl", [row(tid, "remote", text, 10.0 * i) for i, (tid, text) in enumerate(texts.items(), 1)])
+    events = [ev(T0 + 1, "start", mode="prepared", route="meeting", lang="en")]
+    for i, (tid, reason) in enumerate(zip(texts, ("private", "behind", "statement_skipped")), 1):
+        events += [ev(T0 + 10 * i + 0.1, "turn", turn=tid, speaker="remote", kind="question", cue=True, text=texts[tid], words=12),
+                   ev(T0 + 10 * i + 0.2, "card_suppressed", turn=tid, reason=reason)]
+    # the type changed during the last answer, and the brain asked again by itself
+    events += [ev(T0 + 40.1, "turn", turn="r4", speaker="remote", kind="question", cue=True, text=texts["r4"], words=12),
+               ev(T0 + 40.5, "card", turn="r4", tier="F", id="f0001", text="We start in March."),
+               ev(T0 + 41, "call_type", call_type="work", prev="interview"), ev(T0 + 41.1, "regenerate", turn="now-1", of="r4", why="call_type")]
+    write_jsonl(s / "events.jsonl", events)
+    rep = report.analyze(s, log_path=tmp_path / "none.log")
+    found = by_kind(rep)
+    assert rep["not_understood"]["event_types"] == {}
+    assert [p["turn"] for p in found["question_suppressed"]] == [p["turn"] for p in found["turn_no_tier"]] == ["r3"]
+    assert "owner_regenerated" not in found
+    assert rep["totals"]["questions_to_owner"] == 2 and rep["totals"]["questions_with_card"] == 1
+
+
 def route_session(tmp: Path, *, mode="prepared", route="room", nudges=True, log_line=False,
                   route_change: str | None = None) -> tuple[Path, Path]:
     s = tmp / NAME

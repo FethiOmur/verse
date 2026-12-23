@@ -926,6 +926,12 @@ public struct OverlayReducer: Sendable {
         state.start?.callType = type
         state.start?.asksCallType = false
         startToneSince = nil
+        // An empty card of a turn that nobody will answer now. One he asked for with the key is still answered.
+        if !type.hasAutomaticCards, let c = state.card, c.say == nil, c.bullets.isEmpty, !Self.isNowTurn(c.turnID) {
+            state.card = nil
+            pendingContinuation = nil
+            if state.activity == .thinking { state.activity = .listening }
+        }
     }
 
     /// The start panel goes by itself: soon when all is well, later when something is limited (the capsule then keeps saying it).
@@ -1434,8 +1440,7 @@ public struct OverlayReducer: Sendable {
         if state.card?.turnID == tid { refreshCard(now: now) }
     }
 
-    /// `lag_max_s` in brain/verse_brain/runtime/settings.py.
-    static let maxLag = 5.0
+    static let maxLag = VerseRunner.maxLag
 
     private mutating func applyBrain(_ o: [String: JSONValue], now: TimeInterval) {
         readReadiness(o)

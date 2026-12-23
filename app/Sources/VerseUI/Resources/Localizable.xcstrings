@@ -8973,6 +8973,22 @@
         }
       }
     },
+    "Not saved": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non salvato"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kaydedilmedi"
+          }
+        }
+      }
+    },
     "Not set": {
       "localizations": {
         "it": {
@@ -13221,6 +13237,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Klasörler dosyası okunamadı, bu yüzden klasörler boş başlıyor. Eski dosya yanında saklandı."
+          }
+        }
+      }
+    },
+    "The kind of call could not be saved. It counts for this call only.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non è stato possibile salvare il tipo di chiamata. Vale solo per questa chiamata."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Görüşme türü kaydedilemedi. Yalnızca bu görüşme için geçerli."
           }
         }
       }

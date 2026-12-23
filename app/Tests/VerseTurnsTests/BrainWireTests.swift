@@ -133,6 +133,10 @@ final class BrainWireTests: XCTestCase {
     func testProtocolNumberRunKeyAndShownFitTheBrain() throws {
         XCTAssertEqual(RunKey.of(1_767_000_000.25), "1767000000.250")
         XCTAssertEqual(RunKey.of(1_767_000_000), "1767000000.000")
+        // The transcript holds the rounded time, and its key is the one of the raw time: here printf alone would round down.
+        let raw = 1_767_000_000.0625
+        XCTAssertEqual(RunKey.of(raw), "1767000000.063")
+        XCTAssertEqual(RunKey.of((raw * 1000).rounded() / 1000), RunKey.of(raw))
         let full = BrainCommand.shown(ShownCard(cardID: "f0012", turnID: "r7", reason: .released, words: 41, points: 2, bodyHeight: 212.5,
                                                 msSinceTurnEnd: 1800, meActive: true, sayWordsSaid: 9, msSinceRead: 350, readingLine: "point1"))
         let short = BrainCommand.shown(ShownCard(cardID: "f0012", turnID: "r7", reason: .closed, words: 0, points: 0, bodyHeight: 0))

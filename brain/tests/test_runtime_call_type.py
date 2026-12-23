@@ -10,15 +10,17 @@ import json
 from pathlib import Path
 
 import pytest
-from test_runtime_helpers import FIX, partial, settle, turn
-from test_runtime_me import bytes_of, lib_ready, make, me_spec, run, session_dir, start
+from test_runtime_helpers import FIX, Script, partial, settle, turn
+from test_runtime_me import bytes_of, lib_ready, make, me_spec, run, session_dir, start, until
 from test_runtime_memory_ask import idx  # noqa: F401 - fixture
 
 from verse_brain.runtime.ask import AskRuntime, FakeAskClient
-from verse_brain.runtime.call import LOADS, resolve_call_type
+from verse_brain.runtime.call import LOADS, reads_more, resolve_call_type
+from verse_brain.runtime.fake import default_responder, lines_script
 from verse_brain.runtime.me import identity_only, is_wish, load_me, read_work_notes, without_wishes
 from verse_brain.runtime.memory_ask import MemoryAskRuntime
 from verse_brain.runtime.protocol import ListEmitter, parse_line
+from verse_brain.runtime.transport import Overloaded
 
 CORE = """## WHO I AM
 [m001] Backend engineer who likes small services. | file:dana.md#L3
@@ -177,6 +179,157 @@ def test_an_unknown_or_repeated_choice_changes_nothing(tmp_path, profile):
     assert b.call_type == "work" and em.of("metric", stage="call_type") == []
 
 
+# ---------------------------------------------------------------- what an earlier type started
+ASKED = "how do you reconcile the payments in that project?"
+
+
+def slow(info) -> Script:
+    """Every answer names the type it was written under, by what its request holds, word by word."""
+    if info.route not in ("S", "F", "D"):
+        return default_responder(info)
+    old = "OLD" if held(bytes_of(info.request), WISHES) else "NEW"
+    head = "OPENER_OK" if info.route == "D" else f"SAY: {old} first words and then some more of it."
+    return lines_script(f"{head}\n- {old} a point with a few words\n- {old} another point\nBANK: none", per_chunk=0.02)
+
+
+def shown(em, start: int = 0) -> str:
+    return "".join(e.get("text", "") for e in em.events[start:] if e["type"] in ("delta", "nudge", "summary"))
+
+
+async def change(tmp_path, profile, to, *, when, before="interview", responder=slow, **cfg):
+    """A call of type `before` in which `when(brain, transport, emitter)` runs up to the moment he changes the type to `to`."""
+    b, t, em, _ = make(tmp_path, responder=responder, **cfg)
+    await start(b, session_dir(tmp_path, PACK, call_type=before), me=me_spec(profile))
+    if b.lib is not None:
+        await lib_ready(b)
+    await when(b, t, em)
+    n, calls = len(em.events), len(t.calls)
+    await b.handle({"type": "control", "action": "call_type", "call_type": to})
+    return b, t, em, n, calls
+
+
+@pytest.mark.parametrize("to, again", [("work", True), ("private", False)])
+@pytest.mark.parametrize("words", [0, 3])
+def test_an_answer_in_flight_stops_when_the_new_type_reads_less(tmp_path, profile, to, again, words):
+    async def asked(b, t, em):
+        await turn(b, "r1", ASKED, kind="question")
+        await until(lambda: len(shown(em).split()) > words if words else any(c.tier == "F" for c in b.calls))
+
+    async def go():
+        b, t, em, n, calls = await change(tmp_path, profile, to, when=asked)
+        await settle(b)
+        return b, t, em, n, t.calls[calls:]
+
+    b, t, em, n, after = run(go())
+    assert "OLD" not in shown(em, n)
+    assert ("OLD" in shown(em)) == bool(words), "what was on screen stays"
+    assert ("NEW" in shown(em, n)) == again and bool(after) == again
+    assert all(held(bytes_of(c.request), WISHES) == [] and ASKED in c.tail for c in after)
+    if again:       # half a card keeps its id on the screen, so the new one comes under another
+        turns = {e["turn_id"] for e in em.events[n:] if e["type"] == "delta"}
+        assert turns == ({"now-1"} if words else {"r1"})
+
+
+def test_an_answer_asked_for_with_the_key_is_asked_again_in_a_private_call(tmp_path, profile):
+    async def asked(b, t, em):
+        await turn(b, "m1", "hello", speaker="me")
+        await turn(b, "r1", ASKED, addressee="other", kind="question")
+        await b.handle({"type": "control", "action": "card_now"})
+
+    async def go():
+        b, _, em, n, _ = await change(tmp_path, profile, "private", when=asked)
+        await settle(b)
+        return shown(em, n)
+
+    text = run(go())
+    assert "NEW" in text and "OLD" not in text
+
+
+def test_no_detail_is_added_to_a_card_of_the_earlier_type(tmp_path, profile):
+    """The fast card is complete and its deep answer is being written: it would continue the old card."""
+    def responder(info):
+        script = slow(info)
+        if info.route == "D":
+            script.first_byte_delay = 1.0
+        return script
+
+    async def answered(b, t, em):
+        await turn(b, "r1", ASKED, kind="question")
+        await until(lambda: any(c.tier == "F" and c.done.is_set() for c in b.calls))
+        assert any(c.tier == "D" and not c.done.is_set() for c in b.calls)
+
+    async def go():
+        b, t, em, n, calls = await change(tmp_path, profile, "work", when=answered, responder=responder)
+        await settle(b)
+        assert b._deciding == 0
+        return shown(em, n), t.calls[calls:]
+
+    assert run(go()) == ("", [])
+
+
+@pytest.mark.parametrize("before, to", [("interview", "work"), ("work", "interview"), (None, "interview")])
+def test_speculation_of_an_open_turn_never_becomes_the_card_of_another_type(tmp_path, profile, before, to):
+    async def speaking(b, t, em):
+        await partial(b, "r1", ASKED.rstrip("?"))
+        await until(lambda: any(c.tier == "S" and c.done.is_set() for c in b.calls)
+                    and any(c.tier == "D" and c.done.is_set() for c in b.calls))
+
+    async def go():
+        b, t, em, n, calls = await change(tmp_path, profile, to, when=speaking, before=before, d_stable_s=0.01)
+        st = b.ts["r1"]
+        assert st.s_calls == [] and st.d_call is None and st.me_hits == []
+        await turn(b, "r1", ASKED, kind="question")
+        await settle(b)
+        return shown(em, n), [c.route for c in t.calls[calls:]], em
+
+    text, routes, em = run(go())
+    assert "F" in routes and em.of("select") == []
+    assert ("OLD" if to == "interview" else "NEW") in text and ("NEW" if to == "interview" else "OLD") not in text
+
+
+def test_an_answer_goes_on_when_the_new_type_reads_all_that_the_old_one_did(tmp_path, profile):
+    async def asked(b, t, em):
+        await turn(b, "r1", ASKED, kind="question")
+        await until(lambda: "NEW" in shown(em))
+
+    async def go():
+        b, t, em, _, _ = await change(tmp_path, profile, "interview", when=asked, before=None)
+        await settle(b)
+        return [c for c in b.calls if c.tier == "F"], shown(em)
+
+    fast, text = run(go())
+    assert len(fast) == 1 and not fast[0].discarded and "NEW another point" in text
+
+
+def test_a_failed_call_of_the_earlier_type_is_not_tried_again(tmp_path, profile):
+    failing = []
+
+    def responder(info):
+        if info.route == "F" and not failing:
+            failing.append(info)
+            return Script(first_byte_delay=0.1, error=Overloaded("busy"))
+        return slow(info)
+
+    async def asked(b, t, em):
+        await turn(b, "r1", ASKED, kind="question")
+        await until(lambda: bool(failing))
+
+    async def go():
+        b, t, em, n, calls = await change(tmp_path, profile, "work", when=asked, responder=responder)
+        await settle(b)
+        return t.calls[calls:], shown(em, n)
+
+    after, text = run(go())
+    assert after and all(held(bytes_of(c.request), WISHES) == [] for c in after) and "OLD" not in text
+
+
+def test_a_type_reads_more_only_when_the_other_misses_something():
+    kinds = list(LOADS)
+    more = {(a, b) for a in kinds for b in kinds if reads_more(a, b)}
+    assert more == {("interview", "work"), ("interview", "private"), ("interview", None), ("work", "interview"), ("work", "private"),
+                    ("work", None), (None, "work"), (None, "private")}
+
+
 # ---------------------------------------------------------------- no card by itself
 def test_a_private_call_answers_only_on_the_key(tmp_path, profile):
     async def go():
@@ -267,8 +420,32 @@ def test_lines_about_pay_and_applications_are_recognised(line):
     assert is_wish(line)
 
 
+PAID = ["permanent, 61k", "EUR 61,000", "61.000 €", "permanent, 61 000", "permanent, 61000", "3.100 al mese", "61 all'anno", "61 mila annui",
+        "aylık 3100", "yıllık 61 bin", "61 bin yıllık", "3100/ay", "61,000 TRY", "3 100 mensili"]
+
+
+@pytest.mark.parametrize("value", PAID)
+@pytest.mark.parametrize("source", ["alex-rivera:2026-10-16", "file:dana.md#L3"])
+def test_an_identity_line_with_an_amount_is_in_no_call_but_an_interview(value, source):
+    core = f"## WHO I AM\n[m001] Home city: Porto | alex-rivera\n[m002] Contract: {value} | {source}\n"
+    for text in (identity_only(core), without_wishes(core)):
+        assert "Porto" in text and "Contract" not in text
+
+
+@pytest.mark.parametrize("value", ["8 years, since 2018", "8 yıllık deneyim", "12 aylık sözleşme", "BSc, 108/110, 2014-2018", "Portuguese native, English C1", "12",
+                                   "permanent since 04/2023", "41 countries"])
+def test_an_identity_line_without_an_amount_stays(value):
+    core = f"## WHO I AM\n[m002] Experience: {value} | alex-rivera:2026-10-16\n"
+    assert value in identity_only(core) and value in without_wishes(core)
+
+
+@pytest.mark.parametrize("line", ["3.100 euro al mese", "61.000 all'anno", "61 mila annui", "aylık 3.100 euro", "yıllık 61 bin", "Contratto da 61k/anno"])
+def test_pay_periods_in_italian_and_turkish_are_recognised(line):
+    assert is_wish(line)
+
+
 @pytest.mark.parametrize("line", ["Payments service, 41,000 payments a month", "Raised $125K for a start-up", "The crawl cost 7.20 euros", "Cut latency from 130 ms to 80 ms",
-                                  "The application serves 12,000 monthly users", "Speaks Italian B1"])
+                                  "The application serves 12,000 monthly users", "Speaks Italian B1", "12 aylık bir proje", "Elaborava 41.000 pagamenti al mese"])
 def test_ordinary_career_lines_stay(line):
     assert not is_wish(line)
 
