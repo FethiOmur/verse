@@ -149,8 +149,6 @@ public struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var controller: VerseController
     @ObservedObject var simSettings: SimSettings
-    /// Render only (`--render-home`): the page header and the Meetings group, so that group can be looked at whole.
-    var meetingsOnly = false
     @ObservedObject private var embeddingModel = EmbeddingModelInstaller.shared
     /// Decided once, when the page opens: switching the last test setting off does not pull the group from under the pointer.
     @State private var testingOpened = false
@@ -163,11 +161,6 @@ public struct SettingsView: View {
         self.simSettings = simSettings
     }
 
-    init(settings: AppSettings, controller: VerseController, simSettings: SimSettings, meetingsOnly: Bool) {
-        self.init(settings: settings, controller: controller, simSettings: simSettings)
-        self.meetingsOnly = meetingsOnly
-    }
-
     private static var usd: FloatingPointFormatStyle<Double>.Currency { .currency(code: "USD").precision(.fractionLength(2...4)).locale(Locale(identifier: L10n.code == "en" ? "en_US" : L10n.formatLocale.identifier)) }
 
     private func percent(_ v: Double) -> String { L10n.percent(v) }
@@ -175,13 +168,13 @@ public struct SettingsView: View {
     public var body: some View {
         HomeColumnPage {
             HomePageHeader("Settings")
-            if !meetingsOnly { appearanceSection }
+            appearanceSection
 
             HomeSectionHeader("Meetings")
             SettingsMeetingSection(meeting: controller.meeting, settings: settings)
             SettingsEarlierAnswersSection(controller: controller).padding(.top, 12)
 
-            if !meetingsOnly { remainingSections }
+            remainingSections
         }
         .onAppear {
             testingOpened = Self.showsTesting(optionHeld: NSEvent.modifierFlags.contains(.option), settings: settings, launchedFake: controller.fakeBrain)

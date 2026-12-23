@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import VerseUI
 import XCTest
@@ -23,6 +24,10 @@ final class HomeRenderPrivacyTests: XCTestCase {
         inTemp(fixtures.sessions.eventMap.url, "the Sessions page's event map")
         inTemp(fixtures.sim.lastReport, "the last practice report")
         inTemp(fixtures.profileDir, "the Me profile")
+        // Its settings are a file in the fixture's folder; a plain suite name would leave one in his Preferences folder.
+        fixtures.sessions.setMode(.recent)
+        let settings = UserDefaults(suiteName: fixtures.root.appendingPathComponent("settings").path)
+        XCTAssertEqual(settings?.string(forKey: HomeSessionsModel.modeKey), "recent", "the settings are kept somewhere else")
         XCTAssertEqual(fixtures.controller.monthSpend, 12.30, "Settings → Spend shows a fixture figure, not the ledger")
         XCTAssertEqual(fixtures.controller.sessionSpend, 0.84)
     }
@@ -42,8 +47,111 @@ final class HomeRenderPrivacyTests: XCTestCase {
             XCTAssertEqual(folder.standardizedFileURL.path, root.standardizedFileURL.path, "\(page) reads another folder")
             XCTAssertEqual(Set(names).subtracting(written), [], "\(page) shows a session that is not a fixture")
         }
-        // Practice's list is empty here: the fixture packs are.
         XCTAssertTrue(fixtures.sessions.sessions.contains { $0.name == fixtures.selectedSession }, "the Sessions page has the fixtures")
         XCTAssertTrue(fixtures.controller.sessions.contains(fixtures.selectedSession), "the controller has the fixtures")
+        XCTAssertTrue(fixtures.sim.meetings.contains { $0.name == fixtures.selectedSession }, "Practice has the fixtures")
+    }
+
+    // MARK: the process
+
+    /// Every build of the app has its bundle id, so the id alone let a render index his memory and start the brain.
+    func testARenderIsNotTheLiveApp() {
+        let id = AppSettings.suiteName
+        XCTAssertTrue(HomeRenderProcess.isLiveApp(bundleID: id, environment: [:]))
+        XCTAssertFalse(HomeRenderProcess.isLiveApp(bundleID: id, environment: [HomeRenderProcess.homeVariable: "/tmp/x"]))
+        XCTAssertFalse(HomeRenderProcess.isLiveApp(bundleID: "com.apple.xctest", environment: [:]))
+    }
+
+    /// The profile is given to the system as it is in a render, with a scratch folder in the place of his home.
+    func testTheSandboxKeepsARenderOutOfTheOwnersFilesAndKeys() throws {
+        let fm = FileManager.default
+        let temp = try XCTUnwrap(HomeRenderProcess.realPath(fm.temporaryDirectory.path))
+        let owner = URL(fileURLWithPath: temp).appendingPathComponent("verse-owner-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: owner) }
+        let closed = ["Library/Application Support/Verse", "Library/Logs/Verse", "Library/Preferences", "Library/Caches", "Library/Keychains"]
+        for folder in closed { try fm.createDirectory(at: owner.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        let session = owner.appendingPathComponent("Library/Application Support/Verse/note.md")
+        let settings = owner.appendingPathComponent("Library/Preferences/\(AppSettings.suiteName).plist")
+        for file in [session, settings, owner.appendingPathComponent("open.txt")] { try Data("x".utf8).write(to: file) }
+
+        func status(_ command: String...) throws -> Int32 {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+            p.arguments = ["-D", "OWNER=\(owner.path)", "-p", HomeRenderProcess.sandboxProfile] + command
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try p.run()
+            p.waitUntilExit()
+            return p.terminationStatus
+        }
+        // The profile is valid and leaves the rest alone.
+        XCTAssertEqual(try status("/bin/cat", owner.appendingPathComponent("open.txt").path), 0)
+        XCTAssertEqual(try status("/usr/bin/touch", owner.appendingPathComponent("picture.png").path), 0)
+        for file in [session, settings] { XCTAssertNotEqual(try status("/bin/cat", file.path), 0, "\(file.lastPathComponent) can be read") }
+        for folder in closed {
+            let file = owner.appendingPathComponent(folder + "/new")
+            XCTAssertNotEqual(try status("/usr/bin/touch", file.path), 0, "\(folder) can be written")
+            XCTAssertFalse(fm.fileExists(atPath: file.path))
+        }
+        XCTAssertNotEqual(try status("/usr/bin/security", "help"), 0, "a render can ask for a key")
+    }
+
+    func testARenderNeverTakesTheKeyboard() {
+        let w = HomeRender.RenderWindow(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10), styleMask: [.borderless], backing: .buffered, defer: true)
+        w.isReleasedWhenClosed = false
+        XCTAssertFalse(w.canBecomeKey)
+        XCTAssertFalse(w.canBecomeMain)
+        XCTAssertTrue(w.isKeyWindow, "native controls draw as in the window in front")
+    }
+
+    func testARequestThatCannotBeReadIsAnErrorAndNeverStartsTheApp() throws {
+        func read(_ arguments: String..., environment: [String: String] = [:]) -> Result<HomeRenderProcess.Request, HomeRenderProcess.UsageError>? {
+            HomeRenderProcess.request(arguments: ["Verse"] + arguments, environment: environment)
+        }
+        XCTAssertNil(read())
+        XCTAssertNil(read("--open-home", "settings"))
+        let all = try XCTUnwrap(read("--render-home", "/tmp/out")).get()
+        XCTAssertEqual(all, .init(directory: URL(fileURLWithPath: "/tmp/out", isDirectory: true), names: [], languages: [.en, .it, .tr]))
+        let some = try XCTUnwrap(read("--render-home", "/tmp/out", "sessions-ask", "--no-hotkeys", environment: ["VERSE_RENDER_LANG": "tr"])).get()
+        XCTAssertEqual(some.names, ["sessions-ask"])
+        XCTAssertEqual(some.languages, [.tr])
+        for bad in [read("--render-home"), read("--render-home", "--fake-brain"), read("--render-home", "/tmp/out", "nopage"),
+                    read("--render-home", "/tmp/out", environment: ["VERSE_RENDER_LANG": "xx"])] {
+            XCTAssertThrowsError(try XCTUnwrap(bad).get())
+        }
+    }
+
+    // MARK: what is rendered
+
+    func testEveryPageComesInBothSizesThreeLanguagesAndBothAppearances() {
+        let shots = HomeRender.shots(of: HomeRender.states())
+        XCTAssertEqual(Set(shots.map(\.fileName)).count, shots.count, "two pictures share a file name")
+        for page in HomePage.allCases {
+            let full = shots.filter { $0.state.name == page.rawValue }
+            XCTAssertEqual(full.count, 12, page.rawValue)
+            XCTAssertEqual(Set(full.map(\.size.window.width)), [900, 1440])
+            XCTAssertEqual(Set(full.map(\.size.window.height)), [600, 900])
+            let (columns, rows) = ContactSheet.grid(full, row: { $0.language.rawValue }, column: { "\($0.size.name) \($0.mode)" })
+            XCTAssertEqual(rows.map(\.label), ["en", "it", "tr"])
+            XCTAssertEqual(columns.count, 4)
+            XCTAssertTrue(rows.allSatisfy { $0.cells.allSatisfy { $0 != nil } })
+        }
+        XCTAssertEqual(HomeRender.states(named: ["people"]).map(\.name), ["people", "people-stale", "people-nobrief", "people-empty"])
+    }
+
+    /// The everyday window: as many sessions, as long a title and as many lines as a real one has, and nothing filled in.
+    func testTheEverydayFixtureIsAsFullAsARealWindow() throws {
+        let f = try HomeRender.Fixtures(language: .en, filled: false)
+        defer { f.cleanUp() }
+        XCTAssertEqual(f.sessions.sessions.count, 60)
+        let long = try XCTUnwrap(f.sessions.session(named: f.longSession))
+        XCTAssertEqual(long.title.count, 70)
+        let detail = HomeSessionDetail.load(long)
+        XCTAssertEqual(detail.sections.first { $0.title == "Actions" }?.items.count, 14)
+        XCTAssertEqual(detail.questions.count, 40)
+        XCTAssertTrue(f.sessions.session(named: f.unpreparedSession)?.unprepared == true)
+        XCTAssertFalse(f.upNext.calendarOn)
+        XCTAssertEqual(f.controller.startPreview().session, f.selectedSession)
+        XCTAssertTrue(f.conversation.thread.isEmpty)
     }
 }

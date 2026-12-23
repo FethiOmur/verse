@@ -162,7 +162,7 @@ public struct HomeContext {
         let sessionsModel = sessions ?? HomeSessionsModel()
         self.sessions = sessionsModel
         // Only the app itself indexes: a test or render process builds a context too and must not start the brain.
-        let isApp = Bundle.main.bundleIdentifier == AppSettings.suiteName
+        let isApp = HomeRenderProcess.isLiveApp()
         // A test or render process never touches the owner's memory folder: its paths are a scratch one.
         let scratchMemory = MemoryPaths(base: FileManager.default.temporaryDirectory.appendingPathComponent("verse-memory-\(UUID().uuidString)", isDirectory: true))
         let memoryService = memory ?? MemoryService(
@@ -265,8 +265,6 @@ public struct HomeRoot: View {
     var a11yOverride: HomeA11yOverride?
     /// Render only: draws SwiftUI glass behind the veil, standing in for the behind-window sheet.
     var inWindowGlass = false
-    /// Render only: the Settings page as its header and the Meetings group.
-    var meetingsOnly = false
     @ObservedObject private var router: HomeRouter
     @ObservedObject private var settings: AppSettings
     @Environment(\.colorScheme) private var scheme
@@ -277,11 +275,10 @@ public struct HomeRoot: View {
         self.init(context: context, a11yOverride: nil, inWindowGlass: false)
     }
 
-    init(context: HomeContext, a11yOverride: HomeA11yOverride?, inWindowGlass: Bool, meetingsOnly: Bool = false) {
+    init(context: HomeContext, a11yOverride: HomeA11yOverride?, inWindowGlass: Bool) {
         self.context = context
         self.a11yOverride = a11yOverride
         self.inWindowGlass = inWindowGlass
-        self.meetingsOnly = meetingsOnly
         router = context.router
         settings = context.settings
     }
@@ -344,7 +341,7 @@ public struct HomeRoot: View {
         case .scripts:
             ScriptEditorView(controller: context.controller)
         case .settings:
-            SettingsView(settings: settings, controller: context.controller, simSettings: context.simSettings, meetingsOnly: meetingsOnly)
+            SettingsView(settings: settings, controller: context.controller, simSettings: context.simSettings)
         }
     }
 }

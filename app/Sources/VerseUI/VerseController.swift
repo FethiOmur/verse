@@ -1034,6 +1034,12 @@ public final class VerseController: ObservableObject {
         runSessionDir = on ? session : nil
     }
 
+    /// Renders only: Start names its keys as in the app, and nothing is registered.
+    func setHotKeysForPreview() {
+        startHotKeyAvailable = true
+        startUnpreparedHotKeyAvailable = true
+    }
+
     private func runEnded(_ code: Int32) {
         settleRoomOffer()
         running = false

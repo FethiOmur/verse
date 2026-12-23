@@ -6,233 +6,296 @@ import VerseMeet
 import VersePrompter
 import VerseTurns
 
-// `Verse --render-home DIR`: every home page over the mockups' wallpaper, 1280 x 800 pt at 2x, light and dark, plus
-// Prepare under Reduce Transparency and Increase Contrast. The same canvas, window frame (1100 x 680) and wallpaper as
-// design/mockups, so a render lines up with the approved PNGs. Fixture data only; nothing reads or writes the user's
-// sessions, spend ledger, profile or settings. `VERSE_RENDER_LANG=it|tr` renders in that interface language.
+// `Verse --render-home DIR [NAME…]`: every home page over the mockups' wallpaper at 2x, from invented fixtures. The process around it
+// (a scratch home folder, no activation) is in HomeRenderProcess.swift.
+//
+// - `home-<state>-<size>-<language>-<light|dark>.png`. The main state of each page comes in the smallest window (900 x 600) and a large
+//   one (1440 x 900), in English, Italian and Turkish, light and dark. The other states come in English. `<page>-whole` is a long page
+//   in one tall window, light, in the three languages.
+// - `sheet-<page>.png`, `sheet-<page>-states.png` and `sheet-<page>-whole.png` put them side by side.
+// - NAME keeps the states of that name or beginning with it: `sessions`, `sessions-ask`. `VERSE_RENDER_LANG=it,tr` keeps those languages.
 //
 // Render-only differences from the app: the window glass is SwiftUI's in-window `glassEffect` over the wallpaper (the app
 // uses a behind-window AppKit sheet, HomeGlass.swift), and the traffic lights are drawn, not real.
 
 @MainActor
 public enum HomeRender {
-    /// `VERSE_RENDER_TALL=1`: a taller window (1100 x 2000) to look at the whole of a long page (the Me page).
-    static let tall = ProcessInfo.processInfo.environment["VERSE_RENDER_TALL"] != nil
-    public static let canvas = CGSize(width: 1280, height: tall ? 2120 : 800)
-    static var windowHeight: CGFloat { tall ? 2000 : 680 }
+    /// The scene of a render that asks for no size: a 1100 x 680 window, the app's default, as in design/mockups.
+    public static let canvas = CGSize(width: 1280, height: 800)
+    static let defaultWindow = CGSize(width: 1100, height: 680)
 
-    struct Variant {
-        var suffix: String
-        var override: HomeA11yOverride?
-        var pages: [HomePage]
+    struct Size: Equatable {
+        var name: String
+        var window: CGSize
+        /// The window with a strip of wallpaper around it, for its edge and shadow.
+        var canvas: CGSize { CGSize(width: window.width + 80, height: window.height + 80) }
+
+        static let small = Size(name: "900x600", window: CGSize(width: 900, height: 600))
+        static let large = Size(name: "1440x900", window: CGSize(width: 1440, height: 900))
+        static func whole(_ height: CGFloat) -> Size { Size(name: "whole", window: CGSize(width: 900, height: height)) }
     }
 
-    /// File names `home-<page>[-reduce-transparency|-increase-contrast]-<light|dark>.png`, like the mockups.
-    public static func renderAll(to dir: URL, pages only: [HomePage]? = nil) async throws -> [URL] {
+    static let languages: [InterfaceLanguage] = [.en, .it, .tr]
+
+    /// One thing to look at: a page in one state.
+    struct State {
+        enum Coverage: Equatable {
+            /// Both sizes, the three languages, light and dark.
+            case full
+            /// Both sizes in English, light and dark.
+            case english
+            /// The whole page in one window of this height: the three languages, light.
+            case whole(CGFloat)
+        }
+
+        var name: String
+        var page: HomePage
+        var coverage: Coverage = .english
+        /// A call runs (the sidebar's Listening line and Stop).
+        var running = false
+        var scene: @MainActor (Stage, Bool) throws -> Scene
+    }
+
+    /// One picture of a state.
+    struct Shot {
+        var state: State
+        var size: Size
+        var language: InterfaceLanguage
+        var dark: Bool
+
+        var mode: String { dark ? "dark" : "light" }
+        var fileName: String { "home-\(state.name)-\(size.name)-\(language.rawValue)-\(mode).png" }
+    }
+
+    /// The states named by `names` (all without one): the state of that name and those that begin with it.
+    static func states(named names: [String] = []) -> [State] {
+        names.isEmpty ? allStates : allStates.filter { s in names.contains { s.name == $0 || s.name.hasPrefix($0 + "-") } }
+    }
+
+    /// The pictures of `states`, language by language: the texts of a fixture are made in the language it was built in.
+    static func shots(of states: [State], languages: [InterfaceLanguage] = languages) -> [Shot] {
+        languages.flatMap { language in
+            states.flatMap { state -> [Shot] in
+                switch state.coverage {
+                case .whole(let height):
+                    return [Shot(state: state, size: .whole(height), language: language, dark: false)]
+                case .english where language != .en:
+                    return []
+                case .english, .full:
+                    return [Size.small, .large].flatMap { size in
+                        [false, true].map { Shot(state: state, size: size, language: language, dark: $0) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Renders `shots` into `dir`, then the contact sheets of their pages. Returns the written files.
+    static func render(_ shots: [Shot], to dir: URL) async throws -> [URL] {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let fixtures = try Fixtures()
-        defer { fixtures.cleanUp() }
-        let variants = [
-            // People has its own states below (a brief, a stale one, none, and an empty page).
-            Variant(suffix: "", override: nil, pages: HomePage.allCases.filter { $0 != .people }),
-            Variant(suffix: "-reduce-transparency", override: HomeA11yOverride(reduceTransparency: true), pages: [.prepare]),
-            Variant(suffix: "-increase-contrast", override: HomeA11yOverride(increaseContrast: true), pages: [.prepare]),
+        var out: [URL] = []
+        for language in languages {
+            let mine = shots.filter { $0.language == language }
+            if mine.isEmpty { continue }
+            let stage = try Stage(language: language)
+            defer { stage.cleanUp() }
+            // The pictures of one state together: each waits for its window to settle, and they need the same fixtures.
+            for state in shotsByState(mine) {
+                stage.setRunning(state[0].state.running)
+                let pictures = try state.map { shot in
+                    var scene = try shot.state.scene(stage, shot.dark)
+                    scene.window = shot.size.window
+                    scene.canvas = shot.size.canvas
+                    let url = dir.appendingPathComponent(shot.fileName), view = scene
+                    out.append(url)
+                    return Task { try await capture(view, size: shot.size.canvas, dark: shot.dark, to: url) }
+                }
+                for picture in pictures { try await picture.value }
+            }
+        }
+        return try out + ContactSheet.write(shots, in: dir)
+    }
+
+    private static func shotsByState(_ shots: [Shot]) -> [[Shot]] {
+        shots.reduce(into: []) { groups, shot in
+            if groups.last?.first?.state.name == shot.state.name { groups[groups.count - 1].append(shot) } else { groups.append([shot]) }
+        }
+    }
+
+    // MARK: states
+
+    private static let allStates: [State] = {
+        @MainActor func router(_ page: HomePage, _ session: String? = nil) -> HomeRouter {
+            let r = HomeRouter()
+            r.page = page
+            r.selectedSession = session
+            return r
+        }
+        /// A page over the everyday fixtures: 60 sessions, no key, no calendar, nothing typed.
+        func plain(_ page: HomePage, override: HomeA11yOverride? = nil) -> @MainActor (Stage, Bool) throws -> Scene {
+            { stage, dark in
+                Scene(context: stage.daily.context(router: router(page, stage.daily.longSession)), dark: dark, override: override)
+            }
+        }
+        func filled(_ page: HomePage) -> @MainActor (Stage, Bool) throws -> Scene {
+            { stage, dark in Scene(context: try stage.filled().context(router: router(page)), dark: dark, override: nil) }
+        }
+        func session(_ name: @escaping @MainActor (Fixtures) -> String, _ change: @escaping @MainActor (inout Scene) -> Void = { _ in })
+            -> @MainActor (Stage, Bool) throws -> Scene {
+            { stage, dark in
+                var scene = Scene(context: stage.daily.context(router: router(.sessions, name(stage.daily))), dark: dark, override: nil)
+                change(&scene)
+                return scene
+            }
+        }
+        func folders(_ trash: SessionsTrashRenderState? = nil) -> @MainActor (Stage, Bool) throws -> Scene {
+            { stage, dark in
+                let f = try stage.folders()
+                var scene = Scene(context: stage.daily.context(router: router(.sessions, f.selectedSession), sessions: f.sessions), dark: dark, override: nil)
+                scene.trashRender = trash
+                return scene
+            }
+        }
+        func ask(_ state: AskRenderState) -> @MainActor (Stage, Bool) throws -> Scene {
+            session({ $0.transcriptSession }) { $0.askRender = state }
+        }
+        func memory(_ page: HomePage, _ name: String?, _ change: @escaping @MainActor (inout Scene, MemoryRenderFixtures) -> Void = { _, _ in })
+            -> @MainActor (Stage, Bool) throws -> Scene {
+            { stage, dark in
+                let m = try stage.memory()
+                var scene = Scene(context: m.context(router: router(page, name), fixtures: stage.daily), dark: dark, override: nil)
+                change(&scene, m)
+                return scene
+            }
+        }
+        func people(_ brief: Bool?, empty: Bool = false) -> @MainActor (Stage, Bool) throws -> Scene {
+            { stage, dark in
+                let p = try stage.people(empty: empty), daily = stage.daily
+                let r = router(.people)
+                r.selectedEntity = p.marta
+                let ctx = HomeContext(settings: daily.settings, controller: daily.controller, simSettings: daily.simSettings, sim: daily.sim,
+                                      conversation: daily.conversation, sessions: p.sessions, upNext: p.upNext, me: daily.meModel(stale: false),
+                                      router: r, memory: nil, people: p.store)
+                var scene = Scene(context: ctx, dark: dark, override: nil)
+                scene.briefRender = PeopleBriefRenderState(brief: brief.map { p.brief(stale: $0) })
+                return scene
+            }
+        }
+        return [
+            State(name: "prepare", page: .prepare, coverage: .full, scene: plain(.prepare)),
+            State(name: "prepare-filled", page: .prepare, scene: filled(.prepare)),
+            State(name: "prepare-running", page: .prepare, running: true, scene: plain(.prepare)),
+            State(name: "prepare-upnext-brief", page: .prepare, scene: memory(.prepare, nil) { scene, _ in scene.upNextBriefRender = true }),
+            State(name: "prepare-reduce-transparency", page: .prepare, scene: plain(.prepare, override: HomeA11yOverride(reduceTransparency: true))),
+            State(name: "prepare-increase-contrast", page: .prepare, scene: plain(.prepare, override: HomeA11yOverride(increaseContrast: true))),
+
+            State(name: "me", page: .me, coverage: .full, scene: plain(.me)),
+            // "Sources changed · Refresh": the build is older than a week and a source changed.
+            State(name: "me-stale", page: .me) { stage, dark in
+                Scene(context: stage.daily.context(router: router(.me), staleMe: true), dark: dark, override: nil)
+            },
+            State(name: "me-whole", page: .me, coverage: .whole(2900), scene: plain(.me)),
+
+            // The longest title, 14 follow-ups and 40 questions.
+            State(name: "sessions", page: .sessions, coverage: .full, scene: plain(.sessions)),
+            State(name: "sessions-whole", page: .sessions, coverage: .whole(1900), scene: plain(.sessions)),
+            State(name: "sessions-call", page: .sessions, scene: session { $0.unpreparedSession }),
+            State(name: "sessions-prepared", page: .sessions, scene: session { $0.selectedSession }),
+            State(name: "sessions-prepared-brief", page: .sessions, scene: memory(.sessions, MemoryRenderFixtures.prepared)),
+            State(name: "sessions-report", page: .sessions) { stage, dark in
+                let f = try stage.filled()
+                return Scene(context: f.context(router: router(.sessions, f.practiceSession)), dark: dark, override: nil)
+            },
+            State(name: "sessions-transcript", page: .sessions,
+                  scene: session({ $0.transcriptSession }) { $0.detailRender = SessionsDetailRenderState(tab: .transcript, query: "") }),
+            State(name: "sessions-transcript-search", page: .sessions,
+                  scene: session({ $0.transcriptSession }) { $0.detailRender = SessionsDetailRenderState(tab: .transcript, query: "close") }),
+            // Two folders and No folder; the selected row carries its suggestion chip.
+            State(name: "sessions-folders", page: .sessions, scene: folders()),
+            State(name: "sessions-trash-swipe", page: .sessions, scene: folders(SessionsTrashRenderState(swiped: "Harbor Ledger kickoff"))),
+            State(name: "sessions-trash-toast", page: .sessions, scene: folders(SessionsTrashRenderState(toast: true))),
+            State(name: "sessions-ask", page: .sessions, scene: ask(AskRenderState(draft: "What should I say next time?"))),
+            State(name: "sessions-ask-hover", page: .sessions, scene: ask(AskRenderState(hover: .init(question: "q4", stamp: "22:06")))),
+            State(name: "sessions-ask-empty", page: .sessions, scene: ask(AskRenderState(script: .empty))),
+            State(name: "sessions-ask-thinking", page: .sessions, scene: ask(AskRenderState(script: .thinking))),
+            State(name: "sessions-ask-streaming", page: .sessions, scene: ask(AskRenderState(script: .streaming))),
+            State(name: "sessions-ask-failed", page: .sessions, scene: ask(AskRenderState(script: .failed))),
+            State(name: "sessions-ask-memory-all", page: .sessions,
+                  scene: memory(.sessions, "Halden Pilot Review") { scene, _ in scene.askRender = AskRenderState(scope: .all) }),
+            State(name: "sessions-ask-memory-entity", page: .sessions, scene: memory(.sessions, "Halden Pilot Review") { scene, m in
+                scene.askRender = AskRenderState(scope: .entity(m.people.marta), hover: .init(question: "q2", stamp: "1"))
+            }),
+
+            State(name: "people", page: .people, coverage: .full, scene: people(false)),
+            State(name: "people-stale", page: .people, scene: people(true)),
+            State(name: "people-nobrief", page: .people, scene: people(nil)),
+            State(name: "people-empty", page: .people, scene: people(nil, empty: true)),
+
+            State(name: "practice", page: .practice, coverage: .full, scene: plain(.practice)),
+            State(name: "practice-filled", page: .practice, scene: filled(.practice)),
+
+            State(name: "scripts", page: .scripts, coverage: .full, scene: plain(.scripts)),
+
+            State(name: "settings", page: .settings, coverage: .full, scene: plain(.settings)),
+            State(name: "settings-whole", page: .settings, coverage: .whole(4100), scene: plain(.settings)),
         ]
-        var out: [URL] = []
-        // `VERSE_RENDER_ASK_ONLY=1`: only the Ask panel's states (the redesign work renders these over and over).
-        if ProcessInfo.processInfo.environment["VERSE_RENDER_ASK_ONLY"] != nil {
-            for dark in [false, true] { out += try await renderAsk(fixtures, dir: dir, dark: dark) }
-            return out
-        }
-        for dark in [false, true] {
-            // Sessions on a practice run: its report on the reading plate.
-            if only?.contains(.sessions) ?? true {
-                let router = HomeRouter()
-                router.page = .sessions
-                router.selectedSession = fixtures.practiceSession
-                let url = dir.appendingPathComponent("home-sessions-report-\(dark ? "dark" : "light").png")
-                try await capture(Scene(context: fixtures.context(router: router), dark: dark, override: nil), size: canvas, dark: dark, to: url)
-                out.append(url)
+    }()
 
-                // Sessions in folders (F3): two folders and No folder; the selected row carries its suggestion chip.
-                let folderFixtures = try FolderFixtures()
-                defer { folderFixtures.cleanUp() }
-                let folderRouter = HomeRouter()
-                folderRouter.page = .sessions
-                folderRouter.selectedSession = folderFixtures.selectedSession
-                let folderURL = dir.appendingPathComponent("home-sessions-folders-\(dark ? "dark" : "light").png")
-                try await capture(Scene(context: fixtures.context(router: folderRouter, sessions: folderFixtures.sessions), dark: dark, override: nil),
-                                  size: canvas, dark: dark, to: folderURL)
-                out.append(folderURL)
+    /// The fixtures of one language, made when a state first needs them.
+    @MainActor
+    final class Stage {
+        let language: InterfaceLanguage
+        /// The window as it is most days: 60 sessions, no key, no calendar, nothing typed.
+        let daily: Fixtures
+        private var filledForms: Fixtures?
+        private var folderFixtures: FolderFixtures?
+        private var memoryFixtures: MemoryRenderFixtures?
+        private var peopleFixtures: [Bool: PeopleFixtures] = [:]
 
-                // Move to Trash, the Mail way: a row swiped open on its red Trash action, and the "Moved to Trash · Undo" toast.
-                for (name, state) in [("swipe", SessionsTrashRenderState(swiped: "Harbor Ledger kickoff")), ("toast", SessionsTrashRenderState(toast: true))] {
-                    let url = dir.appendingPathComponent("home-sessions-trash-\(name)-\(dark ? "dark" : "light").png")
-                    var scene = Scene(context: fixtures.context(router: folderRouter, sessions: folderFixtures.sessions), dark: dark, override: nil)
-                    scene.trashRender = state
-                    try await capture(scene, size: canvas, dark: dark, to: url)
-                    out.append(url)
-                }
-            }
-            // Sessions on a meeting with a transcript (F1): the Transcript tab, and again with a search shown.
-            if only?.contains(.sessions) ?? true {
-                for (name, query) in [("", ""), ("-search", "close")] {
-                    let router = HomeRouter()
-                    router.page = .sessions
-                    router.selectedSession = fixtures.transcriptSession
-                    let url = dir.appendingPathComponent("home-sessions-transcript\(name)-\(dark ? "dark" : "light").png")
-                    var scene = Scene(context: fixtures.context(router: router), dark: dark, override: nil)
-                    scene.detailRender = SessionsDetailRenderState(tab: .transcript, query: query)
-                    try await capture(scene, size: canvas, dark: dark, to: url)
-                    out.append(url)
-                }
-            }
-            // Sessions with the Ask panel open: the three-turn chat, the same with a hovered citation, the empty state, a question being
-            // thought about, one being answered, and one that failed.
-            if only?.contains(.sessions) ?? true {
-                out += try await renderAsk(fixtures, dir: dir, dark: dark)
-            }
-            // Memory: Ask across meetings, the brief before a prepared meeting, and Up next's Brief popover (fictional people only).
-            if (only?.contains(.sessions) ?? true) || (only?.contains(.prepare) ?? true) {
-                out += try await renderMemory(fixtures, dir: dir, dark: dark, pages: only)
-            }
-            // People: the entity page with a ready brief, a stale one, none, and the empty page (fictional people only).
-            if only?.contains(.people) ?? true {
-                out += try await renderPeople(fixtures, dir: dir, dark: dark)
-            }
-            // Me: the usual state, and the one with "Sources changed · Refresh" (a build older than a week, a source changed).
-            if only?.contains(.me) ?? true {
-                let router = HomeRouter()
-                router.page = .me
-                let url = dir.appendingPathComponent("home-me-stale-\(dark ? "dark" : "light").png")
-                try await capture(Scene(context: fixtures.context(router: router, staleMe: true), dark: dark, override: nil), size: canvas, dark: dark, to: url)
-                out.append(url)
-            }
-            // Settings: the Meetings group alone, whole.
-            if only?.contains(.settings) ?? true {
-                let router = HomeRouter()
-                router.page = .settings
-                let url = dir.appendingPathComponent("home-settings-meetings-\(dark ? "dark" : "light").png")
-                try await capture(Scene(context: fixtures.context(router: router), dark: dark, override: nil, meetingsOnly: true), size: canvas, dark: dark, to: url)
-                out.append(url)
-            }
-            // The sidebar footer while a session runs (Listening · session, with Stop).
-            if only?.contains(.prepare) ?? true {
-                let router = HomeRouter()
-                router.page = .prepare
-                router.selectedSession = fixtures.selectedSession
-                fixtures.controller.setRunningForPreview(true)
-                let url = dir.appendingPathComponent("home-sidebar-running-\(dark ? "dark" : "light").png")
-                try await capture(Scene(context: fixtures.context(router: router), dark: dark, override: nil), size: canvas, dark: dark, to: url)
-                fixtures.controller.setRunningForPreview(false)
-                out.append(url)
-            }
-            for v in variants {
-                for page in v.pages where only?.contains(page) ?? true {
-                    let router = HomeRouter()
-                    router.page = page
-                    router.selectedSession = fixtures.selectedSession
-                    let ctx = fixtures.context(router: router)
-                    let name = "home-\(page.rawValue)\(v.suffix)-\(dark ? "dark" : "light")"
-                    let url = dir.appendingPathComponent(name + ".png")
-                    let scene = Scene(context: ctx, dark: dark, override: v.override)
-                    try await capture(scene, size: canvas, dark: dark, to: url)
-                    out.append(url)
-                }
-            }
+        init(language: InterfaceLanguage) throws {
+            self.language = language
+            daily = try Fixtures(language: language, filled: false)
         }
-        return out
-    }
 
-    /// `home-sessions-ask[-state]-<light|dark>.png`: the Ask panel on the Brightwave call (fictional transcript and chat).
-    static func renderAsk(_ fixtures: Fixtures, dir: URL, dark: Bool) async throws -> [URL] {
-        let states: [(String, AskRenderState)] = [
-            ("", AskRenderState(draft: "What should I say next time?")),
-            ("-hover", AskRenderState(hover: .init(question: "q4", stamp: "22:06"))),
-            ("-empty", AskRenderState(script: .empty)),
-            ("-thinking", AskRenderState(script: .thinking)),
-            ("-streaming", AskRenderState(script: .streaming)),
-            ("-failed", AskRenderState(script: .failed)),
-        ]
-        var out: [URL] = []
-        for (name, state) in states {
-            let router = HomeRouter()
-            router.page = .sessions
-            router.selectedSession = fixtures.transcriptSession
-            let url = dir.appendingPathComponent("home-sessions-ask\(name)-\(dark ? "dark" : "light").png")
-            var scene = Scene(context: fixtures.context(router: router), dark: dark, override: nil)
-            scene.askRender = state
-            try await capture(scene, size: canvas, dark: dark, to: url)
-            out.append(url)
+        func filled() throws -> Fixtures {
+            if let f = filledForms { return f }
+            let f = try Fixtures(language: language)
+            filledForms = f
+            return f
         }
-        return out
-    }
 
-    /// `home-sessions-ask-memory-{all,entity}-*`, `home-sessions-prepared-brief-dark`, `home-prepare-upnext-brief-dark`: Ask across
-    /// meetings and the brief placements over fictional meetings with Halden Works, Corvo Studio and Tarla Labs.
-    static func renderMemory(_ fixtures: Fixtures, dir: URL, dark: Bool, pages: [HomePage]?) async throws -> [URL] {
-        var out: [URL] = []
-        let mf = try MemoryRenderFixtures(settings: fixtures.settings)
-        defer { mf.cleanUp() }
-        let mode = dark ? "dark" : "light"
-        if pages?.contains(.sessions) ?? true {
-            let router = HomeRouter()
-            router.page = .sessions
-            router.selectedSession = "Halden Pilot Review"
-            let all = dir.appendingPathComponent("home-sessions-ask-memory-all-\(mode).png")
-            var scene = Scene(context: mf.context(router: router, fixtures: fixtures), dark: dark, override: nil)
-            scene.askRender = AskRenderState(scope: .all)
-            try await capture(scene, size: canvas, dark: dark, to: all)
-            out.append(all)
-            if dark {
-                let entityRouter = HomeRouter()
-                entityRouter.page = .sessions
-                entityRouter.selectedSession = "Halden Pilot Review"
-                let entity = dir.appendingPathComponent("home-sessions-ask-memory-entity-\(mode).png")
-                var entityScene = Scene(context: mf.context(router: entityRouter, fixtures: fixtures), dark: dark, override: nil)
-                entityScene.askRender = AskRenderState(scope: .entity(mf.people.marta), hover: .init(question: "q2", stamp: "1"))
-                try await capture(entityScene, size: canvas, dark: dark, to: entity)
-                out.append(entity)
+        func folders() throws -> FolderFixtures {
+            if let f = folderFixtures { return f }
+            let f = try FolderFixtures()
+            folderFixtures = f
+            return f
+        }
 
-                let briefRouter = HomeRouter()
-                briefRouter.page = .sessions
-                briefRouter.selectedSession = mf.prepared
-                let brief = dir.appendingPathComponent("home-sessions-prepared-brief-\(mode).png")
-                try await capture(Scene(context: mf.context(router: briefRouter, fixtures: fixtures), dark: dark, override: nil), size: canvas, dark: dark, to: brief)
-                out.append(brief)
-            }
+        func memory() throws -> MemoryRenderFixtures {
+            if let m = memoryFixtures { return m }
+            let m = try MemoryRenderFixtures(settings: daily.settings)
+            memoryFixtures = m
+            return m
         }
-        if dark, pages?.contains(.prepare) ?? true {
-            let router = HomeRouter()
-            router.page = .prepare
-            let url = dir.appendingPathComponent("home-prepare-upnext-brief-\(mode).png")
-            var scene = Scene(context: mf.context(router: router, fixtures: fixtures), dark: dark, override: nil)
-            scene.upNextBriefRender = true
-            try await capture(scene, size: canvas, dark: dark, to: url)
-            out.append(url)
-        }
-        return out
-    }
 
-    /// `home-people-{brief,stale,nobrief,empty}-<light|dark>.png`: Marta Velin's page over a fictional Halden Works, and the empty page.
-    static func renderPeople(_ fixtures: Fixtures, dir: URL, dark: Bool) async throws -> [URL] {
-        var out: [URL] = []
-        for state in ["brief", "stale", "nobrief", "empty"] {
-            let pf = try PeopleFixtures(empty: state == "empty", settings: fixtures.settings)
-            defer { pf.cleanUp() }
-            let router = HomeRouter()
-            router.page = .people
-            router.selectedEntity = pf.marta
-            let ctx = HomeContext(settings: fixtures.settings, controller: fixtures.controller, simSettings: fixtures.simSettings, sim: fixtures.sim,
-                                  conversation: fixtures.conversation, sessions: pf.sessions, upNext: pf.upNext, me: fixtures.meModel(stale: false),
-                                  router: router, memory: nil, people: pf.store)
-            var scene = Scene(context: ctx, dark: dark, override: nil)
-            scene.briefRender = PeopleBriefRenderState(brief: state == "brief" ? pf.brief(stale: false) : (state == "stale" ? pf.brief(stale: true) : nil))
-            let url = dir.appendingPathComponent("home-people-\(state)-\(dark ? "dark" : "light").png")
-            try await capture(scene, size: canvas, dark: dark, to: url)
-            out.append(url)
+        func people(empty: Bool) throws -> PeopleFixtures {
+            if let p = peopleFixtures[empty] { return p }
+            let p = try PeopleFixtures(empty: empty, settings: daily.settings)
+            peopleFixtures[empty] = p
+            return p
         }
-        return out
+
+        func setRunning(_ on: Bool) {
+            daily.controller.setRunningForPreview(on, session: daily.sessions.root.appendingPathComponent(daily.selectedSession))
+        }
+
+        func cleanUp() {
+            daily.cleanUp()
+            filledForms?.cleanUp()
+            folderFixtures?.cleanUp()
+            memoryFixtures?.cleanUp()
+            peopleFixtures.values.forEach { $0.cleanUp() }
+        }
     }
 
     // MARK: scene
@@ -241,7 +304,8 @@ public enum HomeRender {
         var context: HomeContext
         var dark: Bool
         var override: HomeA11yOverride?
-        var meetingsOnly = false
+        var window = HomeRender.defaultWindow
+        var canvas = HomeRender.canvas
         /// The Sessions detail's tab and search, forced for the transcript renders.
         var detailRender: SessionsDetailRenderState?
         /// The Ask panel open over what `chat.jsonl` holds (F2b).
@@ -256,16 +320,18 @@ public enum HomeRender {
         var body: some View {
             ZStack {
                 RenderWallpaper(dark: dark)
-                HomeRoot(context: context, a11yOverride: override ?? HomeA11yOverride(), inWindowGlass: true, meetingsOnly: meetingsOnly)
+                HomeRoot(context: context, a11yOverride: override ?? HomeA11yOverride(), inWindowGlass: true)
                     .environment(\.sessionsDetailRender, detailRender)
                     .environment(\.askRender, askRender)
                     .environment(\.sessionsTrashRender, trashRender)
                     .environment(\.peopleBriefRender, briefRender)
                     .environment(\.upNextBriefRender, upNextBriefRender)
-                    .frame(width: 1100, height: HomeRender.windowHeight)
+                    .frame(width: window.width, height: window.height)
                     .shadow(color: .black.opacity(dark ? 0.45 : 0.18), radius: 30, y: 16)
             }
-            .frame(width: HomeRender.canvas.width, height: HomeRender.canvas.height)
+            .frame(width: canvas.width, height: canvas.height)
+            // The controls of the window in front (the mint switches), without this window being it.
+            .environment(\.controlActiveState, .key)
             .environment(\.colorScheme, dark ? .dark : .light)
         }
     }
@@ -280,14 +346,32 @@ public enum HomeRender {
         window.hasShadow = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = NSHostingView(rootView: view.frame(width: size.width, height: size.height).clipped())
-        if let s = NSScreen.main { window.setFrameOrigin(NSPoint(x: s.frame.midX - size.width / 2, y: s.frame.minY - size.height + 2)) }
-        // Key, so the native switches and sliders draw in their active (mint) state like in the real window.
+        // All but a 2-point strip below the lowest screen: a window that is wholly off screen cannot be captured.
+        guard let s = NSScreen.screens.min(by: { $0.frame.minY < $1.frame.minY }) else {
+            throw NSError(domain: "HomeRender", code: 4, userInfo: [NSLocalizedDescriptionKey: "no screen to render on"])
+        }
+        window.setFrameOrigin(NSPoint(x: s.frame.midX - size.width / 2, y: s.frame.minY - size.height + 2))
         window.orderBack(nil)
-        NSApp.activate()
-        window.makeKey()
         defer { window.orderOut(nil); window.close() }
+        // The pages read their files in tasks. On a busy Mac those can come late: a background task runs only after them, and then the
+        // picture has to stay the same. A state that keeps moving (Ask's Thinking line) is taken after the last try.
         try await Task.sleep(for: .milliseconds(900))
+        await Task.detached(priority: .background) {}.value
+        var image = try await picture(of: window, size: size)
+        for _ in 0..<6 {
+            try await Task.sleep(for: .milliseconds(350))
+            let next = try await picture(of: window, size: size)
+            let same = next.dataProvider?.data == image.dataProvider?.data
+            image = next
+            if same { break }
+        }
+        guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            throw NSError(domain: "HomeRender", code: 2)
+        }
+        try png.write(to: url)
+    }
 
+    private static func picture(of window: NSWindow, size: CGSize) async throws -> CGImage {
         let content = try await SCShareableContent.currentProcess
         guard let w = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else {
             throw NSError(domain: "HomeRender", code: 1, userInfo: [NSLocalizedDescriptionKey: "window not capturable"])
@@ -308,16 +392,21 @@ public enum HomeRender {
             }
         }
         guard let image else { throw lastError ?? NSError(domain: "HomeRender", code: 3) }
-        guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-            throw NSError(domain: "HomeRender", code: 2)
-        }
-        try png.write(to: url)
+        return image
     }
 
-    /// A borderless window that can be key.
+    /// Says that it is the key window, so the native steppers and switches draw as in the window he works in. It never is: making it
+    /// key would take the keyboard from the app in front.
     final class RenderWindow: NSWindow {
-        override var canBecomeKey: Bool { true }
+        override var canBecomeKey: Bool { false }
+        override var canBecomeMain: Bool { false }
+        override var isKeyWindow: Bool { true }
+        override var isMainWindow: Bool { true }
     }
+
+    /// The settings of a fixture: a file in its temporary folder. A plain suite name is a file in `~/Library/Preferences`, and removing
+    /// that domain only empties it.
+    private static func suite(in root: URL) -> String { root.appendingPathComponent("settings").path }
 
     // MARK: people fixtures
 
@@ -330,7 +419,6 @@ public enum HomeRender {
         let store: EntityStore
         let upNext: HomeUpNextModel
         let marta = "e-martavel"
-        private let suite = "\(AppIdentity.bundleID).render-people-\(UUID().uuidString)"
 
         init(empty: Bool, settings: AppSettings, prepared: Bool = false) throws {
             let fm = FileManager.default
@@ -356,8 +444,7 @@ public enum HomeRender {
             func summary(_ line: String, actions: [String]) -> String {
                 "# Meeting summary\n\n_generated fixture_\n\n## Summary\n\n\(line)\n\n## Actions\n\n" + actions.map { "- \($0)\n" }.joined()
             }
-            let defaults = UserDefaults(suiteName: suite) ?? .standard
-            defaults.removePersistentDomain(forName: suite)
+            let defaults = UserDefaults(suiteName: HomeRender.suite(in: root)) ?? .standard
             let paths = MemoryPaths(base: root.appendingPathComponent("memory", isDirectory: true))
             if empty {
                 sessions = HomeSessionsModel(root: sessionsRoot, defaults: defaults)
@@ -430,10 +517,7 @@ public enum HomeRender {
             upNext.setItems([HomeUpNextItem(id: event.id, title: event.title, meta: "", session: nil, event: event)])
         }
 
-        func cleanUp() {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
-        }
+        func cleanUp() { try? FileManager.default.removeItem(at: root) }
 
         /// Marta's brief: made from the Pilot Review (current) or from the Kickoff only (stale).
         func brief(stale: Bool, entity: String? = nil, name: String? = nil, forSession: String? = nil) -> BriefFile {
@@ -479,7 +563,7 @@ public enum HomeRender {
     final class MemoryRenderFixtures {
         let people: PeopleFixtures
         let memory: MemoryService
-        let prepared = "Halden weekly"
+        static let prepared = "Halden weekly"
         let haldenCompany = "e-haldenwk"
 
         init(settings: AppSettings) throws {
@@ -492,8 +576,8 @@ public enum HomeRender {
             let enc = JSONEncoder()
             enc.dateEncodingStrategy = .iso8601
             enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let own = people.brief(stale: false, entity: haldenCompany, name: "Halden Works", forSession: prepared)
-            try enc.encode(own).write(to: people.sessions.root.appendingPathComponent(prepared).appendingPathComponent("brief.json"))
+            let own = people.brief(stale: false, entity: haldenCompany, name: "Halden Works", forSession: Self.prepared)
+            try enc.encode(own).write(to: people.sessions.root.appendingPathComponent(Self.prepared).appendingPathComponent("brief.json"))
             try enc.encode(people.brief(stale: false, entity: haldenCompany, name: "Halden Works")).write(to: paths.brief(entity: haldenCompany))
             try Self.chat(all: true).write(to: paths.chat(named: "all"), atomically: true, encoding: .utf8)
             try Self.chat(all: false).write(to: paths.chat(named: people.marta), atomically: true, encoding: .utf8)
@@ -566,7 +650,6 @@ public enum HomeRender {
         let root: URL
         let sessions: HomeSessionsModel
         let selectedSession = "Tideline Studio first call"
-        private let suite = "\(AppIdentity.bundleID).render-folders-\(UUID().uuidString)"
 
         init() throws {
             let fm = FileManager.default
@@ -606,8 +689,7 @@ public enum HomeRender {
                                                                  "meta.json": #"{"kind":"adhoc","lang":"en","mode":"unprepared","route":"meeting"}"#])
             try write("Earlier sync with Dana", at(12, 10, 0), ["summary.md": summary("Dana", "checked in on the pilot timeline.")])
 
-            let defaults = UserDefaults(suiteName: suite) ?? .standard
-            defaults.removePersistentDomain(forName: suite)
+            let defaults = UserDefaults(suiteName: HomeRender.suite(in: root)) ?? .standard
             let sessions = HomeSessionsModel(root: root, defaults: defaults)
             self.sessions = sessions
             let harbor = try sessions.folders.create(name: "Harbor Ledger")
@@ -619,17 +701,15 @@ public enum HomeRender {
             sessions.reload()
         }
 
-        func cleanUp() {
-            try? FileManager.default.removeItem(at: root)
-            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
-        }
+        func cleanUp() { try? FileManager.default.removeItem(at: root) }
 
         static let report = Fixtures.sampleReport
     }
 
     // MARK: fixtures
 
-    /// The mockups' sample content, in real models and a temporary folder.
+    /// Dana Reyes's window, in real models and a temporary folder: 60 sessions named the way the app and its prep name them
+    /// (HomeRenderSamples.swift).
     @MainActor
     final class Fixtures {
         let root: URL
@@ -642,26 +722,35 @@ public enum HomeRender {
         let upNext: HomeUpNextModel
         /// The fictional profile folder of the Me page (Dana Reyes; never the owner's own).
         let profileDir: URL
-        let selectedSession = "Mara · Northwind Labs"
+        /// Prepared, not held yet: what Start uses.
+        let selectedSession = HomeRenderSamples.next
+        /// A held one with the longest title, 14 follow-ups and 40 questions.
+        let longSession = HomeRenderSamples.long
+        /// A call that started without a prepared session.
+        let unpreparedSession: String
+        /// Only with `filled`: a practice run and its report.
         let practiceSession = "sim-20261013-1000-Brightwave"
-        /// A meeting with a transcript and its events (fictional): the Transcript tab renders.
-        let transcriptSession = "Brightwave · Lena Brandt"
+        /// A meeting with a transcript and its events: the Transcript tab renders.
+        let transcriptSession = HomeRenderSamples.transcript
 
-        init() throws {
+        /// `language` nil: `VERSE_RENDER_LANG`, else the system's. `filled`: the forms are filled in, Up next has two meetings, and there is a
+        /// practice run; without it the window is as he finds it on most days.
+        init(language: InterfaceLanguage? = nil, filled: Bool = true) throws {
             let fm = FileManager.default
             root = fm.temporaryDirectory.appendingPathComponent("verse-render-home-\(UUID().uuidString)", isDirectory: true)
             let sessionsRoot = root.appendingPathComponent("sessions", isDirectory: true)
             try fm.createDirectory(at: sessionsRoot, withIntermediateDirectories: true)
-            let suite = "\(AppIdentity.bundleID).render-\(UUID().uuidString)"
-            let defaults = UserDefaults(suiteName: suite) ?? .standard
-            defaults.removePersistentDomain(forName: suite)
+            let defaults = UserDefaults(suiteName: HomeRender.suite(in: root)) ?? .standard
             settings = AppSettings(defaults: defaults)
-            // `VERSE_RENDER_LANG=it|tr|en`: the interface language of the whole render (set before the models read their texts).
-            if let raw = ProcessInfo.processInfo.environment["VERSE_RENDER_LANG"], let lang = InterfaceLanguage(rawValue: raw) {
-                settings.interfaceLanguage = lang
-            }
+            // Set before the models read their texts.
+            let raw = ProcessInfo.processInfo.environment["VERSE_RENDER_LANG"] ?? ""
+            if let lang = language ?? InterfaceLanguage(rawValue: raw) { settings.interfaceLanguage = lang }
             simSettings = SimSettings(defaults: defaults)
-            controller = VerseController(settings: settings)
+            // The keys belong to the app he uses; the pages only show them.
+            var launch = LaunchOptions(arguments: [])
+            launch.noHotKeys = true
+            controller = VerseController(settings: settings, launch: launch)
+            controller.setHotKeysForPreview()
             sim = SimController(settings: settings, simSettings: simSettings, meeting: controller)
             // Every path below is under `root` (a temporary folder): no render reads the user's sessions, spend ledger, event map,
             // reports or profile. `HomeRenderPrivacyTests` pins this.
@@ -669,22 +758,27 @@ public enum HomeRender {
                                                   selectSession: { _ in false })
             profileDir = root.appendingPathComponent("profile", isDirectory: true)
             try Self.writeProfile(into: profileDir)
-            try Self.writeSessions(into: sessionsRoot)
+            unpreparedSession = try HomeRenderSamples.write(into: sessionsRoot)
+            try Self.writeTranscriptSession(into: sessionsRoot)
+            if filled { try Self.writePractice(practiceSession, into: sessionsRoot) }
             // The controller was built over the real sessions folder (its init lists it); point it at the fictional one and list again,
             // so nothing a render shows (the sidebar's Recent, Practice's meetings, Ask) can be one of the owner's own sessions.
             controller.sessionsRoot = sessionsRoot
             controller.eventSessions = EventSessionMap(url: root.appendingPathComponent("event-sessions.json"))
             controller.refreshSessions()
             controller.setSpendForPreview(session: 0.84, month: 12.30)
-            sim.setLastReportForPreview(sessionsRoot.appendingPathComponent("sim-20261013-1000-Brightwave/report.html"))
+            if filled { sim.setLastReportForPreview(sessionsRoot.appendingPathComponent(practiceSession + "/report.html")) }
             sim.refreshMeetings()
             sessions = HomeSessionsModel(root: sessionsRoot, defaults: defaults)
             upNext = HomeUpNextModel(settings: settings, meeting: controller.meeting.settings, sessions: { [] },
                                      eventMap: EventSessionMap(url: root.appendingPathComponent("event-sessions.json")))
-            settings.sessionName = "mara-northwindlabs"
+            settings.ownerName = "Dana Reyes"
+            controller.selector.choose(selectedSession)
             try fillScripts()
-            fillPrepare()
-            fillPractice()
+            if filled {
+                fillPrepare()
+                fillPractice()
+            }
         }
 
         func context(router: HomeRouter, staleMe: Bool = false, sessions override: HomeSessionsModel? = nil) -> HomeContext {
@@ -757,62 +851,28 @@ public enum HomeRender {
 
         // sessions
 
-        private static func writeSessions(into dir: URL) throws {
+        /// `VERSE_RENDER_REPORT` points at a real report (made by the brain's renderer); without it a small page in the same markup
+        /// stands in.
+        private static func writePractice(_ name: String, into dir: URL) throws {
             let fm = FileManager.default
-            let cal = Calendar.current
-            let now = Date()
-            func at(daysAgo: Int, hour: Int, minute: Int) -> Date {
-                let d = cal.date(byAdding: .day, value: -daysAgo, to: now) ?? now
-                return cal.date(bySettingHour: hour, minute: minute, second: 0, of: d) ?? d
+            let d = dir.appendingPathComponent(name, isDirectory: true)
+            try fm.createDirectory(at: d, withIntermediateDirectories: true)
+            try Data().write(to: d.appendingPathComponent("pack.md"))
+            let report = d.appendingPathComponent("report.html")
+            if let path = ProcessInfo.processInfo.environment["VERSE_RENDER_REPORT"], let real = try? Data(contentsOf: URL(fileURLWithPath: path)) {
+                try real.write(to: report)
+            } else {
+                try Data(sampleReport.utf8).write(to: report)
             }
-            let rows: [(String, Date, Bool)] = [
-                ("Mara · Northwind Labs", at(daysAgo: 0, hour: 14, minute: 30), true),
-                ("Brightwave case review", at(daysAgo: 2, hour: 11, minute: 0), true),
-                ("Harbor Tech technical", at(daysAgo: 3, hour: 15, minute: 0), true),
-                ("sim-20261013-1000-Brightwave", at(daysAgo: 3, hour: 10, minute: 0), false),
-                ("Harbor Tech first call", at(daysAgo: 7, hour: 9, minute: 30), true),
-                ("sim-20261008-1630-Harbor Tech", at(daysAgo: 8, hour: 16, minute: 30), false),
-            ] + (0..<6).map { i in ("Earlier call \(i + 1)", at(daysAgo: 9 + i, hour: 10, minute: 0), true) }
-            // Two calls that started without a prepared session (⌥⌘V): the Unprepared tag and the route.
-            for (name, route, date) in [("adhoc-20261016-1432-room", "room", at(daysAgo: 0, hour: 14, minute: 32)),
-                                        ("adhoc-20261015-0905-meeting", "meeting", at(daysAgo: 1, hour: 9, minute: 5))] {
-                let d = dir.appendingPathComponent(name, isDirectory: true)
-                try fm.createDirectory(at: d, withIntermediateDirectories: true)
-                try Data().write(to: d.appendingPathComponent("pack.md"))
-                try Data(#"{"kind":"adhoc","lang":"en","mode":"unprepared","route":"\#(route)"}"#.utf8).write(to: d.appendingPathComponent("meta.json"))
-                let summary = d.appendingPathComponent("summary.md")
-                try Data(Self.summaryText.utf8).write(to: summary)
-                try fm.setAttributes([.modificationDate: date], ofItemAtPath: summary.path)
-            }
-            try writeTranscriptSession(into: dir, date: at(daysAgo: 1, hour: 16, minute: 0))
-            for (name, date, meeting) in rows {
-                let d = dir.appendingPathComponent(name, isDirectory: true)
-                try fm.createDirectory(at: d, withIntermediateDirectories: true)
-                try Data().write(to: d.appendingPathComponent("pack.md"))
-                if meeting {
-                    let summary = d.appendingPathComponent("summary.md")
-                    try Data(Self.summaryText.utf8).write(to: summary)
-                    try fm.setAttributes([.modificationDate: date], ofItemAtPath: summary.path)
-                    try Data(Self.transcript.utf8).write(to: d.appendingPathComponent("transcript.jsonl"))
-                } else {
-                    // A practice run: its report.html. `VERSE_RENDER_REPORT` points at a real one (made by the brain's
-                    // renderer); without it a small page in the same markup stands in.
-                    let report = d.appendingPathComponent("report.html")
-                    if let path = ProcessInfo.processInfo.environment["VERSE_RENDER_REPORT"], let real = try? Data(contentsOf: URL(fileURLWithPath: path)) {
-                        try real.write(to: report)
-                    } else {
-                        try Data(Self.sampleReport.utf8).write(to: report)
-                    }
-                    try fm.setAttributes([.modificationDate: date], ofItemAtPath: report.path)
-                }
-            }
+            try fm.setAttributes([.modificationDate: HomeRenderSamples.date(daysAgo: 3, 10, 0)], ofItemAtPath: report.path)
         }
 
         /// Two runs of one call (the connection dropped once), speakers, and the cards that fired: `transcript.jsonl` and
         /// `events.jsonl` in the forward format (`run_start`, `t_wall`, `card_done`). All text is fictional.
-        private static func writeTranscriptSession(into dir: URL, date: Date) throws {
+        private static func writeTranscriptSession(into dir: URL) throws {
             let fm = FileManager.default
-            let d = dir.appendingPathComponent("Brightwave · Lena Brandt", isDirectory: true)
+            let date = HomeRenderSamples.date(daysAgo: 2, 16, 0)
+            let d = dir.appendingPathComponent(HomeRenderSamples.transcript, isDirectory: true)
             try fm.createDirectory(at: d, withIntermediateDirectories: true)
             try Data().write(to: d.appendingPathComponent("pack.md"))
             let summary = d.appendingPathComponent("summary.md")
@@ -944,7 +1004,7 @@ public enum HomeRender {
             let tomorrow = cal.date(bySettingHour: 10, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 1, to: Date()) ?? Date()) ?? Date()
             upNext.setItems([
                 HomeUpNextItem(id: "a", title: "Mara · Northwind Labs", meta: "\(L10n.tr("Today")) \(soon.formatted(HomeFormat.time)) · Comet · \(L10n.tr("in \(4) minutes"))",
-                               session: "mara-northwindlabs"),
+                               session: selectedSession),
                 HomeUpNextItem(id: "b", title: "Design review with Ingrid", meta: "\(L10n.tr("Tomorrow")) \(tomorrow.formatted(HomeFormat.time)) · Zoom", session: nil),
             ])
         }

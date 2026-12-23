@@ -4,8 +4,16 @@ import VerseSpeech
 import VerseTurns
 import VerseUI
 
-/// Verse: a menu-bar app (no Dock icon) that listens to a meeting and shows suggestions under the notch.
 @main
+enum Launch {
+    static func main() {
+        // First: a render (`--render-home DIR`) is a process of its own, without the menu-bar item, the keys and the owner's files.
+        HomeRenderProcess.runIfRequested()
+        VerseApp.main()
+    }
+}
+
+/// Verse: a menu-bar app (no Dock icon) that listens to a meeting and shows suggestions under the notch.
 struct VerseApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
@@ -273,24 +281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             signalSources.append(src)
         }
         let launch = controller.launch
-        // `--render-home DIR`: renders every home page (light and dark, plus the accessibility variants) and quits.
         let args = CommandLine.arguments
-        if let i = args.firstIndex(of: "--render-home"), i + 1 < args.count {
-            let dir = args[i + 1]
-            // Optional page names after the folder limit the render (`--render-home DIR practice settings`).
-            let only = args.dropFirst(i + 2).prefix { !$0.hasPrefix("--") }.compactMap(HomePage.init(rawValue:))
-            Task { @MainActor in
-                do {
-                    let paths = try await HomeRender.renderAll(to: URL(fileURLWithPath: (dir as NSString).expandingTildeInPath),
-                                                               pages: only.isEmpty ? nil : Array(only))
-                    for p in paths { print(p.path) }
-                } catch {
-                    FileHandle.standardError.write(Data("render failed: \(error)\n".utf8))
-                }
-                Self.terminateSoon()
-            }
-            return
-        }
         // `--open-home [page]`: opens the home window at launch (testing).
         if let i = args.firstIndex(of: "--open-home") {
             let page = (i + 1 < args.count ? HomePage(rawValue: args[i + 1]) : nil) ?? .prepare

@@ -5,7 +5,7 @@ Status: implemented on branch `ask-ui`, waiting for the user's approval of the l
 the redesign's (`2026-10-16-verse-ui-redesign-design.md`).
 
 Renders: `~/Workspace/Verse_Design_Research/ask-ui-v2-2026-10-20/` (`panel/` the panel alone, `in-situ/` inside the window,
-`motion-frames/` the live stream, `before-after-*.png`). Regenerate: `VERSE_RENDER_ASK_ONLY=1 Verse --render-home DIR sessions` and
+`motion-frames/` the live stream, `before-after-*.png`). Regenerate: `Verse --render-home DIR sessions-ask` and
 `VERSE_RENDER_ASK_DIR=DIR swift test --filter AskPanelRenderTests`.
 
 ## 1. Rules the motion follows
