@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from verse_brain.runtime.summary import OLDER_NOTES
 from verse_brain.prep.keychain import KeychainError
 from verse_brain.runtime import ask as ask_mod
 from verse_brain.runtime.ask import (AskRuntime, AskScript, FakeAskClient, Row, extract_citations, fold, load_history,
@@ -98,6 +99,14 @@ def test_profile_off_and_empty_prep(tmp_path):
     g = run(go())
     assert "ABOUT ALEX RIVERA" not in g
     assert "MEETING PREP\n(none: unprepared call)" in g and "SUMMARY\n(none yet)" in g
+
+
+def test_notes_from_before_the_call_type_changed_are_not_sent(tmp_path):
+    rt, em, c, d = make(tmp_path)
+    text = (d / "summary.md").read_text(encoding="utf-8")
+    (d / "summary.md").write_text(f"# Meeting summary\n\n> DRAFT: no merge; {OLDER_NOTES}\n\n## Decisions\n\n- OLD decision\n\n{text}", encoding="utf-8")
+    run(rt.handle(start_msg(d)))
+    assert rt.started and "OLD decision" not in rt.grounding and ROWS[0]["text"][:30] in rt.grounding
 
 
 def test_system_prompt_frozen_golden():

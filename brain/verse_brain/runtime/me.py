@@ -196,6 +196,7 @@ _WISH = re.compile(
     r"notice period|relocat\w*|colloqui\w*|candidatur\w*|preavviso|mülakat\w*|başvur\w*|iş aray\w*|ihbar süre\w*)\b"
     r"|\b(?:ask|want|expect|offer|target|range|floor|minimum|said|named)\w*\b[^.\n]{0,40}\b\d{2,3}(?:[.,]\d{3}\b|\s?k\b)"
     r"|\bearn(?:s|ed|ing)?\b[^.\n]{0,40}\d"
+    rf"|\b(?:made|guadagn\w+|percep\w+|kazan\w+)\b[^.\n]{{0,20}}(?:{_AMOUNT})|(?:{_AMOUNT})[^.\n]{{0,20}}\bkazan\w+"
     rf"|(?:{_AMOUNT})\s?(?:{_CURRENCY})?\s*(?:/|\bal |\ball['’]\s?)\s*(?:mese|anno|ay|yıl)\b"
     rf"|(?:{_AMOUNT})\s?(?:{_CURRENCY})?\s*(?:{_PERIOD})\b"
     rf"|\b(?:{_PERIOD})\s+(?:{_CURRENCY})?\s?(?:{_AMOUNT})\s*(?:{_CURRENCY}|$|[|,;.)])"
@@ -222,7 +223,7 @@ _PAID = (r"(?:(?<![.\w])net|gross|pm|(?:month|week|dai|hour|year|annual)ly|annua
 _MONEY = re.compile(rf"{_AMOUNT}|{_CURRENCY}|\d{{3,}}\s*(?:{_PERIOD})\b|\b(?:{_PERIOD})\s+\d|\d{{3}}[^\d\n]{{0,20}}{_PAID}|\b{_PAID}[^\d\n]{{0,20}}\d{{3}}"
                     r"|\d\s*(?:al (?:mese|giorno)|all['’](?:anno|ora)|annu[oi]|mensili|"
                     r"/\s?(?:mese|anno|giorno|ora|ay|yıl|gün|saat|month|mo|year|yr|day|hour|h))\b"
-                    r"|\b(?:günlük|saatlik)\s+\d", re.IGNORECASE)
+                    r"|\b(?:günlük|saatlik|haftada)\s+\d|\d\s*(?:p\.\s?a\.|(?:hour|dai|week|month|year)ly\b|orari[oae]?\b|a settimana\b)", re.IGNORECASE)
 # Contract and Current job are where pay gets written, so there every digit counts, except those of a year that is written as one ("since 2018").
 _PAY_LABELS = frozenset({"contract", "current job"})
 _YEAR = re.compile(r"\b(?:since|until|dal)\s+(?:[^\W\d_]+\s+)?(?:19|20)\d\d(?![\w./-]*\d)|(?<![\w./-])(?:19|20)\d\d['’]?[^\W\d_]*\s+beri\b", re.IGNORECASE)
@@ -236,7 +237,7 @@ def is_private(line: str) -> bool:
     name = label.strip().casefold()
     if is_wish(line) or (name in _IDENTITY_NAMES and _MONEY.search(value)):
         return True
-    return name in _PAY_LABELS and re.search(r"\d", _YEAR.sub(" ", value)) is not None
+    return name in _PAY_LABELS and re.search(r"\d|\b(?:thousand|hundred|bin|yüz)\b|\w*mila\b", _YEAR.sub(" ", value), re.IGNORECASE) is not None
 
 
 def without_wishes(core: str) -> str:

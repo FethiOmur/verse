@@ -14,6 +14,7 @@ from test_runtime_helpers import FIX, Script, partial, settle, turn
 from test_runtime_me import bytes_of, lib_ready, make, me_spec, run, session_dir, start, until
 from test_runtime_memory_ask import idx  # noqa: F401 - fixture
 
+from verse_brain.runtime.summary import holds_older_notes
 from verse_brain.runtime.ask import AskRuntime, FakeAskClient
 from verse_brain.runtime.call import LOADS, reads_more, resolve_call_type
 from verse_brain.runtime.fake import default_responder, lines_script
@@ -418,6 +419,37 @@ def test_notes_of_a_type_that_read_more_go_into_no_later_request(tmp_path, profi
         assert ("Porto office" in text) == fails and ("Meet on Monday" in text) != fails       # on disk until a merge takes their place
 
 
+@pytest.mark.parametrize("second_fails", [False, True])
+def test_a_summary_written_under_a_type_that_read_more_is_written_again(tmp_path, profile, second_fails):
+    """No new turn after the change: the stored summary of the interview must not stand as the one of the work call."""
+    answers = []
+
+    def responder(info):
+        if info.tail.startswith("SUMMARIZE-FINAL"):
+            answers.append(info)
+            if len(answers) == 1:
+                return lines_script("SUMMARY: OLD words.\nDECISION: OLD decision")
+            return Script(error=BadRequest("no")) if second_fails else lines_script("SUMMARY: NEW words.\nDECISION: NEW decision")
+        return default_responder(info)
+
+    async def summed(b, t, em):
+        await turn(b, "r1", ASKED, kind="question")
+        await settle(b)
+        await b.summarize()
+
+    async def go():
+        b, *_ = await change(tmp_path, profile, "work", when=summed, responder=responder)
+        await b.summarize()
+        return (b.session.path / "summary.md").read_text()
+
+    text = run(go())
+    assert len(answers) == 2 and "OLD" not in answers[1].tail
+    if second_fails:
+        assert "OLD decision" in text and holds_older_notes(text)      # still there for him, and marked
+    else:
+        assert "NEW decision" in text and "OLD" not in text and not holds_older_notes(text)
+
+
 def test_a_type_reads_more_only_when_the_other_misses_something():
     kinds = list(LOADS)
     more = {(a, b) for a in kinds for b in kinds if reads_more(a, b)}
@@ -515,7 +547,7 @@ def test_lines_about_pay_and_applications_are_recognised(line):
     assert is_wish(line)
 
 
-PAID = ["permanent, 61k", "EUR 61,000", "61.000 €", "permanent, 61 000", "permanent, 61000", "3.100 al mese", "61 all'anno", "61 mila annui",
+PAID = ["permanent, 61k", "61 p.a.", "45 hourly", "45 orari", "950 a settimana", "haftada 950", "EUR 61,000", "61.000 €", "permanent, 61 000", "permanent, 61000", "3.100 al mese", "61 all'anno", "61 mila annui",
         "aylık 3100", "yıllık 61 bin", "61 bin yıllık", "3100/ay", "61,000 TRY", "3 100 mensili",
         # the currency against the number
         "EUR61,000", "EUR61000", "CHF92000", "TL61000", "USD95", "95USD", "61kEUR", "61.000EUR", "€1950",
@@ -539,7 +571,7 @@ def test_an_amount_is_left_out_under_every_identity_label(value):
 
 
 @pytest.mark.parametrize("label", ["Contract", "Current job"])
-@pytest.mark.parametrize("value", ["permanent, 2000", "permanent, 1950-2050", "permanent, 430", "up to 95", "9 an hour", "permanent, 5", "B2B, level 3",
+@pytest.mark.parametrize("value", ["permanent, sixty-one thousand", "altmış bin", "sessantamila", "permanent, 2000", "permanent, 1950-2050", "permanent, 430", "up to 95", "9 an hour", "permanent, 5", "B2B, level 3",
                                    "since 2000 net", "since 1950 a month", "since 2000 al mese", "since 2018, 7 a day", "permanent since 04/2023",
                                    "from 2023-04-01", "since 2018-2020", "since 2000.50", "since 2000k", "1950 aylık", "2000 brüt, 2018'den beri"])
 def test_any_number_but_a_plain_year_in_the_contract_or_the_job_is_left_out(label, value):
@@ -562,7 +594,7 @@ def test_an_identity_line_without_an_amount_stays(value):
 
 @pytest.mark.parametrize("line", ["3.100 euro al mese", "61.000 all'anno", "61 mila annui", "aylık 3.100 euro", "yıllık 61 bin", "Contratto da 61k/anno", "EUR3100 al mese",
                                   # by the day and by the hour, and the currency against the number
-                                  "430 al giorno", "430€ al giorno", "EUR430/giorno", "95 all'ora", "95EUR all'ora", "430 euro giornalieri", "günlük 430",
+                                  "430 al giorno", "430€ al giorno", "EUR430/giorno", "Made 61k at Larkspur", "Guadagnavo 61 mila euro", "Ayda 85 bin kazanıyordum", "95 all'ora", "95EUR all'ora", "430 euro giornalieri", "günlük 430",
                                   "günlük 430TL", "saatlik ₺950", "saati 95 TL", "430TL/gün", "95TL saatlik", "430TRY a day", "CHF95/h", "EUR61000 yearly"])
 def test_pay_periods_in_italian_and_turkish_are_recognised(line):
     assert is_wish(line)
@@ -570,7 +602,7 @@ def test_pay_periods_in_italian_and_turkish_are_recognised(line):
 
 @pytest.mark.parametrize("line", ["Payments service, 41,000 payments a month", "Raised $125K for a start-up", "The crawl cost 7.20 euros", "Cut latency from 130 ms to 80 ms",
                                   "The application serves 12,000 monthly users", "Speaks Italian B1", "12 aylık bir proje", "Elaborava 41.000 pagamenti al mese",
-                                  "günlük 430 ödeme işliyor", "saatlik 95 istek", "ogni giorno 300 ordini", "100 km/h on a track"])
+                                  "günlük 430 ödeme işliyor", "saatlik 95 istek", "ogni giorno 300 ordini", "100 km/h on a track", "Made 3 apps", "3 ödül kazandı", "Haftada 3 gün Torino"])
 def test_ordinary_career_lines_stay(line):
     assert not is_wish(line)
 

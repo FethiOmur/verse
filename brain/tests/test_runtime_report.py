@@ -368,6 +368,11 @@ def test_a_turn_the_single_route_never_decided_is_a_fault(tmp_path, after, why, 
     assert why in fault["what"] or (kind == "statement" and not after and "no end was recorded" in fault["what"])
 
 
+@pytest.mark.parametrize("why", ["call_type", "answer_route", "stop"])
+def test_a_question_he_cut_off_himself_is_no_fault(tmp_path, why):
+    assert single_session(tmp_path, [("r1", "question", True, None, [said("dropped", why=why)])])["problems"] == []
+
+
 def test_the_route_in_force_counts_not_the_one_at_the_start(tmp_path):
     lost = [("r1", "statement", False, None, [])]
     (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()

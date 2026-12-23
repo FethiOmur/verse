@@ -588,6 +588,25 @@ def test_a_new_answer_in_a_restarted_brain_uses_the_words_and_not_the_old_line(t
 
 
 # ---------------------------------------------------------------- the call changes
+def test_a_header_of_the_older_type_is_not_put_on_the_new_answer(tmp_path):
+    async def play():
+        c = await Call(tmp_path, stalls("ASK: The secret pay question\n"), "SAY: Seven run today.", "SKIP", answer_hedge_s=9).start(me=me_spec(profile(tmp_path)))
+        await c.turn("r1", wait=False)
+        for _ in range(400):
+            if c.cards:
+                break
+            await asyncio.sleep(0.005)
+        assert c.cards[-1]["ask"] == "The secret pay question"
+        await c.control("call_type", call_type="work")
+        n = len(c.cards)
+        await c.turn("r2", "and which of them is open on a Sunday?")
+        assert c.b.writer.shown and all("secret" not in (x.card.ask or "") for x in c.b.writer.shown)
+        assert "secret" not in c.asked[-1].tail and n
+        return c
+
+    go(play())
+
+
 @pytest.mark.parametrize("to, states, asked", [
     ("work", ["waiting", ("none", "withdrawn")], 2),                   # asked again under the new type, and there it is a SKIP
     ("private", ["waiting", ("none", "withdrawn")], 1),

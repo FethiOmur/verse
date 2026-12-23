@@ -914,6 +914,7 @@ class AnswerRoute:
                 self._end(a, "call_type")
             elif less:
                 a.call_type = self.call_type
+                a.header = ""                 # an answer that begins without a header must not take the one written before
                 self._ask(a, "call_type")
 
     # ------------------------------------------------------------------ money

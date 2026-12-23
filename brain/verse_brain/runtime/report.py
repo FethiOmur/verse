@@ -1372,6 +1372,9 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
         if fc is None and (t.decided or unasked):
             row["card"] = DECIDED.get(t.decided or "", "(answered with the next piece)")
             continue
+        if fc is None and (t.single or t.decisions) and t.undecided in HIS_OWN:
+            row["card"] = "(cut off by his own change)"
+            continue
         q_owner += 1
         if fc is not None:
             q_card += 1

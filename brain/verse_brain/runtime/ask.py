@@ -45,6 +45,7 @@ from ..models import rounded, spend_usd
 from ..prep.model import Usage
 from ..prep.voice import strip_voice
 from .call import is_unprepared, reads_pack, resolve_call_type
+from .summary import holds_older_notes
 from .me import load_me, priorities_first
 from .protocol import ASK_MODELS, Emitter
 from .settings import ASK_CONTEXT_MAX_TOKENS, ASK_EXCERPT_TOKENS, ASK_HISTORY_PAIRS, ask_input_budget, ask_params
@@ -648,6 +649,8 @@ class AskRuntime:
         call_type = resolve_call_type(self.session_dir, unprepared)
         pack = strip_voice(self._read("pack.md")) if reads_pack(call_type, unprepared) else ""
         summary = self._read("summary.md")
+        if holds_older_notes(summary):       # written while the call could read more about him: the transcript below says what was said
+            summary = ""
         about = None
         me = load_me(msg.get("me")) if msg.get("me") else None
         if me is not None:

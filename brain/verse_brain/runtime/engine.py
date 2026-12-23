@@ -103,7 +103,7 @@ from .protocol import (ANSWER_ROUTES, LANGS, MARKS, PROTOCOL, RELEASE, REMOTE_SP
                        shown_fields, turn_closed_by, turn_continues, turn_kind)
 from .ratelimit import ModelLimiter
 from .settings import Config, answer_path, route_params, warm_route
-from .summary import Running, parse_lines, render_markdown, write_run
+from .summary import OLDER_NOTES, Running, parse_lines, render_markdown, write_run
 from .trace import CallTrace
 from .transport import (AuthFailed, BadRequest, CreditExhausted, Offline, Overloaded, RateLimited, Transport,
                         TransportError)
@@ -1497,6 +1497,7 @@ class Brain:
             self._follow_apply()
             self.follow.forget()
         self._kept, self.running = self._kept.plus(self.running), Running()
+        self._final_n, self._final_events = -1, []       # a finished summary came from more too: it is written again at the end
 
     @staticmethod
     def _line_out(st: TurnState) -> bool:
@@ -3830,7 +3831,8 @@ class Brain:
         # The model does not get them: it reads the whole transcript again, under the present type.
         notes, kept = self.running.copy(), self._kept
         draft = kept.plus(notes)
-        self._write_summary(draft, note="final merge pending", n=n)    # on disk even if the merge never finishes
+        older = "" if kept.is_empty() else f"; {OLDER_NOTES}"
+        self._write_summary(draft, note="final merge pending" + older, n=n)    # on disk even if the merge never finishes
         reason: str | None = None
         final = draft
         call = self._launch("A", "", "", final_tail(self._call_lang(), notes.as_lines()), list(self.turns), buffered=False)
@@ -3856,11 +3858,14 @@ class Brain:
                         final = mine.plus(Running(kept.decisions, kept.actions, kept.open))
                     if self._kept is not kept:             # the call type changed since: this was written from more
                         self._kept = self._kept.plus(final)
+                        reason, older = "the call type changed", f"; {OLDER_NOTES}"
                     else:
                         self.running = mine.copy()
                         if final is got:
                             self._kept = Running()
-        note = None if reason is None else f"final merge unavailable ({reason}); rolling notes only"
+                        elif older:                        # cut off, so the older notes were added back
+                            reason = "cut off"
+        note = None if reason is None else f"final merge unavailable ({reason}); rolling notes only{older}"
         path = self._write_summary(final, note=note, n=n)
         ev = {"type": "summary", **final.lists(), "final": reason is None, "conflicts": list(final.conflicts),
               "text": final.text, "path": str(path) if path else None}

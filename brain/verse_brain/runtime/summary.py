@@ -33,6 +33,15 @@ _LINE = re.compile(r"^[\W_]*(SUMMARY|DECISION|ACTION|OPEN|CONFLICT)\s*[*_]*\s*:\
 _SEP = re.compile(r"\s+[-–—]{1,2}\s+")
 
 
+# In the draft line of a summary with notes made while the call could still read more about him. They stay on disk for him; a reader that
+# sends the summary to a model leaves it out.
+OLDER_NOTES = "with notes from before the call type changed"
+
+
+def holds_older_notes(markdown: str) -> bool:
+    return any(ln.startswith("> DRAFT:") and OLDER_NOTES in ln for ln in markdown.splitlines())
+
+
 def norm(text: str) -> str:
     """Dedupe key: NFKC, case-folded, punctuation and dashes dropped, whitespace collapsed."""
     s = unicodedata.normalize("NFKC", text).casefold()
