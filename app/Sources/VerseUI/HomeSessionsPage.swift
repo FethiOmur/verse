@@ -294,8 +294,8 @@ struct HomeSessionsPage: View {
                 .transaction(value: askOpen) { if reduceMotion { $0.animation = nil } }
             if let s = selected {
                 HomeSessionDetailView(session: s, controller: controller, settings: settings, jump: jump,
-                                      askAvailability: availability, askOpen: askOpen, onAsk: askButton,
-                                      onPractice: { router.showPractice(session: s.name) }, trash: trashControl(for: s),
+                                      askAvailability: availability, onAsk: askButton,
+                                      onOpen: { router.showSession($0, reveal: .summary) }, trash: trashControl(for: s),
                                       memory: memoryEnvironment, persona: persona, place: place, note: revealNote)
                     .id(s.name)
                     .transaction(value: askOpen) { if reduceMotion { $0.animation = nil } }

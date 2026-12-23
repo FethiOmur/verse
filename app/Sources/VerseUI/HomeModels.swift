@@ -305,8 +305,8 @@ public final class HomeSessionsModel: ObservableObject {
 }
 
 /// What the Sessions detail shows, parsed from the session folder.
-struct HomeSessionDetail: Equatable {
-    struct Section: Equatable, Identifiable {
+struct HomeSessionDetail: Equatable, Sendable {
+    struct Section: Equatable, Identifiable, Sendable {
         var title: String
         var items: [String]
         var isParagraph: Bool

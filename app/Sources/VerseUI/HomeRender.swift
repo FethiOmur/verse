@@ -201,6 +201,9 @@ public enum HomeRender {
             State(name: "sessions-whole", page: .sessions, coverage: .whole(1900), scene: plain(.sessions)),
             State(name: "sessions-call", page: .sessions, scene: session { $0.unpreparedSession }),
             State(name: "sessions-prepared", page: .sessions, scene: session { $0.selectedSession }),
+            State(name: "sessions-prepared-whole", page: .sessions, coverage: .whole(2300), scene: session { $0.selectedSession }),
+            State(name: "sessions-prep", page: .sessions,
+                  scene: session({ $0.longSession }) { $0.detailRender = SessionsDetailRenderState(tab: .prep) }),
             State(name: "sessions-prepared-brief", page: .sessions, scene: memory(.sessions, MemoryRenderFixtures.prepared)),
             State(name: "sessions-report", page: .sessions) { stage, dark in
                 let f = try stage.filled()

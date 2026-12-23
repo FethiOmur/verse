@@ -71,6 +71,13 @@ public enum VT {
         public var separator: Color { increaseContrast ? (dark ? .white.opacity(0.5) : .black.opacity(0.5)) : (dark ? .white.opacity(0.08) : .black.opacity(0.08)) }
         public var groupEdge: Color { increaseContrast ? separator : (dark ? .white.opacity(0.06) : .white.opacity(0.7)) }
         public var windowEdge: Color { increaseContrast ? (dark ? .white.opacity(0.6) : .black.opacity(0.6)) : (dark ? .white.opacity(0.14) : .white.opacity(0.65)) }
+        /// Laid over a control's fill while the pointer is on it, and while it is pressed.
+        public var hover: Color { dark ? .white.opacity(0.07) : .black.opacity(0.05) }
+        public var pressed: Color { dark ? .white.opacity(0.13) : .black.opacity(0.10) }
+        /// The ring around the control that has the keyboard.
+        public var focusRing: Color { dark ? .white.opacity(0.75) : .black.opacity(0.6) }
+        /// Status only: something to check. The island's amber is too weak on a light surface.
+        public var warning: Color { dark ? VT.amber : Color(red: 154 / 255, green: 91 / 255, blue: 0) }
         public var mintText: Color { dark ? VT.mint : VT.mintDeep }
         /// Edge for accent fills that sit on a light surface (toggle "on" track, slider fill); none in dark appearance.
         public var accentEdge: Color { dark ? .clear : VT.accentHairline }
@@ -97,6 +104,13 @@ public enum VT {
         public static let bodyEmph = SwiftUI.Font.system(size: 13, weight: .medium)
         public static let callout = SwiftUI.Font.system(size: 12)
         public static let caption = SwiftUI.Font.system(size: 11, weight: .medium)
+        /// The name of the thing a detail column shows.
+        public static let detailTitle = SwiftUI.Font.system(size: 20, weight: .bold)
+        public static let control = SwiftUI.Font.system(size: 13, weight: .medium)
+        public static let controlStrong = SwiftUI.Font.system(size: 13, weight: .semibold)
+        /// A heading inside a plate, one step below `title`.
+        public static let sectionLabel = SwiftUI.Font.system(size: 12, weight: .semibold)
+        public static let icon = SwiftUI.Font.system(size: 11, weight: .semibold)
         public static let sidebar = SwiftUI.Font.system(size: 13, weight: .medium)
     }
 

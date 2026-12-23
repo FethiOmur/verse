@@ -1,18 +1,29 @@
 import AppKit
 import SwiftUI
+import VerseTurns
 
 /// Which tab of a session's detail is open. The last choice is remembered app-wide (`sessionsDetailTab`, spec 3.7).
 enum SessionsDetailTab: String, Sendable {
-    case summary, transcript
+    /// `summary` is the Debrief tab; the raw value is what is stored.
+    case summary, transcript, prep
 }
 
 extension SessionsDetailTab {
-    /// Which tabs a session's detail offers. The switch appears when the session has both a summary and a transcript (a practice
-    /// run shows its report and never a transcript tab); with only one of them, that one shows; `stored` is the remembered choice.
-    static func layout(hasSummary: Bool, hasTranscript: Bool, hasReport: Bool, stored: SessionsDetailTab) -> (showsTabs: Bool, shown: SessionsDetailTab) {
-        if hasReport { return (false, .summary) }
-        if hasSummary, hasTranscript { return (true, stored) }
-        return (false, hasTranscript && !hasSummary ? .transcript : .summary)
+    /// Which tabs a session's detail offers, and the one that shows. The switch appears with two or more: the debrief, the transcript, and what
+    /// was prepared. A practice run shows its report and no tabs. `stored` is the remembered choice.
+    static func layout(hasSummary: Bool, hasTranscript: Bool, hasPrep: Bool = false, hasReport: Bool,
+                       stored: SessionsDetailTab) -> (tabs: [SessionsDetailTab], shown: SessionsDetailTab) {
+        if hasReport { return ([], .summary) }
+        let tabs = [(hasSummary, SessionsDetailTab.summary), (hasTranscript, .transcript), (hasPrep, .prep)].filter(\.0).map(\.1)
+        return (tabs.count > 1 ? tabs : [], tabs.contains(stored) ? stored : tabs.first ?? .summary)
+    }
+
+    var label: LocalizedStringKey {
+        switch self {
+        case .summary: "Debrief"
+        case .transcript: "Transcript"
+        case .prep: "Prep"
+        }
     }
 }
 
@@ -23,12 +34,29 @@ struct SessionsDetailTabStore {
 
     var tab: SessionsDetailTab {
         get { SessionsDetailTab(rawValue: defaults.string(forKey: "sessionsDetailTab") ?? "") ?? .summary }
-        nonmutating set { defaults.set(newValue.rawValue, forKey: "sessionsDetailTab") }
+        // The prep is a look back at one session: the next one opens on what was said.
+        nonmutating set { if newValue != .prep { defaults.set(newValue.rawValue, forKey: "sessionsDetailTab") } }
     }
 }
 
-/// The Sessions page's detail: header with actions, a Summary · Transcript switch when the session has both, then the reading plate
-/// (summary, follow up, questions, the transcript, or a practice report).
+/// What the detail shows from the session's folder, read off the main thread.
+private struct SessionDetailFiles: Sendable {
+    var detail = HomeSessionDetail()
+    var pack = PrepPack()
+    var last: LastTime?
+
+    static func load(_ session: HomeSession, owner: String) -> SessionDetailFiles {
+        var f = SessionDetailFiles(detail: HomeSessionDetail.load(session))
+        // An unprepared call holds a copy of the general prep: nothing in it was prepared for that call.
+        guard session.kind != .practice, !session.unprepared else { return f }
+        f.pack = PrepPack.load(session.dir)
+        f.last = LastTime.find(for: session.name, root: session.dir.deletingLastPathComponent(), owner: owner)
+        return f
+    }
+}
+
+/// The Sessions page's detail: the title, one lime action, Ask and More; tabs when there is more than one thing to read; then the reading
+/// plates (the debrief, the transcript, what was prepared, or a practice report).
 struct HomeSessionDetailView: View {
     var session: HomeSession
     @ObservedObject var controller: VerseController
@@ -36,14 +64,12 @@ struct HomeSessionDetailView: View {
     /// Where Ask's citation chips ask the transcript to reveal a row (F2b passes the page's). Without one the view keeps its own.
     var jump: TranscriptJump?
     /// The Ask button (spec 2.2): `.hidden` for practice runs and prepared sessions, disabled with a hint while the call is recorded or
-    /// when there is no transcript. `onAsk` opens the panel; with the panel open the header stacks its actions under the title.
+    /// when there is no transcript. `onAsk` opens the panel; the column is then 340 pt wide.
     var askAvailability: AskAvailability = .hidden
-    var askOpen = false
     var onAsk: () -> Void = {}
-    /// The Practise button, its More item and the prepared card's call to action: they open Practice on this session
-    /// (`HomeSessionsPage` passes `router.showPractice(session:)`).
-    var onPractice: () -> Void = {}
-    /// The Trash button and the More menu's Move to Trash act on the selection (`HomeSessionsPage.performTrash`).
+    /// Opens another session: the call that "Last time" was read from.
+    var onOpen: ((String) -> Void)?
+    /// The More menu's Move to Trash act on the selection (`HomeSessionsPage.performTrash`).
     var trash = SessionTrashControl()
     /// Verse's memory (memory spec 5.3): the people row, the brief before a prepared meeting and the brief a past meeting had. nil in
     /// tests and renders that do not need it.
@@ -55,8 +81,8 @@ struct HomeSessionDetailView: View {
     var note: String?
     @StateObject private var ownJump = TranscriptJump()
     @Environment(\.sessionsDetailRender) private var render
-    @State private var detail = HomeSessionDetail()
-    /// nil until the files are read, so the plate does not flash its empty state.
+    /// nil until the files are read, so the plates do not flash their empty states.
+    @State private var files: SessionDetailFiles?
     @State private var transcript: TranscriptDocument?
     @State private var tab = SessionsDetailTabStore().tab
     @State private var done: Set<String> = []
@@ -66,22 +92,18 @@ struct HomeSessionDetailView: View {
     @Environment(\.homeInk) private var ink
     private let checklist = HomeChecklistStore()
 
-    private static let tabItems: [(label: LocalizedStringKey, value: SessionsDetailTab)] = [
-        (label: "Summary", value: .summary), (label: "Transcript", value: .transcript),
-    ]
-
     private var activeJump: TranscriptJump { jump ?? ownJump }
     private var hasSummary: Bool { session.kind != .practice && session.summaryURL != nil }
     private var hasTranscript: Bool { session.kind != .practice && session.transcriptURL != nil }
-    private var tabLayout: (showsTabs: Bool, shown: SessionsDetailTab) {
-        SessionsDetailTab.layout(hasSummary: hasSummary, hasTranscript: hasTranscript, hasReport: session.reportURL != nil, stored: render?.tab ?? tab)
+    /// Known before the files are read, so the tabs do not come in late.
+    private var hasPrep: Bool {
+        session.kind != .practice && !session.unprepared
+            && ["bank.jsonl", "facts.jsonl", "review.md"].contains { FileManager.default.fileExists(atPath: session.dir.appendingPathComponent($0).path) }
     }
-    /// nil: no Practise button (a practice run, an unprepared call, no pack, or the session being recorded).
-    private var practiceStyle: PracticeFromSession.Style? {
-        PracticeFromSession.style(for: session, recordingSession: controller.recordingSessionName)
+    private var tabLayout: (tabs: [SessionsDetailTab], shown: SessionsDetailTab) {
+        SessionsDetailTab.layout(hasSummary: hasSummary, hasTranscript: hasTranscript, hasPrep: hasPrep, hasReport: session.reportURL != nil,
+                                 stored: render?.tab ?? tab)
     }
-    private var showsTabs: Bool { tabLayout.showsTabs }
-    private var shownTab: SessionsDetailTab { tabLayout.shown }
 
     private var meta: String {
         var parts = [session.unprepared ? L10n.tr("Unprepared · \(session.kindText)") : session.kind.label,
@@ -91,23 +113,24 @@ struct HomeSessionDetailView: View {
     }
 
     var body: some View {
+        let (tabs, shown) = tabLayout
         VStack(alignment: .leading, spacing: 0) {
             header
             if let message { HomeNote(verbatim: message, isError: messageIsError).padding(.top, 8) }
             if let note { HomeNote(verbatim: note).padding(.top, 8).accessibilityIdentifier("verse.home.sessions.revealNote") }
             if let persona, session.kind != .practice { PersonaSessionNote(persona: persona, session: session) }
-            if showsTabs {
-                HomeSegmented(Self.tabItems,
+            if !tabs.isEmpty {
+                HomeSegmented(tabs.map { (label: $0.label, value: $0) },
                               selection: Binding(get: { render?.tab ?? tab }, set: { tab = $0; SessionsDetailTabStore().tab = $0 }))
                     .padding(.top, 16)
             }
-            plate.padding(.top, showsTabs ? 14 : 18)
+            plate(shown).padding(.top, tabs.isEmpty ? VT.Space.xl : VT.Space.m)
         }
         .padding(.leading, 20).padding(.trailing, 28).padding(.top, 26).padding(.bottom, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task(id: session.name) {
-            detail = HomeSessionDetail.load(session)
             done = checklist.done(session: session.name)
+            await loadFiles()
             if hasTranscript {
                 let dir = session.dir, owner = settings.ownerName
                 transcript = await Task.detached { TranscriptDocument.load(sessionDir: dir, ownerName: owner) }.value
@@ -125,52 +148,53 @@ struct HomeSessionDetailView: View {
         }
     }
 
+    private func loadFiles() async {
+        let session = session, owner = settings.ownerName
+        files = await Task.detached { SessionDetailFiles.load(session, owner: owner) }.value
+    }
+
     // MARK: header
 
-    private var titleBlock: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(session.title).font(.system(size: 20, weight: .bold)).tracking(-0.3).foregroundStyle(ink.primary).lineLimit(2)
-            Text(meta).font(VT.Font.callout).foregroundStyle(ink.secondary)
+    private var header: some View {
+        HomeDetailHeader(title: session.title, meta: meta) {
             if let memory, session.kind != .practice {
                 SessionPeopleRow(session: session, env: memory).padding(.top, 1)
             }
+        } actions: {
+            primaryAction
+            if askAvailability != .hidden {
+                HomeButton("Ask", symbol: "bubble.left.and.text.bubble.right", action: onAsk)
+                    .disabled(!askAvailability.isAvailable)
+                    .help(askHelp)
+                    .accessibilityIdentifier("verse.home.sessions.ask")
+            }
+            moreMenu
         }
     }
 
-    @ViewBuilder private var actions: some View {
-        if session.kind != .practice, !session.unprepared, controller.sessions.contains(session.name) {
-            if settings.sessionName == session.name {
-                Label { Text("Used for Start", bundle: .module) } icon: { Image(systemName: "checkmark") }.font(VT.Font.callout).foregroundStyle(ink.secondary)
-            } else {
-                HomeSecondaryButton("Use for Start") { controller.selector.choose(session.name) }.disabled(controller.running)
+    private var canStart: Bool { session.kind != .practice && !session.unprepared && controller.sessions.contains(session.name) }
+    private var isNext: Bool { settings.sessionName == session.name }
+
+    /// The one lime action: a held call is saved, a prepared one is chosen for Start.
+    @ViewBuilder private var primaryAction: some View {
+        if hasSummary {
+            HomeButton("Save to vault", role: .primary, action: saveToVault).accessibilityIdentifier("verse.home.sessions.save")
+        } else if canStart, isNext {
+            Label { Text("Chosen for the next call", bundle: .module) } icon: { Image(systemName: "checkmark") }
+                .font(VT.Font.control).foregroundStyle(ink.secondary).frame(height: 28).padding(.trailing, VT.Space.xs)
+        } else if canStart {
+            HomeButton("Use for the next call", role: .primary) { controller.selector.choose(session.name) }.disabled(controller.running)
+                .accessibilityIdentifier("verse.home.sessions.useNext")
+        }
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            if hasSummary, canStart {
+                Button { controller.selector.choose(session.name) } label: { Text("Use for the next call", bundle: .module) }
+                    .disabled(controller.running || isNext)
             }
-        }
-        if askAvailability != .hidden {
-            HomeSecondaryButton("Ask", symbol: "bubble.left.and.text.bubble.right", action: onAsk)
-                .disabled(!askAvailability.isAvailable)
-                .help(askHelp)
-                .accessibilityIdentifier("verse.home.sessions.ask")
-        }
-        if let style = practiceStyle {
-            switch style {
-            case .prominent:
-                HomePrimaryButton("Practise", symbol: PracticeFromSession.symbol, action: onPractice)
-                    .accessibilityIdentifier("verse.home.sessions.practise")
-            case .secondary:
-                HomeSecondaryButton("Practise", symbol: PracticeFromSession.symbol, action: onPractice)
-                    .accessibilityIdentifier("verse.home.sessions.practise")
-            }
-        }
-        if session.summaryURL != nil, session.kind != .practice {
-            HomePrimaryButton("Save to vault", action: saveToVault)
-        }
-        SessionTrashButton(control: trash)
-        SessionChromeMenu(symbol: "ellipsis.circle", help: "More") {
-            if practiceStyle != nil {
-                Button(action: onPractice) {
-                    Label { Text("Practise this meeting", bundle: .module) } icon: { Image(systemName: PracticeFromSession.symbol) }
-                }
-            }
+            if session.kind != .practice, !session.unprepared, controller.recordingSessionName != session.name { continuesMenu }
             if let persona, session.kind != .practice {
                 Button { learn(persona) } label: { Text("Learn from this call", bundle: .module) }
                     .disabled(!persona.canLearn(session: session.name))
@@ -178,8 +202,44 @@ struct HomeSessionDetailView: View {
             Button { NSWorkspace.shared.activateFileViewerSelecting([session.dir]) } label: { Text("Show in Finder", bundle: .module) }
             Divider()
             Button(role: .destructive) { trash.action() } label: { Text("Move to Trash", bundle: .module) }
-                .disabled(!trash.enabled)
+                .disabled(!trash.enabled).help(Text(verbatim: trash.help))
+        } label: {
+            Image(systemName: "ellipsis").accessibilityLabel(Text("More", bundle: .module))
         }
+        .menuStyle(.button).buttonStyle(HomeButtonStyle()).menuIndicator(.hidden).focusEffectDisabled().fixedSize()
+        .help(Text("More", bundle: .module))
+        .accessibilityIdentifier("verse.home.sessions.more")
+    }
+
+    /// Which earlier call "Last time" shows. The name decides unless he picks one.
+    private var continuesMenu: some View {
+        Menu {
+            let root = session.dir.deletingLastPathComponent()
+            Picker(selection: Binding(get: { CallFile.continuesFrom(in: session.dir) }, set: { choose(previous: $0) })) {
+                Text("Same name", bundle: .module).tag(String?.none)
+                Text("Nothing", bundle: .module).tag(String?.some(""))
+                ForEach(earlierCalls(root), id: \.self) { name in
+                    Text(verbatim: HomeSession.title(forFolder: name)).tag(String?.some(name))
+                }
+            } label: { EmptyView() }
+            .pickerStyle(.inline).labelsHidden()
+        } label: { Text("Continues from", bundle: .module) }
+    }
+
+    /// The last calls before this one; the picked one is always among them.
+    private func earlierCalls(_ root: URL) -> [String] {
+        let names = LastTime.earlier(than: session.name, root: root).prefix(12).map(\.name)
+        guard let picked = CallFile.continuesFrom(in: session.dir), !picked.isEmpty, !names.contains(picked) else { return names }
+        return names + [picked]
+    }
+
+    private func choose(previous name: String?) {
+        guard CallFile.saveContinuesFrom(name, in: session.dir) else {
+            message = L10n.tr("Could not save this choice.")
+            messageIsError = true
+            return
+        }
+        Task { await loadFiles() }
     }
 
     /// "Learn from this call": the result shows under the title (PersonaSessionNote); a refusal says why here.
@@ -201,30 +261,14 @@ struct HomeSessionDetailView: View {
         }
     }
 
-    @ViewBuilder private var header: some View {
-        if askOpen {
-            // The panel leaves this column 340 pt: the actions go under the title.
-            VStack(alignment: .leading, spacing: 12) {
-                titleBlock
-                AskFlow(space: 8, lineSpacing: 8, uniformSpace: true) { actions }
-            }
-        } else {
-            HStack(alignment: .top, spacing: 8) {
-                titleBlock
-                Spacer(minLength: 8)
-                actions
-            }
-        }
-    }
-
-    @ViewBuilder private var plate: some View {
+    @ViewBuilder private func plate(_ shown: SessionsDetailTab) -> some View {
         if let report = session.reportURL {
             HomeGroup(plate: true) {
                 HomeReportView(url: report, ink: ink)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .clipShape(RoundedRectangle(cornerRadius: VT.Radius.group, style: .continuous))
-        } else if shownTab == .transcript {
+        } else if shown == .transcript {
             if let transcript {
                 TranscriptView(document: transcript, title: session.title,
                                meta: TranscriptDocument.metaLine(date: session.date, kind: session.kindText, turns: transcript.rows.count),
@@ -232,65 +276,69 @@ struct HomeSessionDetailView: View {
             } else {
                 HomeGroup(plate: true) { Color.clear }.frame(maxHeight: .infinity)
             }
-        } else if SessionBriefPlacement.showsPlate(session), let memory {
-            // A prepared session: "Before this meeting" above the prepared card (memory spec 5.3).
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    SessionBriefPlate(session: session, ownerName: settings.ownerName, env: memory)
-                    HomeGroup(plate: true) {
-                        VStack(alignment: .leading, spacing: 14) { content }
-                            .padding(20).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            }
-            .frame(maxHeight: .infinity, alignment: .top)
+        } else if let files {
+            if shown == .prep || !hasSummary { prepared(files) } else { debrief(files.detail) }
         } else {
-            HomeGroup(plate: true) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) { content }
-                        .padding(20).frame(maxWidth: .infinity, alignment: .leading)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
-                }
-                .frame(maxHeight: contentHeight)
-            }
+            HomeGroup(plate: true) { Color.clear }.frame(maxHeight: .infinity)
         }
     }
 
-    @ViewBuilder private var content: some View {
-        if detail.sections.isEmpty, detail.questions.isEmpty {
-            Text(verbatim: session.kind == .prepared
-                 ? L10n.tr("Prepared, not used in a meeting yet. Pick it with “Use for Start” and press Start in the menu, or open a meeting that matches it.")
-                 : L10n.tr("Nothing was written for this session."))
-                .font(VT.Font.body).foregroundStyle(ink.secondary).lineSpacing(4)
-            if session.kind == .prepared, practiceStyle != nil {
-                HomeSecondaryButton("Practise this meeting", symbol: PracticeFromSession.symbol, action: onPractice)
-                    .accessibilityIdentifier("verse.home.sessions.practiseCard")
+    /// Before the call, and in the Prep tab after it: last time, the brief, then what was prepared.
+    private func prepared(_ files: SessionDetailFiles) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let last = files.last {
+                    LastTimeView(last: last, onOpen: onOpen.map { open in { open(last.session) } })
+                }
+                if SessionBriefPlacement.showsPlate(session), let memory {
+                    SessionBriefPlate(session: session, ownerName: settings.ownerName, env: memory)
+                }
+                PrepPackView(pack: files.pack)
+                if files.pack.isEmpty {
+                    HomeGroup(plate: true) {
+                        if session.unprepared || session.kind == .practice {
+                            HomeEmptyState(symbol: "text.page", title: "Nothing here", text: "Nothing was written for this session.")
+                        } else {
+                            HomeEmptyState(symbol: "text.page", title: "Nothing prepared", text: "This session has no questions and no facts yet.")
+                        }
+                    }
+                }
             }
         }
-        ForEach(detail.sections) { section in
-            Text(Self.heading(section.title)).font(VT.Font.title).foregroundStyle(ink.primary).padding(.top, section.id == detail.sections.first?.id ? 0 : 4)
-            if section.isParagraph {
-                ForEach(section.items, id: \.self) { p in
-                    Text(p).font(VT.Font.body).foregroundStyle(ink.primary).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
-                }
-            } else if section.title == "Actions" {
-                ForEach(Array(section.items.prefix(Self.cap)), id: \.self) { item in followRow(item) }
-                more(section.items.count)
+        // The plates have their own round corners; the last one ends inside the window.
+        .clipShape(RoundedRectangle(cornerRadius: VT.Radius.group, style: .continuous))
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func debrief(_ detail: HomeSessionDetail) -> some View {
+        HomeGroup(plate: true) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) { content(detail) }
+                    .frame(maxWidth: HomeReading.width, alignment: .leading).padding(20).frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .frame(maxHeight: contentHeight)
+        }
+    }
+
+    @ViewBuilder private func content(_ detail: HomeSessionDetail) -> some View {
+        // Metrics are counters of the live engine, not something that was said.
+        let sections = detail.sections.filter { $0.title != "Metrics" }
+        if sections.isEmpty, detail.questions.isEmpty {
+            HomeEmptyState(symbol: "text.page", title: "Nothing here", text: "Nothing was written for this session.")
+        }
+        ForEach(sections) { section in
+            Text(Self.heading(section.title)).font(VT.Font.title).foregroundStyle(ink.primary).padding(.top, section.id == sections.first?.id ? 0 : 4)
+                .accessibilityAddTraits(.isHeader)
+            if section.title == "Actions", !section.isParagraph {
+                HomeCappedList(section.items, cap: 8) { followRow($0) }
             } else {
-                ForEach(Array(section.items.prefix(Self.cap)), id: \.self) { item in
-                    Text(item).font(VT.Font.body).foregroundStyle(ink.primary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
-                }
-                more(section.items.count)
+                HomeCappedList(section.items, cap: section.isParagraph ? .max - 1 : 8) { line($0) }
             }
         }
         if !detail.questions.isEmpty {
-            Text("Questions you got", bundle: .module).font(VT.Font.title).foregroundStyle(ink.primary).padding(.top, 4)
-            ForEach(Array(detail.questions.prefix(12)), id: \.self) { q in
-                Text(q).font(VT.Font.body).foregroundStyle(ink.primary).fixedSize(horizontal: false, vertical: true)
-            }
-            if detail.questions.count > 12 {
-                Text("and \(detail.questions.count - 12) more in the transcript", bundle: .module).font(VT.Font.caption).foregroundStyle(ink.tertiary)
-            }
+            Text("Questions you got", bundle: .module).font(VT.Font.title).foregroundStyle(ink.primary).padding(.top, 4).accessibilityAddTraits(.isHeader)
+            HomeCappedList(detail.questions, cap: 8) { line($0) }
         }
         // The brief this meeting had, collapsed (memory spec 5.3).
         if let memory, SessionBriefPlacement.showsDisclosure(session) {
@@ -298,12 +346,8 @@ struct HomeSessionDetailView: View {
         }
     }
 
-    private static let cap = 8
-
-    @ViewBuilder private func more(_ count: Int) -> some View {
-        if count > Self.cap {
-            Text("and \(count - Self.cap) more in summary.md", bundle: .module).font(VT.Font.caption).foregroundStyle(ink.tertiary)
-        }
+    private func line(_ text: String) -> some View {
+        Text(verbatim: text).font(VT.Font.body).foregroundStyle(ink.primary).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
     }
 
     private static func heading(_ s: String) -> String {
@@ -312,8 +356,7 @@ struct HomeSessionDetailView: View {
         case "Decisions": L10n.tr("Decisions")
         case "Actions": L10n.tr("Follow up")
         case "Open questions": L10n.tr("Still open")
-        case "Conflicts with the fact sheet": L10n.tr("Conflicts with the fact sheet")
-        case "Metrics": L10n.tr("Metrics")
+        case "Conflicts with the fact sheet": L10n.tr("Different from your notes")
         default: s
         }
     }

@@ -18,9 +18,10 @@ enum HomeRenderSamples {
 
     /// Writes 59 sessions into `dir` (the 60th is `transcript`). Returns the newest call without a prepared session.
     static func write(into dir: URL) throws -> String {
-        try write(next, into: dir, date: date(daysAgo: 0, 8, 10), files: prepared(questions: 18, facts: 31))
+        try write(next, into: dir, date: date(daysAgo: 0, 8, 10),
+                  files: prepared(questions: 18, facts: 31).merging(["review.md": review, "call.json": #"{"continues_from":"\#(long)"}"#]) { $1 })
         try write(long, into: dir, date: date(daysAgo: 1, 15, 0),
-                  files: prepared(questions: 24, facts: 46).merging(["summary.md": longSummary, "transcript.jsonl": longTranscript]) { $1 }, spend: 1.86)
+                  files: prepared(questions: 24, facts: 46).merging(["summary.md": longSummary, "transcript.jsonl": longTranscript(at: date(daysAgo: 1, 15, 0))]) { $1 }, spend: 1.86)
         // Prepared and held, by day.
         let held: [(String, Int)] = [
             ("quillmere-health-second-interview", 6), ("quillmere-health-first-call", 13), ("fernhill-energy-intro", 15), ("tarla-labs-technical-90min", 17),
@@ -75,13 +76,71 @@ enum HomeRenderSamples {
         return f
     }
 
-    /// What prep leaves in a session folder: the pack with its facts and the answer bank.
+    /// What prep leaves in a session folder: the pack, the answer bank and the facts. Past the invented ones the lines repeat with a number.
     private static func prepared(questions: Int, facts: Int) -> [String: String] {
-        let facts = (1...facts).map { "[f\(String(format: "%03d", $0))] name | Invented fact number \($0). | x | prep:L\($0)" }
-        let bank = (1...questions).map { #"{"id":"b\#(String(format: "%03d", $0))","question":"Invented question \#($0)?","points":["p"]}"# }
-        return ["pack.md": "## FACTS\n" + facts.joined(separator: "\n") + "\n\n## ANSWER BANK\n", "bank.jsonl": bank.joined(separator: "\n") + "\n",
-                "meta.json": #"{"languages":["en"]}"#]
+        func json(_ o: [String: Any]) -> String {
+            String(decoding: (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data(), as: UTF8.self)
+        }
+        let bank = (0..<questions).map { i -> String in
+            let (q, a) = answers[i % answers.count], round = i / answers.count
+            return json(["id": String(format: "b%03d", i + 1), "lang": "en", "question": round == 0 ? q : "\(q) (\(round + 1))", "opener": a, "points": ["p"],
+                         "conflict": i == 2, "sources": [["kind": "prep", "ref": "prep:L\(20 + i * 4)", "quote": a]]])
+        }
+        let list = (0..<facts).map { i -> String in
+            let text = factLines[i % factLines.count], round = i / factLines.count
+            let ref = i % 6 == 4 ? "vault:projects/harbor-ledger.md" : "prep:L\(90 + i)"
+            var o: [String: Any] = ["id": String(format: "f%03d", i + 1), "kind": "number", "text": round == 0 ? text : "\(text) (\(round + 1))", "value": "",
+                                    "sources": [["kind": "prep", "ref": ref, "quote": text]]]
+            if i == 3 { o["conflict"] = [["value": "9 days"], ["value": "11 days"]] }
+            return json(o)
+        }
+        let pack = (1...facts).map { "[f\(String(format: "%03d", $0))] name | Invented fact number \($0). | x | prep:L\($0)" }
+        return ["pack.md": "## FACTS\n" + pack.joined(separator: "\n") + "\n\n## ANSWER BANK\n", "bank.jsonl": bank.joined(separator: "\n") + "\n",
+                "facts.jsonl": list.joined(separator: "\n") + "\n", "meta.json": #"{"languages":["en"]}"#]
     }
+
+    private static let answers = [
+        ("What would you want from us before you say yes?", "Two things: the on-call rota in writing, and who owns the evaluation data."),
+        ("When could you start?", "In the first week of March, after my notice period."),
+        ("How long did the last close take with the new import?", "Nine days, down from fourteen."),
+        ("What would your first ninety days look like?", "Thirty days of listening and small fixes, then one import that I own from end to end."),
+        ("Why do you want to leave now?", "The platform is stable, and I want to work closer to the models."),
+        ("How do you feel about a shared on-call rota?", "I am fine with it, one week in five, if we fix what wakes us up."),
+        ("Which part of the role are you least sure about?", "Labelling. I have done it with two people, not with a team."),
+        ("Would you work from the office?", "Two days a week works well for me."),
+        ("What should we ask your references?", "Ask them how I behave when a release goes wrong."),
+        ("Do you have another offer?", "I am in one other process, and this one comes first for me."),
+    ]
+
+    private static let factLines = [
+        "The import reads 12 file types and refuses what it does not know.", "The matching job runs every night at 02:30 and takes about forty minutes.",
+        "Two people labelled 1,400 payments for the evaluation set.", "Sources disagree on month-end close", "The replay-safe import has run since March without a double posting.",
+        "The notice period is three months, less the leave that is left.", "Harriet leads the platform group, eleven people in two time zones.",
+        "The public talk on review queues has slides and a recording.", "Support closes about sixty exceptions a week from the new queue.",
+        "The old import failed on amounts with a comma.",
+    ]
+
+    private static let review = """
+    # Verse prep review: offer talk
+
+    ## ⚠ Conflicts to resolve
+
+    2 figure(s) differ between sources.
+
+    ### c1 (number) month-end close
+    - `9 days` <- `prep:L34` "The last close took 9 days."
+    - `11 days` <- `vault:projects/harbor-ledger.md` "Close: 11 days, from 14."
+    - Used by: fact f004; bank b003 (point 1)
+
+    ### c2 (date) start date
+    - `1 March` <- `prep:L41` "I can start on 1 March."
+    - `15 March` <- `prep:L77` "Earliest start: 15 March."
+
+    ## Warnings
+    - budget stop: 1 of 9 sections was skipped
+
+    ## Answer bank
+    """
 
     // MARK: summaries and transcripts
 
@@ -90,9 +149,9 @@ enum HomeRenderSamples {
             + lists.map { "\n## \($0.0)\n\n" + $0.1.map { "- \($0)\n" }.joined() }.joined()
     }
 
-    private static func transcript(_ turns: [(speaker: String, text: String)]) -> String {
+    private static func transcript(_ turns: [(speaker: String, text: String)], at start: Double = 1_792_000_000) -> String {
         turns.enumerated().map { i, t in
-            #"{"addressee":"\#(t.speaker == "me" ? "other" : "me")","kind":"\#(t.text.hasSuffix("?") ? "question" : "statement")","lang":"en","run_start":1792000000.0,"speaker":"\#(t.speaker)","t_audio_end":\#(12 + i * 31),"t_wall":\#(1_792_000_012 + i * 31),"text":"\#(t.text)","turn_id":"\#(t.speaker == "me" ? "m" : "r")\#(i)"}"#
+            #"{"addressee":"\#(t.speaker == "me" ? "other" : "me")","kind":"\#(t.text.hasSuffix("?") ? "question" : "statement")","lang":"en","run_start":\#(start),"speaker":"\#(t.speaker)","t_audio_end":\#(12 + i * 31),"t_wall":\#(start + 12 + Double(i * 31)),"text":"\#(t.text)","turn_id":"\#(t.speaker == "me" ? "m" : "r")\#(i)"}"#
         }.joined(separator: "\n") + "\n"
     }
 
@@ -111,10 +170,11 @@ enum HomeRenderSamples {
     }
 
     static let longActions = [
-        "Send the two architecture notes on the matching service, with the part about replays marked, before Friday noon",
-        "Ask Harriet which of the three start dates works for the platform group",
-        "Write one page on how the first ninety days could look",
-        "Share the public talk on review queues",
+        "Dana — send the two architecture notes on the matching service, with the part about replays marked, before Friday noon",
+        "Dana — ask Harriet which of the three start dates works for the platform group",
+        "Dana — write one page on how the first ninety days could look",
+        "Harriet — share the on-call rota of the last quarter",
+        "Tomas — send the description of the evaluation set",
         "Check whether the notice period can be shortened by the leave that is left",
         "Prepare two questions about the on-call rota for the offer talk",
         "Send the reference contact from the freight project",
@@ -123,7 +183,6 @@ enum HomeRenderSamples {
         "Ask for the name of the person who owns the evaluation data",
         "Compare the relocation support with a remote contract",
         "Find the numbers for the incident in March, with the date",
-        "Thank Tomas for the whiteboard session",
         "Confirm the time of the offer talk",
     ]
 
@@ -148,8 +207,10 @@ enum HomeRenderSamples {
         "Are you comfortable with a shared on-call rota?", "When could you start?", "Is there anything in the role that worries you?", "What did we forget to ask?",
     ]
 
-    private static let longTranscript = transcript(longQuestions.enumerated().flatMap { i, q in
+    private static func longTranscript(at start: Date) -> String {
+        transcript(longQuestions.enumerated().flatMap { i, q in
         [("remote", q), ("me", ["I would start with the smallest version that a person can check by hand.", "We measured it before and after, with the same people.",
                                                          "That took about a week, and most of it was reading.", "I can give you one example from the payments work."][i % 4])]
-    })
+    }, at: start.timeIntervalSince1970.rounded())
+    }
 }

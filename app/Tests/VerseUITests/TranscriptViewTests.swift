@@ -14,22 +14,25 @@ final class TranscriptViewTests: XCTestCase {
 
     func testTabsAppearOnlyWhenTheSessionHasBothAndOtherwiseTheExistingOneShows() {
         typealias T = SessionsDetailTab
-        // Both: the switch, and the remembered choice.
-        XCTAssertTrue(T.layout(hasSummary: true, hasTranscript: true, hasReport: false, stored: .summary).showsTabs)
+        // Two or more: the switch, and the remembered choice.
+        XCTAssertEqual(T.layout(hasSummary: true, hasTranscript: true, hasReport: false, stored: .summary).tabs, [.summary, .transcript])
         XCTAssertEqual(T.layout(hasSummary: true, hasTranscript: true, hasReport: false, stored: .transcript).shown, .transcript)
         XCTAssertEqual(T.layout(hasSummary: true, hasTranscript: true, hasReport: false, stored: .summary).shown, .summary)
+        // A held call that was prepared keeps its prep, after what was said.
+        XCTAssertEqual(T.layout(hasSummary: true, hasTranscript: true, hasPrep: true, hasReport: false, stored: .summary).tabs, [.summary, .transcript, .prep])
+        XCTAssertEqual(T.layout(hasSummary: false, hasTranscript: true, hasPrep: true, hasReport: false, stored: .summary).shown, .transcript)
         // One of them: no switch, and that one shows whatever was remembered.
-        let onlySummary = T.layout(hasSummary: true, hasTranscript: false, hasReport: false, stored: .transcript)
-        XCTAssertFalse(onlySummary.showsTabs)
-        XCTAssertEqual(onlySummary.shown, .summary)
-        let onlyTranscript = T.layout(hasSummary: false, hasTranscript: true, hasReport: false, stored: .summary)
-        XCTAssertFalse(onlyTranscript.showsTabs)
-        XCTAssertEqual(onlyTranscript.shown, .transcript)
-        // A practice run keeps its report and gets no Transcript tab.
-        let report = T.layout(hasSummary: false, hasTranscript: false, hasReport: true, stored: .transcript)
-        XCTAssertFalse(report.showsTabs)
+        for (summary, transcript, prep, shown) in [(true, false, false, T.summary), (false, true, false, .transcript), (false, false, true, .prep)] {
+            for stored in [T.summary, .transcript, .prep] {
+                let l = T.layout(hasSummary: summary, hasTranscript: transcript, hasPrep: prep, hasReport: false, stored: stored)
+                XCTAssertEqual(l.tabs, [])
+                XCTAssertEqual(l.shown, shown)
+            }
+        }
+        // A practice run shows its report and has no tabs.
+        let report = T.layout(hasSummary: true, hasTranscript: true, hasPrep: true, hasReport: true, stored: .transcript)
+        XCTAssertEqual(report.tabs, [])
         XCTAssertEqual(report.shown, .summary)
-        XCTAssertFalse(T.layout(hasSummary: true, hasTranscript: true, hasReport: true, stored: .transcript).showsTabs)
     }
 
     func testTheTabChoiceIsRememberedAppWide() {
@@ -39,6 +42,8 @@ final class TranscriptViewTests: XCTestCase {
         store.tab = .transcript
         XCTAssertEqual(SessionsDetailTabStore(defaults: defaults).tab, .transcript)
         XCTAssertEqual(defaults.string(forKey: "sessionsDetailTab"), "transcript", "the spec's key")
+        store.tab = .prep
+        XCTAssertEqual(store.tab, .transcript, "the next session does not open on its prep")
         defaults.set("nonsense", forKey: "sessionsDetailTab")
         XCTAssertEqual(store.tab, .summary)
     }

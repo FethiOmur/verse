@@ -26,11 +26,19 @@ public enum CallFile {
 
     /// Stores the type. False when it could not: a file that is not a JSON object is his to correct and is left alone.
     @discardableResult
-    public static func save(_ type: CallType, in sessionDir: URL) -> Bool {
+    public static func save(_ type: CallType, in sessionDir: URL) -> Bool { set("call_type", type.rawValue, in: sessionDir) }
+
+    /// The session he picked under "Continues from"; "" when he picked none, nil when the name decides.
+    public static func continuesFrom(in sessionDir: URL) -> String? { object(in: sessionDir)?["continues_from"] as? String }
+
+    @discardableResult
+    public static func saveContinuesFrom(_ session: String?, in sessionDir: URL) -> Bool { set("continues_from", session, in: sessionDir) }
+
+    private static func set(_ key: String, _ value: String?, in sessionDir: URL) -> Bool {
         let url = sessionDir.appendingPathComponent(name)
         var o = object(in: sessionDir) ?? [:]
         if o.isEmpty, let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size > 4 { return false }
-        o["call_type"] = type.rawValue
+        o[key] = value
         guard let d = try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else { return false }
         return (try? d.write(to: url, options: .atomic)) != nil
     }

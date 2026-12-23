@@ -4237,22 +4237,6 @@
         }
       }
     },
-    "Conflicts with the fact sheet": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Conflitti con la scheda informativa"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bilgi föyüyle çakışmalar"
-          }
-        }
-      }
-    },
     "Conversation": {
       "localizations": {
         "it": {
@@ -7431,22 +7415,6 @@
         }
       }
     },
-    "Metrics": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Metriche"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Metrikler"
-          }
-        }
-      }
-    },
     "Mic stopped": {
       "localizations": {
         "it": {
@@ -10077,22 +10045,6 @@
         }
       }
     },
-    "Practise this meeting": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Esercitati su questa riunione"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bu toplantı için pratik yap"
-          }
-        }
-      }
-    },
     "Prep": {
       "localizations": {
         "it": {
@@ -10291,22 +10243,6 @@
                 }
               }
             }
-          }
-        }
-      }
-    },
-    "Prepared, not used in a meeting yet. Pick it with “Use for Start” and press Start in the menu, or open a meeting that matches it.": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Preparata, non ancora usata in una riunione. Sceglila con “Usa per Avvia” e premi Avvia nel menu, oppure apri una riunione che le corrisponde."
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hazırlandı, henüz bir toplantıda kullanılmadı. “Başlat için kullan” ile seç ve menüden Başlat’a bas, ya da eşleşen bir toplantı aç."
           }
         }
       }
@@ -14239,22 +14175,6 @@
         }
       }
     },
-    "Use for Start": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Usa per Avvia"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Başlat için kullan"
-          }
-        }
-      }
-    },
     "Use for this meeting": {
       "localizations": {
         "it": {
@@ -14363,22 +14283,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bu ilanı kullan"
-          }
-        }
-      }
-    },
-    "Used for Start": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Usata per Avvia"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Başlat için kullanılıyor"
           }
         }
       }
@@ -15747,22 +15651,6 @@
         }
       }
     },
-    "and %lld more in summary.md": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "e altri %lld in summary.md"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ve summary.md içinde %lld tane daha"
-          }
-        }
-      }
-    },
     "and %lld more in the session's meta.json": {
       "localizations": {
         "it": {
@@ -15791,22 +15679,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "ve özetlerde %lld tane daha var"
-          }
-        }
-      }
-    },
-    "and %lld more in the transcript": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "e altri %lld nella trascrizione"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "transkriptte %lld tane daha"
           }
         }
       }
@@ -17887,6 +17759,454 @@
           "stringUnit": {
             "state": "translated",
             "value": "Buradan dinle"
+          }
+        }
+      }
+    },
+    "Debrief": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resoconto"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Değerlendirme"
+          }
+        }
+      }
+    },
+    "Check these first": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Da controllare prima"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Önce bunlara bak"
+          }
+        }
+      }
+    },
+    "Likely questions": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Domande probabili"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Olası sorular"
+          }
+        }
+      }
+    },
+    "Facts": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fatti"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bilgiler"
+          }
+        }
+      }
+    },
+    "Last time (%@)": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’ultima volta (%@)"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geçen sefer (%@)"
+          }
+        }
+      }
+    },
+    "From Verse’s summary; may have changed since.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dal riepilogo di Verse: nel frattempo qualcosa può essere cambiato."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse’ün özetinden; o günden beri değişmiş olabilir."
+          }
+        }
+      }
+    },
+    "For you": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tocca a te"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sana düşenler"
+          }
+        }
+      }
+    },
+    "Other follow-ups": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Altre cose da fare"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diğer yapılacaklar"
+          }
+        }
+      }
+    },
+    "Open that call": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri quella chiamata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O görüşmeyi aç"
+          }
+        }
+      }
+    },
+    "Show all %lld": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostra tutto (%lld)"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tümünü göster (%lld)"
+          }
+        }
+      }
+    },
+    "Show fewer": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostra meno"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daha az göster"
+          }
+        }
+      }
+    },
+    "Continues from": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continua da"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Şunun devamı"
+          }
+        }
+      }
+    },
+    "Same name": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stesso nome"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aynı adlı görüşme"
+          }
+        }
+      }
+    },
+    "Nothing": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hiçbiri"
+          }
+        }
+      }
+    },
+    "Your note": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tua nota"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notun"
+          }
+        }
+      }
+    },
+    "Your profile": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il tuo profilo"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Profilin"
+          }
+        }
+      }
+    },
+    "Vault: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vault: %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kasa: %@"
+          }
+        }
+      }
+    },
+    "Check this": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Da controllare"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buna bak"
+          }
+        }
+      }
+    },
+    "Your sources disagree": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le tue fonti non concordano"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kaynakların uyuşmuyor"
+          }
+        }
+      }
+    },
+    "A figure in this answer differs between your sources": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un dato in questa risposta cambia tra le tue fonti"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu yanıttaki bir rakam kaynaklarında farklı"
+          }
+        }
+      }
+    },
+    "Different from your notes": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diverso dalle tue note"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notlarından farklı"
+          }
+        }
+      }
+    },
+    "Use for the next call": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa per la prossima chiamata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sonraki görüşmede kullan"
+          }
+        }
+      }
+    },
+    "Chosen for the next call": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scelta per la prossima chiamata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sonraki görüşme için seçili"
+          }
+        }
+      }
+    },
+    "Nothing here": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qui non c’è nulla"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Burada bir şey yok"
+          }
+        }
+      }
+    },
+    "Nothing prepared": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nulla di preparato"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hazırlanmış bir şey yok"
+          }
+        }
+      }
+    },
+    "This session has no questions and no facts yet.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa sessione non ha ancora domande né fatti."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu oturumda henüz soru ya da bilgi yok."
+          }
+        }
+      }
+    },
+    "Could not save this choice.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile salvare questa scelta."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu seçim kaydedilemedi."
+          }
+        }
+      }
+    },
+    "Note, line %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nota, riga %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not, satır %@"
           }
         }
       }

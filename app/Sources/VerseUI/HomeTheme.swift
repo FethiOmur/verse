@@ -156,6 +156,188 @@ struct HomeSecondaryButton: View {
     }
 }
 
+// MARK: - Shared parts with all their states
+
+// One button, one header and one empty state for the pages that have been reworked. The older buttons above stay on the others until
+// their page changes.
+
+enum HomeButtonRole {
+    /// The one lime action of a view.
+    case primary
+    case secondary
+    /// Text only, for small steps such as "Show all".
+    case quiet
+}
+
+/// How a control looks in one state: the pointer on it, pressed, with the keyboard, off.
+struct HomeControlChrome: ViewModifier {
+    var role: HomeButtonRole
+    var hover = false
+    var pressed = false
+    var focused = false
+    var enabled = true
+    @Environment(\.homeInk) private var ink
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: VT.Radius.control, style: .continuous)
+        content
+            .font(role == .primary ? VT.Font.controlStrong : role == .quiet ? VT.Font.sectionLabel : VT.Font.control)
+            .foregroundStyle(role == .primary ? VT.onMint : role == .quiet && !hover && !pressed ? ink.secondary : ink.primary)
+            .padding(.horizontal, role == .quiet ? VT.Space.s : VT.Space.m).frame(minWidth: 28).frame(height: role == .quiet ? 24 : 28)
+            .background { shape.fill(role == .primary ? VT.mint : role == .secondary ? ink.fill : .clear) }
+            .background { if role != .primary { shape.fill(wash) } }
+            .overlay { if role == .primary { shape.fill(wash).allowsHitTesting(false) } }
+            .overlay {
+                if role == .primary { shape.strokeBorder(ink.accentEdge, lineWidth: 0.5) }
+                if ink.increaseContrast, role != .quiet { shape.strokeBorder(ink.controlBorder) }
+            }
+            .overlay {
+                if focused { RoundedRectangle(cornerRadius: VT.Radius.control + 3, style: .continuous).strokeBorder(ink.focusRing, lineWidth: 2).padding(-3) }
+            }
+            .contentShape(shape)
+            .opacity(enabled ? 1 : 0.4)
+    }
+
+    private var wash: Color {
+        guard enabled, hover || pressed else { return .clear }
+        // Lime is a light colour in both appearances: only black shows on it.
+        if role == .primary { return .black.opacity(pressed ? 0.14 : 0.06) }
+        return pressed ? ink.pressed : ink.hover
+    }
+}
+
+/// The states as they happen. Hover fades in 120 ms, at once under Reduce Motion.
+struct HomeButtonStyle: ButtonStyle {
+    var role: HomeButtonRole = .secondary
+
+    func makeBody(configuration: Configuration) -> some View { Label(configuration: configuration, role: role) }
+
+    private struct Label: View {
+        var configuration: Configuration
+        var role: HomeButtonRole
+        @State private var hover = false
+        @Environment(\.isEnabled) private var enabled
+        @Environment(\.isFocused) private var focused
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            configuration.label
+                .modifier(HomeControlChrome(role: role, hover: hover, pressed: configuration.isPressed, focused: focused, enabled: enabled))
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hover)
+                .onHover { hover = $0 }
+        }
+    }
+}
+
+struct HomeButton: View {
+    var title: HomeText
+    var symbol: String?
+    var role: HomeButtonRole
+    var action: () -> Void
+
+    init(_ title: LocalizedStringKey, symbol: String? = nil, role: HomeButtonRole = .secondary, action: @escaping () -> Void) {
+        self.title = HomeText(title)
+        self.symbol = symbol
+        self.role = role
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if let symbol { Image(systemName: symbol) }
+                title.text.lineLimit(1).fixedSize()
+            }
+        }
+        .buttonStyle(HomeButtonStyle(role: role)).focusEffectDisabled()
+    }
+}
+
+/// The top of a detail column: the title on its own line, what it is under it, then the actions. The actions never share the title's line:
+/// in three languages and at the smallest window there is no room for both.
+struct HomeDetailHeader<Accessory: View, Actions: View>: View {
+    /// Data: a name, a date.
+    var title: String
+    var meta: String
+    @ViewBuilder var accessory: Accessory
+    @ViewBuilder var actions: Actions
+    @Environment(\.homeInk) private var ink
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: VT.Space.m) {
+            VStack(alignment: .leading, spacing: VT.Space.xs) {
+                Text(verbatim: title).font(VT.Font.detailTitle).tracking(-0.3).foregroundStyle(ink.primary)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true).help(Text(verbatim: title)).accessibilityAddTraits(.isHeader)
+                Text(verbatim: meta).font(VT.Font.callout).foregroundStyle(ink.secondary)
+                accessory
+            }
+            AskFlow(space: VT.Space.s, lineSpacing: VT.Space.s, uniformSpace: true) { actions }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Text on a plate is at most this wide: a longer line is hard to follow back to the next one.
+enum HomeReading {
+    static let width: CGFloat = 760
+}
+
+/// Nothing to show, and what to do about it.
+struct HomeEmptyState: View {
+    var symbol: String
+    var title: HomeText
+    var text: HomeText
+    @Environment(\.homeInk) private var ink
+
+    init(symbol: String, title: LocalizedStringKey, text: LocalizedStringKey) {
+        self.symbol = symbol
+        self.title = HomeText(title)
+        self.text = HomeText(text)
+    }
+
+    var body: some View {
+        VStack(spacing: VT.Space.s) {
+            Image(systemName: symbol).font(.system(size: 24, weight: .light)).foregroundStyle(ink.tertiary).padding(.bottom, VT.Space.xs).accessibilityHidden(true)
+            title.text.font(VT.Font.title).foregroundStyle(ink.primary)
+            text.text.font(VT.Font.body).foregroundStyle(ink.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+        }
+        .multilineTextAlignment(.center).frame(maxWidth: 380)
+        .frame(maxWidth: .infinity).padding(.vertical, VT.Space.xxxl)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The first `cap` items and a button for the rest. One item over the cap is shown: a button would take its place.
+struct HomeCappedList<Item, Row: View>: View {
+    var items: [Item]
+    var cap: Int
+    var spacing: CGFloat
+    @ViewBuilder var row: (Item) -> Row
+    @State private var all = false
+
+    init(_ items: [Item], cap: Int, spacing: CGFloat = 14, @ViewBuilder row: @escaping (Item) -> Row) {
+        self.items = items
+        self.cap = cap
+        self.spacing = spacing
+        self.row = row
+    }
+
+    /// How many show before he asks for the rest.
+    static func shown(_ count: Int, cap: Int) -> Int { count <= cap + 1 ? count : cap }
+
+    var body: some View {
+        let first = Self.shown(items.count, cap: cap)
+        VStack(alignment: .leading, spacing: spacing) {
+            ForEach(0..<(all ? items.count : first), id: \.self) { row(items[$0]) }
+            if first < items.count {
+                HomeButton(all ? "Show fewer" : "Show all \(items.count)", role: .quiet) { all.toggle() }
+                    // The words line up with the text above them, not the button's edge.
+                    .padding(.leading, -VT.Space.s)
+            }
+        }
+    }
+}
+
 // MARK: - Groups and rows
 
 /// Grouped rows on the window glass (System Settings pattern). `plate` is the reading plate for long text.
@@ -300,6 +482,7 @@ extension HomePageHeader where Actions == EmptyView {
 struct HomeSegmented<T: Hashable>: View {
     var items: [(label: HomeText, value: T)]
     @Binding var selection: T
+    @State private var hovered: Int?
     @Environment(\.homeInk) private var ink
 
     init(_ items: [(label: LocalizedStringKey, value: T)], selection: Binding<T>) {
@@ -319,11 +502,12 @@ struct HomeSegmented<T: Hashable>: View {
                 let on = items[i].value == selection
                 Button { selection = items[i].value } label: {
                     items[i].label.text.font(.system(size: 12, weight: on ? .semibold : .medium))
-                        .foregroundStyle(on ? ink.primary : ink.secondary)
-                        .padding(.horizontal, 11).frame(height: 24)
+                        .foregroundStyle(on || hovered == i ? ink.primary : ink.secondary)
+                        .padding(.horizontal, 11).frame(height: 24).contentShape(Rectangle())
                         .background(on ? ink.segmentSelected : .clear, in: RoundedRectangle(cornerRadius: VT.Radius.chip, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .onHover { if $0 { hovered = i } else if hovered == i { hovered = nil } }
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }

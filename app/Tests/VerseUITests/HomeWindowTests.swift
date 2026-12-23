@@ -336,4 +336,21 @@ final class HomePagesLayoutTests: XCTestCase {
             }
         }
     }
+
+    /// The smallest window leaves a session's detail about 420 points. The longest title with its actions has to fit there in each language:
+    /// a wider detail pushes the window's edges out of view.
+    func testASessionsDetailFitsTheSmallestWindow() throws {
+        _ = NSApplication.shared
+        for language in [InterfaceLanguage.en, .it, .tr] {
+            let fixtures = try HomeRender.Fixtures(language: language, filled: false)
+            defer { fixtures.cleanUp() }
+            for name in [fixtures.longSession, fixtures.selectedSession, fixtures.unpreparedSession] {
+                let session = try XCTUnwrap(fixtures.sessions.session(named: name))
+                let detail = HomeSessionDetailView(session: session, controller: fixtures.controller, settings: fixtures.settings, askAvailability: .available)
+                    .environment(\.locale, Locale(identifier: language.rawValue))
+                let size = NSHostingController(rootView: detail).sizeThatFits(in: CGSize(width: 420, height: 600))
+                XCTAssertLessThanOrEqual(size.width, 420.5, "\(name) \(language.rawValue)")
+            }
+        }
+    }
 }

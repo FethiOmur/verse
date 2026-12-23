@@ -391,38 +391,12 @@ extension HomeSessionsModel {
 
 // MARK: - Controls
 
-/// The Trash button of the detail header and the More menu item: whether it works, why not, and what it does.
+/// The More menu's Move to Trash: whether it works, why not, and what it does.
 struct SessionTrashControl {
     var enabled = false
     /// The tooltip: "Move to Trash", or the reason it is off.
     var help: String = L10n.tr("Move to Trash")
     var action: () -> Void = {}
-}
-
-/// A neutral 28 pt icon button like the More menu next to it (the window's one icon-button chrome).
-struct SessionTrashButton: View {
-    var control: SessionTrashControl
-    @Environment(\.homeInk) private var ink
-
-    var body: some View {
-        Button(action: control.action) {
-            Image(systemName: "trash").font(.system(size: 14, weight: .regular)).foregroundStyle(ink.primary)
-                .frame(width: 28, height: 28)
-                .background(ink.fill, in: RoundedRectangle(cornerRadius: VT.Radius.control, style: .continuous))
-                .overlay {
-                    if ink.increaseContrast {
-                        RoundedRectangle(cornerRadius: VT.Radius.control, style: .continuous).strokeBorder(ink.controlBorder)
-                    }
-                }
-                .opacity(control.enabled ? 1 : 0.4)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(HomePressStyle())
-        .disabled(!control.enabled)
-        .help(Text(verbatim: control.help))
-        .accessibilityLabel(Text("Move to Trash", bundle: .module))
-        .accessibilityIdentifier("verse.home.sessions.trash")
-    }
 }
 
 /// The bar at the bottom of the Sessions page: "Moved to Trash · Undo", or a short error.

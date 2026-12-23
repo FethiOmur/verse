@@ -21,6 +21,9 @@ Apple, Finder) are never translated. Plurals use catalog plural variants (`one` 
 | Call | Chiamata | Görüşme | |
 | Transcript | Trascrizione | Transkript | |
 | Summary | Riepilogo | Özet | |
+| Debrief (tab of a held call) | Resoconto | Değerlendirme | what was said, decided and left to do |
+| Prep (tab) | Preparazione | Hazırlık | what was prepared for the call |
+| Facts | Fatti | Bilgiler | the prepared facts |
 | Follow up | Da fare | Yapılacaklar | summary heading "Actions" |
 | Still open | Ancora aperti | Açık kalanlar | summary heading "Open questions" |
 | Folder | Cartella | Klasör | |
