@@ -514,8 +514,9 @@ def import_note(
     `ask()`. Without any of them the import stops.
 
     `pack.md` holds the whole note. Nothing is cut from it that he did not name: when the note is longer than PACK_CAP, the topics to leave
-    out come from `leave_out`, else from the last import of this session, else from `ask_leave_out(tokens, topics)`, whose empty answer
-    keeps everything. Without an answer the import stops. `whole_pack` keeps everything without asking."""
+    out come from `leave_out` and from the last import of this session, together, then from `ask_leave_out(tokens, topics)`, whose empty
+    answer keeps everything. Without an answer the import stops. `whole_pack` keeps everything without asking. A note that fits gets back
+    every topic that `leave_out` does not name."""
     from .note import (CALL_TYPES, bank_records, check_note, fact_records, read_note, render_note_pack, report_lines, session_name,
                        term_records, topic_sizes, without_topics)
 
@@ -581,15 +582,19 @@ def import_note(
         return kept, render_note_pack(kept, None, voice)
 
     names = list(leave_out or [])
-    kept, pack = without(names)
-    if leave_out is None and not whole_pack and pack.tokens > PACK_CAP:
-        before = old_meta.get(LEFT_OUT_KEY)
-        names = [s.name for s in sizes if isinstance(before, list) and s.name in before]
+    kept, pack = without(names)           # also says so when a name is wrong
+    before = old_meta.get(LEFT_OUT_KEY)
+    if isinstance(before, list) and not whole_pack and without([])[1].tokens > PACK_CAP:
+        names += [s.name for s in sizes if s.name in before]
         kept, pack = without(names)
     while not whole_pack and pack.tokens > PACK_CAP:
         if ask_leave_out is None:
-            raise PrepError(f"{too_long(pack.tokens, topic_sizes(kept))}\nNothing was written. Import it again with --leave-out \"TOPIC\" "
-                            "(repeat it for more topics), or with --whole-pack to keep everything")
+            in_pack = {s.name for s in topic_sizes(kept)}
+            out_already = [s.name for s in sizes if s.name not in in_pack]
+            again = " ".join(f'--leave-out "{n}"' for n in [*out_already, "TOPIC"])
+            raise PrepError(f"{too_long(pack.tokens, topic_sizes(kept))}\n"
+                            + (f"  already left out: {'; '.join(out_already)}\n" if out_already else "")
+                            + f"Nothing was written. Import it again with {again} (repeat it for more topics), or with --whole-pack to keep everything")
         more = ask_leave_out(pack.tokens, topic_sizes(kept))
         if not more:
             break

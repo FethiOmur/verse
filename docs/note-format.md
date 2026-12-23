@@ -93,7 +93,9 @@ A session folder, named after the title and the date of the meeting (`--session-
 `pack.md` is what the live model reads: the whole note, with nothing cut. The largest size that was tried in a call is about 46,000 tokens
 (some 120,000 characters). Above it the import lists the topics with their sizes and asks which ones to leave out. Outside a terminal it stops,
 writes nothing, and takes the answer as `--leave-out TOPIC` (the text of a `##` heading; repeat it for more topics). `--whole-pack` keeps
-everything anyway. A topic you leave out stays in `note.md` and `bank.jsonl`, `review.md` names it, and importing the session again does not ask again.
+everything anyway. A topic you leave out stays in `note.md` and `bank.jsonl`, `review.md` names it, and importing the session again does not ask again:
+while the note is too long, the topics you left out before stay out, and a new `--leave-out` adds to them. A note that is under the limit gets every
+topic back when you import it again, except those you name in that import.
 
 `pack-classic.md` is the same material in about 12,000 tokens, for "Classic answers". Facts, rules, positions, your questions
 (a "Do you have questions for us?" block too) and your update always stay.

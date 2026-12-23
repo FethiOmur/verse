@@ -335,7 +335,7 @@ def test_the_live_pack_is_the_whole_note_and_the_short_one_is_for_classic_answer
     r = import_note(write(tmp_path, long_note(150)), tmp_path / "s", now=NOW)
     whole, short = (r.folder / "pack.md").read_text(), (r.folder / "pack-classic.md").read_text()
     assert CLASSIC_CAP < N.estimate_tokens(whole) <= PACK_CAP and N.estimate_tokens(short) <= CLASSIC_CAP
-    assert whole == N.render_note_pack(r.note).text and load_session(r.folder).pack == whole
+    assert whole == N.render_note_pack(r.note).text and (load_session(r.folder).whole, load_session(r.folder).pack) == (whole, short)
     meta, review = json.loads((r.folder / "meta.json").read_text()), (r.folder / "review.md").read_text()
     assert meta["stats"]["pack_trimmed"]["bank"] == 0 and meta["stats"]["classic_cap"] == CLASSIC_CAP and "left_out_topics" not in meta
     assert "## Shortened for Classic answers only" in review and "## Not in the live pack" not in review
@@ -373,6 +373,23 @@ def test_what_he_leaves_out_is_out_of_both_packs_and_is_remembered(tmp_path):
     assert [t.name for t in again.left_out] == ["Parts"] and again.pack == r.pack
     (r.folder / "note.md").write_text(two_topics(20))                                   # it fits now, so nothing is left out any more
     assert import_note(None, tmp_path, from_session=r.folder.name, now=NOW).left_out == []
+
+
+def test_topics_left_out_in_several_imports_add_up(tmp_path):
+    """Two topics are too long each on their own: the advice of the error, followed word by word, must work."""
+    note = write(tmp_path, long_note(700) + "\n" + long_note(700).split("\n## ", 1)[1].replace("Parts", "Spares").join(["## ", ""])
+                 + "\n## Harbor plan\n### Q: Harbor question?\nAnswer: \"Harbor answer.\"\n")
+    names = [s.name for s in N.topic_sizes(N.parse_note(note.read_text()))]
+    assert {"Parts", "Spares", "Harbor plan"} <= set(names)
+    with pytest.raises(PrepError) as e:
+        import_note(note, tmp_path, leave_out=["Parts"], now=NOW)
+    assert "already left out: Parts" in str(e.value) and '--leave-out "Parts" --leave-out "TOPIC"' in str(e.value)
+    r = import_note(note, tmp_path, leave_out=["Parts", "Spares"], now=NOW)
+    again = import_note(None, tmp_path, from_session=r.folder.name, leave_out=["Harbor plan"], now=NOW)       # one more: the others stay out
+    assert {t.name for t in again.left_out} == {"Parts", "Spares", "Harbor plan"}
+    (r.folder / "note.md").write_text(two_topics(20))
+    short = import_note(None, tmp_path, from_session=r.folder.name, leave_out=["Harbor plan"], now=NOW)       # it fits: only what he names now
+    assert [t.name for t in short.left_out] == ["Harbor plan"]
 
 
 def test_the_question_takes_numbers_and_enter_keeps_everything(tmp_path, monkeypatch, capsys):
