@@ -180,9 +180,10 @@ WORK_FILE = "work.md"
 WORK_CHARS = 8000        # about two pages
 WORK_HEADING = OWNER.fill("WORK NOTES (written by {owner}: people, what he owns, current work; the meeting pack wins when they differ)")
 
-# An amount as money is written (55k, 55 bin, 55.000, 55 000, 55000), but not a year.
-_AMOUNT = r"\d[\d.,]*\s?(?:k|bin|mila|thousand)\b|\b\d{1,3}(?:[.,'’\s]\d{3})+(?!\d)|\b(?!(?:19|20)\d\d\b)\d{4,}"
-_CURRENCY = r"[€$£₺]|\b(?:eur|euros?|usd|dollars?|chf|francs?|gbp|pounds?|tl|(?-i:TRY)|lir[ae]|avro)\b"
+# An amount as money is written (55k, 55 bin, 55.000, 55 000, 55000), but not a year. A currency may stand right against it (EUR55000, 55kEUR).
+_CODE = r"(?:eur|euros?|usd|dollars?|chf|francs?|gbp|pounds?|tl|(?-i:TRY)|lir[ae]|avro)(?![^\W\d_])"
+_AMOUNT = rf"\d[\d.,]*\s?(?:k|bin|mila|thousand)(?:\b|(?={_CODE}))|(?<!\d)\d{{1,3}}(?:[.,'’\s]\d{{3}})+(?!\d)|(?<!\d)(?!(?:19|20)\d\d(?!\d))\d{{4,}}"
+_CURRENCY = rf"[€$£₺]|(?<![^\W\d_]){_CODE}"
 _PERIOD = r"al mese|all['’]anno|annu[oi]|mensil[ei]|ayl[ıi]k|y[ıi]ll[ıi]k|ayda|y[ıi]lda"
 # What he earns or asks for, and where else he applies, in the three languages he writes in: for the lines that stand outside LOOKING FOR
 # all the same. Used only to leave text out, so a line too many is the cheap mistake.
@@ -207,9 +208,18 @@ def is_wish(text: str) -> bool:
     return _WISH.search(text) is not None
 
 
-# "8 yıllık" and "12 aylık" are lengths of time: a Turkish period word counts after three digits or more.
-_MONEY = re.compile(rf"{_AMOUNT}|{_CURRENCY}|\d{{3,}}\s*(?:{_PERIOD})\b|\b(?:{_PERIOD})\s+\d"
-                    r"|\d\s*(?:al mese|all['’]anno|annu[oi]|mensili|/\s?(?:mese|anno|ay|yıl|month|mo|year|yr|day|hour|h))\b", re.IGNORECASE)
+# "8 yıllık" and "12 aylık" are lengths of time: a Turkish period word counts after three digits or more. Next to one of the words of _PAID
+# also a figure that could be a year is pay ("2000 net").
+_PAID = (r"(?:(?<![.\w])net|gross|(?:month|week|dai|hour|year|annual)ly|annual|(?:an? |per |/\s?)(?:month|week|day|hour|year|annum)|"
+         r"(?:al |/\s?)giorno|(?:all['’]|/\s?)ora|giornalier[oi]|orari[oa]|günlük|saatlik|haftalık)\b")
+_MONEY = re.compile(rf"{_AMOUNT}|{_CURRENCY}|\d{{3,}}\s*(?:{_PERIOD})\b|\b(?:{_PERIOD})\s+\d|\d{{3}}[^\d\n]{{0,20}}{_PAID}|\b{_PAID}[^\d\n]{{0,20}}\d{{3}}"
+                    r"|\d\s*(?:al (?:mese|giorno)|all['’](?:anno|ora)|annu[oi]|mensili|"
+                    r"/\s?(?:mese|anno|giorno|ora|ay|yıl|gün|saat|month|mo|year|yr|day|hour|h))\b"
+                    r"|\b(?:günlük|saatlik)\s+\d", re.IGNORECASE)
+# Contract and Current job are where pay gets written, so there any number of two digits or more counts, unless it is written as a date.
+_PAY_LABELS = frozenset({"contract", "current job"})
+_DATE = re.compile(r"(?<![\d.,])(?:\d{1,2}[./-])?(?:0?[1-9]|1[0-2])[./-](?:19|20)\d\d(?!\d)|(?<!\d)(?:19|20)\d\d-(?:0[1-9]|1[0-2])(?:-\d\d)?(?!\d)"
+                   r"|\b(?:since|until|dal)\s+(?:[^\W\d_]+\s+)?(?:19|20)\d\d(?!\d)|(?<!\d)(?:19|20)\d\d['’]?[^\W\d_]*\s+beri\b", re.IGNORECASE)
 
 
 def is_private(line: str) -> bool:
@@ -217,8 +227,10 @@ def is_private(line: str) -> bool:
     counts, whoever wrote the line; losing a harmless value is the cheap mistake."""
     body = _LINE_ID.sub("", line.strip())
     label, _, value = (body.rpartition(" | ")[0] or body).partition(":")
-    identity = label.strip().casefold() in _IDENTITY_NAMES
-    return is_wish(line) or (identity and _MONEY.search(value) is not None)
+    name = label.strip().casefold()
+    if is_wish(line) or (name in _IDENTITY_NAMES and _MONEY.search(value)):
+        return True
+    return name in _PAY_LABELS and re.search(r"\d\d", _DATE.sub(" ", value)) is not None
 
 
 def without_wishes(core: str) -> str:

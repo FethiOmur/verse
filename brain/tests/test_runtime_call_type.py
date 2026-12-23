@@ -421,7 +421,13 @@ def test_lines_about_pay_and_applications_are_recognised(line):
 
 
 PAID = ["permanent, 61k", "EUR 61,000", "61.000 €", "permanent, 61 000", "permanent, 61000", "3.100 al mese", "61 all'anno", "61 mila annui",
-        "aylık 3100", "yıllık 61 bin", "61 bin yıllık", "3100/ay", "61,000 TRY", "3 100 mensili"]
+        "aylık 3100", "yıllık 61 bin", "61 bin yıllık", "3100/ay", "61,000 TRY", "3 100 mensili",
+        # the currency against the number
+        "EUR61,000", "EUR61000", "CHF92000", "TL61000", "USD95", "95USD", "61kEUR", "61.000EUR", "€1950",
+        # a figure that could be a year
+        "2000 net", "net 2000", "2000 monthly", "permanent, 1950 net a month", "since 2021, 1950 net", "1950 aylık",
+        # by the day and by the hour
+        "430 al giorno", "95 all'ora", "günlük 430", "saatlik 95", "95/ora"]
 
 
 @pytest.mark.parametrize("value", PAID)
@@ -432,14 +438,32 @@ def test_an_identity_line_with_an_amount_is_in_no_call_but_an_interview(value, s
         assert "Porto" in text and "Contract" not in text
 
 
+@pytest.mark.parametrize("value", PAID)
+def test_an_amount_is_left_out_under_every_identity_label(value):
+    assert "Experience" not in identity_only(f"## WHO I AM\n[m002] Experience: {value} | alex-rivera:2026-10-16\n")
+
+
+@pytest.mark.parametrize("label", ["Contract", "Current job"])
+@pytest.mark.parametrize("value", ["permanent, 2000", "permanent, 1950-2050", "permanent, 430", "up to 95"])
+def test_a_bare_number_in_the_contract_or_the_job_is_left_out(label, value):
+    assert label not in identity_only(f"## WHO I AM\n[m002] {label}: {value} | alex-rivera:2026-10-16\n")
+
+
+@pytest.mark.parametrize("value", ["permanent since 04/2023", "permanent since 2023", "since March 2023", "from 2023-04-01", "2023'ten beri", "Level 3 engineer, B2B",
+                                   ".NET engineer since 2018"])
+def test_a_date_in_the_contract_or_the_job_stays(value):
+    for label in ("Contract", "Current job"):
+        assert value in identity_only(f"## WHO I AM\n[m002] {label}: {value} | alex-rivera:2026-10-16\n")
+
+
 @pytest.mark.parametrize("value", ["8 years, since 2018", "8 yıllık deneyim", "12 aylık sözleşme", "BSc, 108/110, 2014-2018", "Portuguese native, English C1", "12",
-                                   "permanent since 04/2023", "41 countries"])
+                                   "permanent since 04/2023", "41 countries", "MSc 2016", ".NET since 2018"])
 def test_an_identity_line_without_an_amount_stays(value):
     core = f"## WHO I AM\n[m002] Experience: {value} | alex-rivera:2026-10-16\n"
     assert value in identity_only(core) and value in without_wishes(core)
 
 
-@pytest.mark.parametrize("line", ["3.100 euro al mese", "61.000 all'anno", "61 mila annui", "aylık 3.100 euro", "yıllık 61 bin", "Contratto da 61k/anno"])
+@pytest.mark.parametrize("line", ["3.100 euro al mese", "61.000 all'anno", "61 mila annui", "aylık 3.100 euro", "yıllık 61 bin", "Contratto da 61k/anno", "EUR3100 al mese"])
 def test_pay_periods_in_italian_and_turkish_are_recognised(line):
     assert is_wish(line)
 
