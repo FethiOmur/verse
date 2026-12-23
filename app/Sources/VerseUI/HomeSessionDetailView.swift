@@ -327,22 +327,40 @@ struct HomeSessionDetailView: View {
         if sections.isEmpty, detail.questions.isEmpty {
             HomeEmptyState(symbol: "text.page", title: "Nothing here", text: "Nothing was written for this session.")
         }
-        ForEach(sections) { section in
+        ForEach(sections.filter(\.parts.isEmpty)) { section in
             Text(Self.heading(section.title)).font(VT.Font.title).foregroundStyle(ink.primary).padding(.top, section.id == sections.first?.id ? 0 : 4)
                 .accessibilityAddTraits(.isHeader)
-            if section.title == "Actions", !section.isParagraph {
-                HomeCappedList(section.items, cap: 8) { followRow($0) }
-            } else {
-                HomeCappedList(section.items, cap: section.isParagraph ? .max - 1 : 8) { line($0) }
-            }
+            items(of: section)
         }
         if !detail.questions.isEmpty {
             Text("Questions you got", bundle: .module).font(VT.Font.title).foregroundStyle(ink.primary).padding(.top, 4).accessibilityAddTraits(.isHeader)
             HomeCappedList(detail.questions, cap: 8) { line($0) }
         }
+        ForEach(sections.filter { !$0.parts.isEmpty }) { earlierRun($0) }
         // The brief this meeting had, collapsed (memory spec 5.3).
         if let memory, SessionBriefPlacement.showsDisclosure(session) {
             SessionBriefDisclosure(session: session, ownerName: settings.ownerName, env: memory)
+        }
+    }
+
+    @ViewBuilder private func items(of section: HomeSessionDetail.Section) -> some View {
+        if section.title == "Actions", !section.isParagraph {
+            HomeCappedList(section.items, cap: 8) { followRow($0) }
+        } else {
+            HomeCappedList(section.items, cap: section.isParagraph ? .max - 1 : 8) { line($0) }
+        }
+    }
+
+    /// The call was started more than once: what the start before the newest one left.
+    @ViewBuilder private func earlierRun(_ run: HomeSessionDetail.Section) -> some View {
+        HomeRowDivider(inset: 0).padding(.top, 6)
+        Text(run.earlierRunDate.map { L10n.tr("Earlier in this session · \(HomeFormat.day($0)) \($0.formatted(HomeFormat.time))") } ?? run.title)
+            .font(VT.Font.title).foregroundStyle(ink.primary).accessibilityAddTraits(.isHeader)
+        ForEach(run.parts) { part in
+            if part.title != "Summary" {
+                Text(Self.heading(part.title)).font(VT.Font.sectionLabel).foregroundStyle(ink.secondary).accessibilityAddTraits(.isHeader)
+            }
+            items(of: part)
         }
     }
 

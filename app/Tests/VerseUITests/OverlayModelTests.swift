@@ -267,7 +267,7 @@ final class OverlayModelTests: XCTestCase {
         let raw = "brain process timeout: Errno 60 at pipe.py"
         var events: [RunnerEvent] = [.ended(exitCode: 1), .ended(exitCode: 2)]
         for st in ["offline", "rate_limited", "credit_exhausted", "error"] { events.append(status(st, raw)) }
-        for reason in ["no_api_key", "invalid_api_key", "bad_session", "internal"] {
+        for reason in ["no_api_key", "invalid_api_key", "bad_session", "protocol_mismatch", "internal"] {
             events.append(.brain(obj(["type": "status", "state": "error", "message": raw, "reason": reason])))
         }
         for st in ["error", "restarting", "listen_failed"] { events.append(.status(state: st, message: raw)) }

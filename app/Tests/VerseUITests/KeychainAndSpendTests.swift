@@ -56,6 +56,27 @@ final class KeychainAndSpendTests: XCTestCase {
         return (p.terminationStatus, String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    func testSessionFoldersAndFilesArePrivate() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("verse-private-\(UUID().uuidString)", isDirectory: true)
+        let outside = fm.temporaryDirectory.appendingPathComponent("verse-outside-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root); try? fm.removeItem(at: outside) }
+        let session = root.appendingPathComponent("demo", isDirectory: true)
+        try fm.createDirectory(at: session, withIntermediateDirectories: true)
+        let file = session.appendingPathComponent("transcript.jsonl")
+        for u in [file, outside] {
+            try Data("x".utf8).write(to: u)
+            try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: u.path)
+        }
+        for u in [root, session] { try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: u.path) }
+        try fm.createSymbolicLink(at: session.appendingPathComponent("link"), withDestinationURL: outside)
+        SessionCatalog.makePrivate(root: root)
+        func mode(_ u: URL) -> Int? { (try? fm.attributesOfItem(atPath: u.path))?[.posixPermissions] as? Int }
+        XCTAssertEqual([mode(root), mode(session), mode(file)], [0o700, 0o700, 0o600])
+        XCTAssertEqual(mode(outside), 0o644, "a link's target is not ours")
+        SessionCatalog.makePrivate(root: root.appendingPathComponent("missing"))
+    }
+
     func testSpendLedger() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("verse-spend-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -69,6 +90,10 @@ final class KeychainAndSpendTests: XCTestCase {
         SpendLedger.record(sessionDir: b, startedAt: start.addingTimeInterval(10), costUSD: 0.005)
         SpendLedger.record(sessionDir: b, startedAt: Calendar.current.date(byAdding: .month, value: -2, to: now)!, costUSD: 5)
         XCTAssertEqual(SpendLedger.runs(sessionDir: a).count, 1)
+        XCTAssertNil(SpendLedger.runs(sessionDir: a).first?.run, "older records have none")
+        SpendLedger.record(sessionDir: a, startedAt: start, costUSD: 0.02, run: "1767000000.250")   // known once the call is heard
+        SpendLedger.record(sessionDir: a, startedAt: start, costUSD: 0.02)
+        XCTAssertEqual(SpendLedger.runs(sessionDir: a).map(\.run), ["1767000000.250"])
         XCTAssertEqual(SpendLedger.thisMonth(root: root, now: now), 0.025, accuracy: 1e-9)
     }
 }

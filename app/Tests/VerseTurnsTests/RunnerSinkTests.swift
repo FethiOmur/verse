@@ -239,8 +239,8 @@ final class RunnerSinkTests: XCTestCase {
         XCTAssertEqual(speakers, ["remote", "me"], "both speakers: \(lines)")
         for obj in objs {
             // The original keys are unchanged; `run_start` and `t_wall` (F1) and the assembly fields (`closed_by` always, `continues`
-            // when the turn goes on with an earlier one) are the only additions.
-            XCTAssertEqual(Set(obj.keys).subtracting(["continues"]),
+            // when the turn goes on with an earlier one, `lag_s` on remote turns) are the only additions.
+            XCTAssertEqual(Set(obj.keys).subtracting(["continues", "lag_s"]),
                            ["turn_id", "speaker", "text", "addressee", "kind", "t_audio_end", "lang", "run_start", "t_wall", "closed_by"])
             guard case .number(let runStart)? = obj["run_start"], case .number(let tWall)? = obj["t_wall"], case .number(let end)? = obj["t_audio_end"] else {
                 XCTFail("run_start, t_wall and t_audio_end are numbers: \(obj)"); continue
@@ -253,8 +253,8 @@ final class RunnerSinkTests: XCTestCase {
         XCTAssertEqual(starts.count, 1, "one run, one run_start")
         XCTAssertTrue(objs.contains { ($0[string: "text"] ?? "").lowercased().contains("background") })
         let after = Set(try FileManager.default.contentsOfDirectory(atPath: session.dir.path))
-        // The brain writes its final summary.md at stop (F2) and its text-only decision log events.jsonl; the runner adds only the transcript.
-        XCTAssertTrue(after.subtracting(before).isSubset(of: ["transcript.jsonl", "summary.md", "events.jsonl"]), "new files: \(after.subtracting(before))")
+        // The brain writes its final summary.md at stop (F2), the run's own copy of it, and its text-only logs events.jsonl and calls.jsonl; the runner adds only the transcript.
+        XCTAssertTrue(after.subtracting(before).isSubset(of: ["transcript.jsonl", "summary.md", "events.jsonl", "calls.jsonl"] + (starts.first.map { ["summary-\(RunKey.of($0)).md"] } ?? [])), "new files: \(after.subtracting(before))")
         let audioExt: Set<String> = ["wav", "caf", "aif", "aiff", "m4a", "mp3", "flac", "pcm"]
         XCTAssertFalse(after.contains { audioExt.contains(($0 as NSString).pathExtension.lowercased()) })
     }
@@ -280,7 +280,7 @@ struct CrashingBrain {
         while IFS= read -r line; do
           echo "$n $line" >> "$D/stdin.log"
           case "$line" in
-            *'"type":"start"'*) echo '{"type":"status","state":"ready","message":""}' ;;
+            *'"type":"start"'*) echo '{"type":"status","state":"ready","message":"","protocol":1}' ;;
             *'"type":"turn"'*) exit 1 ;;
             *'"action":"stop"'*) sleep \(stopSeconds); echo ok > "$D/merged"; exit 0 ;;
           esac

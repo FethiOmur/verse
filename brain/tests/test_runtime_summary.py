@@ -7,6 +7,7 @@ import asyncio
 import json
 import time
 
+import pytest
 from test_runtime_helpers import (DEEP_OK, FAST_OK, exchange, final_calls, lines_script, make, partial, rolling_calls,
                                   run, session_copy, settle, start, turn)
 
@@ -15,7 +16,7 @@ from verse_brain.runtime.fake import Script
 from verse_brain.runtime.prompt import bp2_index
 from verse_brain.models import HAIKU, SONNET_5_5 as SONNET
 from verse_brain.runtime.settings import route_params, tuple_of
-from verse_brain.runtime.summary import Running, norm, parse_line, render_markdown
+from verse_brain.runtime.summary import Running, norm, parse_line, render_markdown, write_run
 from verse_brain.runtime.transport import BadRequest
 
 R1 = ("DECISION: We ship the pilot on Friday\nACTION: Tomas — send the deck by Monday\n"
@@ -437,3 +438,91 @@ def test_no_cap_by_default(tmp_path):
         await settle(b)
         return b.halted
     assert not asyncio.run(go())
+
+
+# ---------------------------------------------------------------- several runs in one folder
+RUN_1, RUN_2, RUN_3 = "1767000000.250", "1767007200.000", "1767010800.500"
+SECOND = ("SUMMARY: They chose the depot in Turin.\nDECISION: Start in Turin\nACTION: Dana — book the room")
+
+
+async def _one_run(sess, run_key, final):
+    b, t, em = make(responder_for(final=final))
+    await b.handle({"type": "start", "session_dir": str(sess), "lang": "en", "run": run_key})
+    await b.warmed()
+    await exchange(b, 1)
+    await settle(b)
+    await b.handle({"type": "control", "action": "stop"})
+    return em.of("summary")[-1]
+
+
+def test_a_second_run_keeps_the_summary_of_the_first(tmp_path):
+    sess = session_copy(tmp_path)
+    run(_one_run(sess, RUN_1, FINAL))
+    alone = (sess / "summary.md").read_text()
+    assert alone == (sess / f"summary-{RUN_1}.md").read_text() and "Earlier run" not in alone    # one run: the file is what it always was
+    ev = run(_one_run(sess, RUN_2, SECOND))
+    assert ev["path"] == str(sess / "summary.md")
+    md = (sess / "summary.md").read_text()
+    assert (sess / f"summary-{RUN_1}.md").read_text() == alone
+    newest, earlier = md.split("## Earlier run, ")
+    assert newest.rstrip() == (sess / f"summary-{RUN_2}.md").read_text().rstrip()
+    assert earlier.startswith(time.strftime("%Y-%m-%d %H:%M", time.localtime(float(RUN_1))) + "\n")
+    assert "The team agreed to ship the pilot on Friday" in earlier and "### Actions\n\n- Tomas — send the deck by Monday" in earlier
+    # the readers cut the file at "## " and look sections up by name
+    heads = [ln for ln in md.splitlines() if ln.startswith("## ")]
+    assert len(heads) == len(set(heads)) and heads.count("## Actions") == 1
+    # a third run, and the same run written again (a restarted brain has the same key)
+    for _ in range(2):
+        run(_one_run(sess, RUN_3, "SUMMARY: Goodbyes."))
+    md = (sess / "summary.md").read_text()
+    assert md.count("## Earlier run, ") == 2 and md.index("Goodbyes") < md.index("Turin") < md.index("ship the pilot on Friday")
+    assert sorted(p.name for p in sess.glob("summary*")) == sorted(["summary.md", *(f"summary-{r}.md" for r in (RUN_1, RUN_2, RUN_3))])
+
+
+def test_a_summary_without_a_file_of_its_own_is_copied_aside_first(tmp_path):
+    """Folders of older releases, and one that an older release wrote into after a way back."""
+    old = render_markdown(Running(actions=["Dana — call the depot"]), text="An old call.", meta={"turns": 9}, note=None)
+    old = old.replace(time.strftime("generated %Y-%m-%d"), "generated 2026-10-02")
+    write_private = lambda name, text: (tmp_path / name).write_text(text)      # noqa: E731
+    write_private("summary.md", old)
+    new = render_markdown(Running(), text="A new call.", meta={"turns": 2}, note=None)
+    for text in ("draft", "A new call."):         # the draft, then the merge of the same run
+        write_run(tmp_path, RUN_1, new.replace("A new call.", text))
+    assert (tmp_path / f"summary-before-{RUN_1}.md").read_text() == old
+    md = (tmp_path / "summary.md").read_text()
+    assert md.startswith(new.rstrip()) and "\n## Earlier run, 2026-10-02 " in md and "- Dana — call the depot" in md
+    # the older release again: it knows no runs and overwrites the file
+    write_private("summary.md", old.replace("An old call.", "After the way back."))
+    write_run(tmp_path, RUN_2, new)
+    md = (tmp_path / "summary.md").read_text()
+    assert md.index("After the way back.") < md.index("### Actions") and "An old call." in md
+    assert md.count("## Earlier run, ") == 3
+    heads = [ln for ln in md.splitlines() if ln.startswith("## ")]
+    assert len(heads) == len(set(heads)), heads           # two of them are from the same minute
+    assert not list(tmp_path.glob("summary-draft*")) and len(list(tmp_path.glob("summary-before-*"))) == 2
+
+
+def test_an_earlier_run_that_says_nothing_gets_no_section(tmp_path):
+    empty = render_markdown(Running(), text="", meta={"follow": {"diverged": 3}}, note="final merge pending")
+    write_run(tmp_path, RUN_1, empty)
+    write_run(tmp_path, RUN_2, "# Meeting summary\n\n## Summary\n\nTalk.\n")
+    assert (tmp_path / "summary.md").read_text() == "# Meeting summary\n\n## Summary\n\nTalk.\n"
+
+
+def test_the_old_summary_stays_when_it_cannot_be_copied(tmp_path):
+    (tmp_path / "summary.md").write_text("# Meeting summary\n\n## Summary\n\nKeep me.\n")
+    tmp_path.chmod(0o500)
+    try:
+        with pytest.raises(OSError):
+            write_run(tmp_path, RUN_1, "# Meeting summary\n")
+    finally:
+        tmp_path.chmod(0o700)
+    assert "Keep me." in (tmp_path / "summary.md").read_text()
+
+
+def test_summary_files_are_private(tmp_path):
+    (tmp_path / "summary.md").write_text("old")
+    (tmp_path / "summary.md").chmod(0o644)
+    write_run(tmp_path, RUN_1, "# Meeting summary\n")
+    assert {p.name: p.stat().st_mode & 0o777 for p in tmp_path.iterdir()} == {
+        n: 0o600 for n in ("summary.md", f"summary-{RUN_1}.md", f"summary-before-{RUN_1}.md")}

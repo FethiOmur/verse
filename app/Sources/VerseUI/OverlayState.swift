@@ -1035,6 +1035,8 @@ public struct OverlayReducer: Sendable {
             return .error(L10n.tr("The Anthropic API key was not accepted. Check it in Settings, then start again."), wing: L10n.tr("Key rejected"))
         case "bad_session"?:
             return .error(L10n.tr("The files of this session cannot be read. Prepare it again, or start unprepared."))
+        case VerseRunner.protocolMismatch?:
+            return .error(L10n.tr("Verse and its answer engine are different versions. Install Verse again."), wing: L10n.tr("Versions differ"))
         case answersOffReason?:
             return .error(L10n.tr("Answers are off for the rest of this call. The transcript goes on."), wing: L10n.tr("Answers are off"))
         default:
@@ -1090,7 +1092,7 @@ public struct OverlayReducer: Sendable {
             switch reason {
             case "no_api_key"?, "invalid_api_key"?: state.start?.readiness.answers = .off(.key)
             case "no_credit"?: state.start?.readiness.answers = .off(.credit)
-            case Self.answersOffReason?: state.start?.readiness.answers = .off(.other)
+            case Self.answersOffReason?, VerseRunner.protocolMismatch?: state.start?.readiness.answers = .off(.other)
             default: break
             }
             // A brain error in a running call (one failed request, an internal error) goes away with the next card that has
@@ -1186,7 +1188,7 @@ public struct OverlayReducer: Sendable {
     }
 
     /// `reason`s of a brain `status error` that are not about one call (brain/verse_brain/runtime/engine.py).
-    static let lastingErrorReasons: Set<String> = ["no_api_key", "invalid_api_key", "no_credit", "bad_session", answersOffReason]
+    static let lastingErrorReasons: Set<String> = ["no_api_key", "invalid_api_key", "no_credit", "bad_session", VerseRunner.protocolMismatch, answersOffReason]
 
     /// A new card with content proves the brain answers again: a per-call error and the rate-limit chip go (review H6; the
     /// brain never sends the `ready` that would clear `rate_limited`).

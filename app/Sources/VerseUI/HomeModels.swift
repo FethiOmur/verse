@@ -310,7 +310,17 @@ struct HomeSessionDetail: Equatable, Sendable {
         var title: String
         var items: [String]
         var isParagraph: Bool
+        /// What an earlier run of the session left: its own sections. Empty for every other section, which has items instead.
+        var parts: [Section] = []
         var id: String { title }
+
+        /// When the earlier run was: "2026-12-23 14:30" of its title.
+        var earlierRunDate: Date? {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "yyyy-MM-dd HH:mm"
+            return parts.isEmpty ? nil : f.date(from: String(title.dropFirst(HomeSessionDetail.earlierRun.count).prefix(16)))
+        }
     }
 
     var sections: [Section] = []
@@ -318,31 +328,46 @@ struct HomeSessionDetail: Equatable, Sendable {
     var questions: [String] = []
 
     /// `summary.md` has `## Heading` sections of paragraphs and `- ` bullets, after a `_generated …_` line and a
-    /// `> DRAFT` note that are not content.
+    /// `> DRAFT` note that are not content. The runs before the newest one follow as `## Earlier run, <date time>`, their own headings one
+    /// level down (`brain/verse_brain/runtime/summary.py`).
     static func parseSummary(_ text: String) -> [Section] {
-        var out: [Section] = []
-        var title: String?
-        var items: [String] = []
-        var paragraph = false
-        func flush() {
-            if let t = title, !items.isEmpty { out.append(Section(title: t, items: items, isParagraph: paragraph)) }
-            items = []
-            paragraph = false
+        cut(text.split(separator: "\n", omittingEmptySubsequences: true).map { $0.trimmingCharacters(in: .whitespaces) }, at: "## ").compactMap { title, lines in
+            guard let title else { return nil }
+            guard title.hasPrefix(earlierRun) else { return section(title, lines) }
+            let parts = cut(lines, at: "### ").compactMap { section($0.title ?? "Summary", $0.lines) }
+            return parts.isEmpty ? nil : Section(title: title, items: [], isParagraph: false, parts: parts)
         }
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("## ") { flush(); title = String(line.dropFirst(3)); continue }
-            guard title != nil, !line.hasPrefix(">"), !line.hasPrefix("_generated") else { continue }
+    }
+
+    /// The items of the section `title` in every run of the session, the newest run first, each once.
+    static func items(_ title: String, in sections: [Section]) -> [String] {
+        var seen = Set<String>()
+        return (sections + sections.flatMap(\.parts)).filter { $0.title == title }.flatMap(\.items).filter { seen.insert($0).inserted }
+    }
+
+    fileprivate static let earlierRun = "Earlier run, "
+
+    /// The lines under each heading that begins with `mark`; the first entry has what comes before them, without a title.
+    private static func cut(_ lines: [String], at mark: String) -> [(title: String?, lines: [String])] {
+        var out: [(title: String?, lines: [String])] = [(nil, [])]
+        for line in lines {
+            if line.hasPrefix(mark) { out.append((String(line.dropFirst(mark.count)), [])) } else { out[out.count - 1].lines.append(line) }
+        }
+        return out
+    }
+
+    private static func section(_ title: String, _ lines: [String]) -> Section? {
+        var out = Section(title: title, items: [], isParagraph: false)
+        for line in lines where !line.hasPrefix(">") && !line.hasPrefix("_generated") {
             if line.hasPrefix("- ") {
                 let item = String(line.dropFirst(2))
-                if item != "(none)", !items.contains(item) { items.append(item) }
+                if item != "(none)", !out.items.contains(item) { out.items.append(item) }
             } else {
-                paragraph = true
-                items.append(line)
+                out.isParagraph = true
+                out.items.append(line)
             }
         }
-        flush()
-        return out
+        return out.items.isEmpty ? nil : out
     }
 
     static func questions(transcript url: URL) -> [String] {

@@ -84,7 +84,8 @@ class Transport(Protocol):
     async def open_stream(self, route: str, request: dict, lane: int) -> CallStream: ...
 
     async def create(self, route: str, request: dict, lane: int) -> tuple[dict, dict, str | None]:
-        """Non-streaming call (pre-warm / keep-alive with max_tokens 0). Returns (usage, headers, stop_reason)."""
+        """Non-streaming call (pre-warm / keep-alive with max_tokens 0). Returns (usage, headers, stop_reason); `headers["api_route"]` is
+        the route that answered."""
         ...
 
     async def ping(self, model: str, lane: int) -> dict: ...
@@ -380,7 +381,7 @@ class AnthropicTransport:
             msg = await raw.parse()
         except Exception as e:  # noqa: BLE001
             raise map_sdk_error(e) from None
-        return _int_usage(msg.usage), pick_headers(raw.headers), msg.stop_reason
+        return _int_usage(msg.usage), {**pick_headers(raw.headers), "api_route": target}, msg.stop_reason
 
     async def create(self, route: str, request: dict, lane: int) -> tuple[dict, dict, str | None]:
         from ..apiroute import call_routed

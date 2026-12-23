@@ -270,8 +270,65 @@ public struct HistoryTurn: Sendable, Equatable {
     }
 }
 
+/// The key of one recording: `run_start` of its transcript lines (Unix seconds) with three decimals, as a string. Every line the brain logs
+/// about the call carries it as `run`; turn and card ids start again with every run.
+public enum RunKey {
+    public static func of(_ runStart: Double) -> String { String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), runStart) }
+}
+
+/// What became visible on the island (`shown`), for the session's event log: numbers and short names, never text.
+public struct ShownCard: Sendable, Equatable {
+    public enum Reason: String, Sendable {
+        /// A card or a new version of it, a card that had been held back, the card went away, a message took its place.
+        case new, released, closed, status
+    }
+
+    public var cardID: String
+    public var turnID: String
+    public var reason: Reason
+    public var words: Int
+    public var points: Int
+    public var bodyHeight: Double
+    public var msSinceTurnEnd: Int?
+    /// The owner is talking.
+    public var meActive: Bool
+    /// How many words of the SAY line he has said.
+    public var sayWordsSaid: Int
+    /// Since his reading last moved, and the line it is on (`say`, `point1`, ...); nil: he has not read this card.
+    public var msSinceRead: Int?
+    public var readingLine: String?
+
+    public init(cardID: String, turnID: String, reason: Reason, words: Int, points: Int, bodyHeight: Double, msSinceTurnEnd: Int? = nil,
+                meActive: Bool = false, sayWordsSaid: Int = 0, msSinceRead: Int? = nil, readingLine: String? = nil) {
+        self.cardID = cardID
+        self.turnID = turnID
+        self.reason = reason
+        self.words = words
+        self.points = points
+        self.bodyHeight = bodyHeight
+        self.msSinceTurnEnd = msSinceTurnEnd
+        self.meActive = meActive
+        self.sayWordsSaid = sayWordsSaid
+        self.msSinceRead = msSinceRead
+        self.readingLine = readingLine
+    }
+
+    var object: [String: Any] {
+        var o: [String: Any] = ["type": "shown", "card_id": cardID, "turn_id": turnID, "reason": reason.rawValue, "words": words, "points": points,
+                                "body_height": Text.ms(bodyHeight), "me_active": meActive, "say_words_said": sayWordsSaid]
+        if let msSinceTurnEnd { o["ms_since_turn_end"] = msSinceTurnEnd }
+        if let msSinceRead { o["ms_since_read"] = msSinceRead }
+        if let readingLine { o["reading_line"] = readingLine }
+        return o
+    }
+}
+
 /// The messages Swift sends to the brain that are not turn events.
 public enum BrainCommand: Sendable, Equatable {
+    /// The version of the messages between the app and the brain (`PROTOCOL` in runtime/protocol.py): `start` carries it, and a brain whose
+    /// `ready` names another one, or none, does not serve the call. Raised only when an older partner would misread a message.
+    public static let protocolNumber = 1
+
     /// `follow`: the brain may watch the owner's own speech and send follow cards (spec "follow my answer"). Always sent
     /// explicitly, so the brain never has to guess a default.
     ///
@@ -281,8 +338,14 @@ public enum BrainCommand: Sendable, Equatable {
     /// `langAuto` (AUTO language, owner decisions 7 and 8): the cards follow the call's dominant language, which starts at
     /// `langHint` (the session's prepared language) or else `lang`. Sent only when true (`"lang_auto": true`); `lang_hint` only
     /// with it and when it differs from `lang`.
+    ///
+    /// `run` (`RunKey`) is known only to a brain restarted in a call that is already heard; the first one is told with `run`.
     case start(sessionDir: String, lang: String, follow: Bool = false, mode: SessionMode? = nil, route: AudioRoute? = nil,
-               me: MeProfilePaths? = nil, roomAuto: RoomAuto? = nil, langAuto: Bool = false, langHint: String? = nil)
+               me: MeProfilePaths? = nil, roomAuto: RoomAuto? = nil, langAuto: Bool = false, langHint: String? = nil, run: String? = nil)
+    /// The call is heard from now on, and this is its key.
+    case run(String)
+    /// Something became visible on the island; the brain writes it to events.jsonl.
+    case shown(ShownCard)
     case stop
     case summarize
     /// Answer the latest remote/room turn now: the open partial, else the last final.
@@ -313,8 +376,9 @@ public enum BrainCommand: Sendable, Equatable {
     public func jsonLine() -> String {
         var obj: [String: Any]
         switch self {
-        case .start(let dir, let lang, let follow, let mode, let route, let me, let roomAuto, let langAuto, let langHint):
-            obj = ["type": "start", "session_dir": dir, "lang": lang, "follow": follow]
+        case .start(let dir, let lang, let follow, let mode, let route, let me, let roomAuto, let langAuto, let langHint, let run):
+            obj = ["type": "start", "session_dir": dir, "lang": lang, "follow": follow, "protocol": Self.protocolNumber]
+            if let run { obj["run"] = run }
             if langAuto {
                 obj["lang_auto"] = true
                 if let langHint, langHint != lang { obj["lang_hint"] = langHint }
@@ -323,6 +387,8 @@ public enum BrainCommand: Sendable, Equatable {
             if let route { obj["route"] = route.rawValue }
             if let me { obj["me"] = ["core": me.core, "library": me.library, "facts": me.facts] }
             if let roomAuto { obj["room_auto"] = roomAuto.rawValue }
+        case .run(let key): obj = ["type": "control", "action": "run", "run": key]
+        case .shown(let card): obj = card.object
         case .stop: obj = ["type": "control", "action": "stop"]
         case .summarize: obj = ["type": "control", "action": "summarize"]
         case .cardNow: obj = ["type": "control", "action": "card_now"]

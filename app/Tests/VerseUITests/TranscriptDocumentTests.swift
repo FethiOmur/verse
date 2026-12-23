@@ -1,4 +1,5 @@
 import Foundation
+import VerseTurns
 @testable import VerseUI
 import XCTest
 
@@ -214,6 +215,19 @@ final class TranscriptDocumentTests: XCTestCase {
         XCTAssertEqual(d.rows.compactMap(\.card).count, 4)
         // A turn with a card in a run whose ids are new.
         XCTAssertEqual(try XCTUnwrap(d.rows.first { $0.turnID == "r9" }).card?.tiers, ["S"])
+    }
+
+    /// Two starts seconds apart: the nearer row is the other run's. The key of the run decides; a log without one goes by time, as before.
+    func testACardThatNamesItsRunNeverLandsInAnotherOne() throws {
+        let a = 1_792_100_000.25, b = a + 20
+        let lines = [fwd(a, "r1", "remote", "Can you hear me?", 18), fwd(b, "r1", "remote", "What do you build?", 12)]
+        func card(_ run: String?) -> TranscriptDocument {
+            let e = SessionEvent(t: a + 19, ev: "card_done", turn: "r1", tier: "F", id: "f1", say: "A route planner.", run: run)
+            return TranscriptDocument(lines: lines, events: [e], ownerName: "Dana")
+        }
+        XCTAssertEqual(card(RunKey.of(b)).rows.map { $0.card != nil }, [false, true])
+        XCTAssertEqual(card(RunKey.of(a)).rows.map { $0.card != nil }, [true, false])
+        XCTAssertEqual(card(nil).rows.map { $0.card != nil }, [true, false])
     }
 
     func testANowCardGoesUnderTheLastRowBeforeIt() throws {

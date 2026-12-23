@@ -9,14 +9,21 @@ The rolling pass (Haiku, S/F tuple) and the final pass (Sonnet, D tuple) both an
     CONFLICT: <a fact said in the meeting that differs from the fact sheet>   (final pass only)
 
 `Running` keeps one list per kind and drops repeats by normalised text (case, punctuation and spacing ignored).
+
+A session folder can hold several runs (a call stopped and started again). Each writes its own `summary-<run>.md`, and `summary.md`, the file
+everybody reads, is put together from them (`write_run`): the newest run as always, each earlier one as a `## Earlier run, <date time>` section.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
+from pathlib import Path
+
+from .events import open_private
 
 KINDS = ("SUMMARY", "DECISION", "ACTION", "OPEN", "CONFLICT")
 MAX_ITEMS = 40  # per list: keeps the "already recorded" tail of the next pass bounded
@@ -137,3 +144,85 @@ def render_markdown(r: Running, *, text: str, meta: dict, note: str | None) -> s
                 f"- Follow my answer: {fol.get('diverged', 0)} divergences, {fol.get('refresh', 0)} refreshes, "
                 f"{fol.get('c_calls', 0)} follow calls (Haiku), {fol.get('covered', 0)} points struck through", ""]
     return "\n".join(out).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------- the files of a session's runs
+_RUN_FILE = re.compile(r"summary-(before-)?(\d+\.\d{3})\.md")
+_EARLIER = "## Earlier run, "
+_GENERATED = re.compile(r"^_generated (\d{4}-\d\d-\d\d \d\d:\d\d)", re.M)
+_EMPTY = ("- (none)", "(not available)", "")
+
+
+def write_run(folder: Path, run: str, md: str) -> Path:
+    """Writes `md`, the summary of run `run` (again: a draft first, then the merge), and puts `summary.md` together. Returns the path of
+    `summary.md`. An OSError leaves the old `summary.md` as it was."""
+    path = folder / "summary.md"
+    _keep_unknown(folder, run)
+    _replace(folder / f"summary-{run}.md", md)
+    _replace(path, assemble(folder, run, md))
+    return path
+
+
+def assemble(folder: Path, run: str, md: str) -> str:
+    """`md`, then the other runs of the folder, newest first. With no other run it is `md` itself."""
+    out = [md.rstrip() + "\n"]
+    labels: dict[str, int] = {}
+    for _, before, key, text in sorted(_run_files(folder), reverse=True):
+        body = _condensed(text) if before or key != run else ""
+        if not body:
+            continue
+        stamp = _GENERATED.search(text) if before else None
+        label = stamp[1] if stamp else time.strftime("%Y-%m-%d %H:%M", time.localtime(float(key)))
+        labels[label] = labels.get(label, 0) + 1
+        out.append(f"{_EARLIER}{label}{f' ({labels[label]})' if labels[label] > 1 else ''}\n\n{body}\n")
+    return "\n".join(out)
+
+
+def _run_files(folder: Path) -> list[tuple[float, bool, str, str]]:
+    """(order, is a copy of an unknown summary, run key, text). Such a copy is older than the run that made it."""
+    out = []
+    for p in folder.glob("summary-*.md"):
+        if m := _RUN_FILE.fullmatch(p.name):
+            out.append((float(m[2]) - (0.0005 if m[1] else 0), bool(m[1]), m[2], p.read_text(encoding="utf-8", errors="replace")))
+    return out
+
+
+def _keep_unknown(folder: Path, run: str) -> None:
+    """A `summary.md` whose run left no file of its own (an older release wrote it, or he edited it) is copied aside first."""
+    try:
+        text = (folder / "summary.md").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return
+    newest = _newest(text)
+    if any(t.rstrip() == newest for _, before, _, t in _run_files(folder) if not before):
+        return
+    copy = folder / f"summary-before-{run}.md"
+    if not copy.exists():
+        _replace(copy, text)
+
+
+def _newest(text: str) -> str:
+    return text.split("\n" + _EARLIER, 1)[0].rstrip()
+
+
+def _condensed(text: str) -> str:
+    """The summary of an earlier run without its title, metrics and empty sections, its headings one level down: the readers cut
+    `summary.md` at `## `, and a second `## Actions` would pass for the newest one."""
+    top, *sections = re.split(r"^## ", _newest(text), flags=re.M)
+    out = []
+    for s in sections:
+        title, _, body = s.partition("\n")
+        body = body.strip()
+        if title.strip() == "Metrics" or body in _EMPTY:
+            continue
+        out.append(body if title.strip() == "Summary" else f"### {title.strip()}\n\n{body}")
+    if out:
+        out[:0] = [ln for ln in top.splitlines() if ln.startswith("> DRAFT")]
+    return "\n\n".join(out)
+
+
+def _replace(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    with open_private(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)

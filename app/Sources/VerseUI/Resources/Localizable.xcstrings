@@ -5055,6 +5055,22 @@
         }
       }
     },
+    "Earlier in this session · %@ %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prima, in questa sessione · %@ %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu oturumda daha önce · %@ %@"
+          }
+        }
+      }
+    },
     "Earlier meeting preps": {
       "localizations": {
         "it": {
@@ -5649,22 +5665,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hazırlıktan: %1$@ · %2$@"
-          }
-        }
-      }
-    },
-    "From the brain's per-call cost; each session's total is kept in its spend.json.": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dal costo per chiamata del cervello; il totale di ogni sessione è conservato nel suo spend.json."
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Beynin çağrı başına maliyetinden; her oturumun toplamı kendi spend.json dosyasında tutulur."
           }
         }
       }
@@ -6727,6 +6727,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "LinkedIn, Ashby, Greenhouse, Lever veya herhangi bir iş sayfası"
+          }
+        }
+      }
+    },
+    "List price, includes proxy calls: what you really pay can be less. Each session's total is kept in its spend.json.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prezzo di listino, incluse le chiamate tramite proxy: quello che paghi davvero può essere meno. Il totale di ogni sessione è nel suo spend.json."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Liste fiyatı, proxy çağrıları dahil: gerçekte ödediğin daha az olabilir. Her oturumun toplamı kendi spend.json dosyasında tutulur."
           }
         }
       }
@@ -14357,6 +14373,22 @@
         }
       }
     },
+    "Verse and its answer engine are different versions. Install Verse again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse e il suo motore delle risposte hanno versioni diverse. Installa di nuovo Verse."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse ile yanıt motorunun sürümleri farklı. Verse'ü yeniden kur."
+          }
+        }
+      }
+    },
     "Verse answers without it. Build it on the Me page.": {
       "localizations": {
         "it": {
@@ -14743,6 +14775,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Verse %2$@ içinde %1$@ yazdı"
+          }
+        }
+      }
+    },
+    "Versions differ": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Versioni diverse"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sürümler farklı"
           }
         }
       }

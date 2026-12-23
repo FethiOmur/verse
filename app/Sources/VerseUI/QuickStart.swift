@@ -234,7 +234,7 @@ public extension SessionCatalog {
     static func createAdhoc(now: Date, route: AudioRoute, lang: String, root: URL = SessionCatalog.root,
                             timeZone: TimeZone = .current) throws -> String {
         let fm = FileManager.default
-        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let base = adhocName(now: now, route: route, timeZone: timeZone)
         var name = base, n = 1
         while fm.fileExists(atPath: root.appendingPathComponent(name).path) {
@@ -242,7 +242,7 @@ public extension SessionCatalog {
             name = "\(base)-\(n)"
         }
         let dir = root.appendingPathComponent(name, isDirectory: true)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys, .prettyPrinted]
         try enc.encode(AdhocMeta(route: route, lang: lang))

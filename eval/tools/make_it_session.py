@@ -29,7 +29,7 @@ def main() -> int:
     if out.exists():
         raise SystemExit(f"{out} exists; choose a new folder")
     it = json.loads(IT.read_text(encoding="utf-8"))["bank"]
-    shutil.copytree(src, out, ignore=shutil.ignore_patterns("transcript.jsonl", "summary.md", "spend.json", "events.jsonl"))
+    shutil.copytree(src, out, ignore=shutil.ignore_patterns("transcript.jsonl", "summary*.md", "spend.json", "events.jsonl", "calls.jsonl"))
     rows = []
     for line in (src / "bank.jsonl").read_text(encoding="utf-8").splitlines():
         if not line.strip():

@@ -15,6 +15,7 @@ import pytest
 from verse_brain.memory import index as idx
 from verse_brain.memory.index import MemoryIndex, session_key
 from verse_brain.runtime.ask import Row, parse_rows
+from verse_brain.runtime.summary import write_run
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "memory" / "sessions"
 
@@ -166,6 +167,15 @@ def test_summary_prep_and_chat_chunks(index):
     # a "- (none)" section is not a chunk, and neither is the Metrics section
     put_fixture(index, "halden-pilot-review")
     assert [c.label for c in index.chunks_of("halden-pilot-review", "summary")] == ["Summary", "Decisions", "Actions"]
+
+
+def test_the_earlier_runs_of_a_summary_are_found_as_such(tmp_path):
+    """summary.md of a call that was started twice (runtime/summary.py): the first run's actions do not pass for the newest ones."""
+    write_run(tmp_path, "1767000000.250", "# Meeting summary\n\n## Summary\n\nThe crane fits.\n\n## Actions\n\n- Marta — order the crane\n")
+    write_run(tmp_path, "1767007200.000", "# Meeting summary\n\n## Summary\n\nGoodbyes.\n\n## Actions\n\n- (none)\n")
+    newest, earlier = idx.summary_chunks((tmp_path / "summary.md").read_text())
+    assert (newest.label, newest.text) == ("Summary", "Goodbyes.")
+    assert earlier.label.startswith("Earlier run, 20") and "The crane fits." in earlier.text and "- Marta — order the crane" in earlier.text
 
 
 def test_prepared_session_has_prep_chunks_only(index):

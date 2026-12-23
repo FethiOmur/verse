@@ -4,7 +4,7 @@
                                                                [--late 3.0] [--gap 60] [--no-log]
 
 Built only from what the session already recorded: `transcript.jsonl`, `events.jsonl` (runtime/events.py), `bank.jsonl`,
-`meta.json`, `spend.json`, `nudges.jsonl` and the app's log (`~/Library/Logs/Verse/verse.log` unless `--log` / `--no-log`). No
+`meta.json`, `spend.json`, `calls.jsonl`, `nudges.jsonl` and the app's log (`~/Library/Logs/Verse/verse.log` unless `--log` / `--no-log`). No
 model call, no network, nothing is written into the session folder. It writes `report.md` (plain language, most important first)
 and `report.json` (the same findings under stable keys, so a later tool can diff two calls) into `--out` (default: a
 `verse-report/<session>` folder under the system temp dir) and prints the Markdown (or, with `--json`, the JSON) to stdout.
@@ -42,6 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .events import clip
+from .trace import FILE as CALLS_FILE, by_role
 
 SCHEMA = 1
 LATE_S = 3.0             # turn end -> first card line on screen
@@ -67,7 +68,7 @@ KNOWN_EVENTS = {
     "start", "turn", "probe", "card", "card_done", "card_suppressed", "card_held", "card_released", "own_card", "bank_verdict",
     "point_dropped", "room_gate", "room_text", "card_now", "card_mark", "regenerate", "lang_dominant", "route", "history",
     "follow_state", "follow_embed_state", "follow_diverged", "call_dropped",
-    "nudge_gate", "nudge_judge", "nudge_fire", "nudge_retire",
+    "nudge_gate", "nudge_judge", "nudge_fire", "nudge_retire", "shown",
 }
 NORMAL_STATUS = {"warming", "ready", "restarting"}     # restarting is reported from the log's restart line itself
 HIGH_STATUS = {"error", "offline", "credit_exhausted"}
@@ -80,6 +81,7 @@ ROOM_MEETING_WHAT = ("a meeting app took the microphone after Start; the session
 ROOM_ANSWERS_NOTE = "on the room route these may be the owner's own sentences"
 _MEETING_DETECTED = re.compile(r"meeting detected in .* while a session runs")
 
+SPEND_PER_ROLE = "spend per role"
 BLIND_SPOTS = [
     {"signal": "first visible text of a card (metric stages fire / first_byte / first_delta / visible / done)",
      "effect": "time to card is measured to the first COMPLETE card line (`card` event), not to the first visible delta; "
@@ -106,9 +108,9 @@ BLIND_SPOTS = [
     {"signal": "call errors with their turn",
      "effect": "only from verse.log (`call <id> (<tier>) failed`), mapped to a turn when that call id left a card or probe event",
      "where": "engine.py Brain.on_call_error (log.warning only)"},
-    {"signal": "spend per tier",
-     "effect": "spend.json has one total per run; per-tier calls and cost cannot be split",
-     "where": "engine.py Brain.on_call_done (cost per call is computed there, never logged)"},
+    {"signal": SPEND_PER_ROLE,
+     "effect": "spend.json has one total per run; calls and cost cannot be split in a session without calls.jsonl",
+     "where": "calls.jsonl (runtime/trace.py), which newer sessions have"},
     {"signal": "bank hits as the app saw them (`bank_hit` event)",
      "effect": "a bank match is visible only through `own_card` (its opener went on screen) and `bank_verdict`",
      "where": "engine.py Brain._bank_hit_embed / bank hit handling (emitted to the app only)"},
@@ -1082,6 +1084,7 @@ def analyze(session_dir: str | Path, *, log_path: str | Path | None = None, late
     meta = read_json(sdir / "meta.json") or {}
     spend = read_json(sdir / "spend.json")
     ndefs, nd_bad, nd_present = read_nudge_defs(sdir / "nudges.jsonl")
+    calls, calls_bad, calls_present = read_jsonl(sdir / CALLS_FILE)
     f = Findings()
     unknown: Counter = Counter()
 
@@ -1184,7 +1187,7 @@ def analyze(session_dir: str | Path, *, log_path: str | Path | None = None, late
     n_med = len(problems) - n_high
     line = (f"PROBLEMS FOUND: {n_high} high, {n_med} medium" if problems else "OK: no problems found") + f" ({len(notes)} notes)"
     malformed = {k: v for k, v in (("events.jsonl", ev_bad), ("transcript.jsonl", tr_bad), ("bank.jsonl", bank_bad),
-                                   ("nudges.jsonl", nd_bad)) if v}
+                                   ("nudges.jsonl", nd_bad), (CALLS_FILE, calls_bad)) if v}
     return {
         "schema": SCHEMA,
         "session": name,
@@ -1208,7 +1211,7 @@ def analyze(session_dir: str | Path, *, log_path: str | Path | None = None, late
                                "n": len(all_lat)},
             "spend_usd": round(spend_total, 4) if spend_total is not None else None,
             "budget_usd": budget,
-            "spend_per_tier": None,
+            "spend_per_role": by_role(calls) if calls_present else None,
             "long_turns_no_tier": dmg_sum["long_turns_no_tier"],
             "cards_replaced_fast": dmg_sum["cards_replaced_fast"],
             "chains_with_fast_replacement": dmg_sum["chains_with_fast_replacement"],
@@ -1225,7 +1228,7 @@ def analyze(session_dir: str | Path, *, log_path: str | Path | None = None, late
         "log": log_info,
         "inputs": {"events.jsonl": ev_present, "transcript.jsonl": tr_present, "nudges.jsonl": nd_present,
                    "meta.json": bool(meta), "spend.json": spend is not None, "bank_entries": len(bank)},
-        "blind_spots": BLIND_SPOTS,
+        "blind_spots": [b for b in BLIND_SPOTS if not (calls_present and b["signal"] == SPEND_PER_ROLE)],
         "not_understood": {"event_types": dict(sorted(unknown.items())), "malformed_lines": malformed},
         "internal_errors": internal,
     }
@@ -1618,9 +1621,12 @@ def render_markdown(rep: dict) -> str:
     if tot["spend_usd"] is not None:
         b = f" of a ${tot['budget_usd']:.2f} budget per run" if tot["budget_usd"] else ""
         per = ", ".join(f"run {r['index']} ${r['spend_usd']:.2f}" for r in rep["runs"] if r.get("spend_usd") is not None)
-        L.append(f"- Spend: ${tot['spend_usd']:.2f}{b}" + (f" ({per})" if per else "") + "; per tier: not recorded")
+        L.append(f"- Spend: ${tot['spend_usd']:.2f}{b}" + (f" ({per})" if per else "") + " at list price, proxy calls included")
     else:
         L.append("- Spend: no spend.json")
+    if tot["spend_per_role"]:
+        L.append("- Spend by role and route: " + ", ".join(f"{e['role']} ({e['route']}) ${e['cost_usd']:.4f} in {e['calls']} calls"
+                                                          for e in tot["spend_per_role"]))
     L.append("")
 
     L.append("## How to reproduce")

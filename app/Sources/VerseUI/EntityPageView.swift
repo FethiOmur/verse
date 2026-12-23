@@ -38,7 +38,7 @@ struct EntityFiles: Equatable, Sendable {
 
     /// The `Actions` items of a summary's text.
     static func actions(_ summary: String) -> [String] {
-        HomeSessionDetail.parseSummary(summary).first { $0.title == "Actions" }?.items ?? []
+        HomeSessionDetail.items("Actions", in: HomeSessionDetail.parseSummary(summary))
     }
 
     /// Reads the summaries and brief files of `sessions` (newest first). Follow-ups are taken from the newest `followLimit` meetings.

@@ -82,7 +82,7 @@ from ..models import ROLES, model_of, models_in_use, rounded, spend_usd
 from ..prep.model import Usage
 from .embed import (PREFIX, Embedder, EmbedPath, EmbedUnavailable, Job, MatchState, Result, Scores, gate_failed, gates_ok,
                     question_anchors, question_clause, question_heads, step)
-from .events import CARD_CHARS, CARD_FULL_CHARS, EventLog, clip
+from .events import CARD_CHARS, CARD_FULL_CHARS, EventLog, clip, run_key
 from .follow import (Covered, Diverged, Ended, FollowMachine, NeedEmbed, Refresh, clean_line, score_matrix)
 from .lines import LineAssembler
 from .own import OwnSpeech
@@ -95,11 +95,12 @@ from .prompt import (WARMUP_TAIL, Turn, bank_check, build_request, card_now_tail
                      files_block, final_tail, follow_tail, nudge_tail, rolling_tail, statement_tail)
 from .nudges import Evaluation, NudgeTracker, load as load_nudges
 from .lang import DominantLanguage
-from .protocol import (LANGS, MARKS, REMOTE_SPEAKERS, Emitter, Session, history_turns, load_session, msg_lang, notes_title, turn_closed_by,
-                       turn_continues, turn_kind)
+from .protocol import (LANGS, MARKS, PROTOCOL, RELEASE, REMOTE_SPEAKERS, Emitter, Session, history_turns, load_session, msg_lang, notes_title,
+                       shown_fields, turn_closed_by, turn_continues, turn_kind)
 from .ratelimit import ModelLimiter
 from .settings import Config, route_params, warm_route
-from .summary import Running, parse_lines, render_markdown
+from .summary import Running, parse_lines, render_markdown, write_run
+from .trace import CallTrace
 from .transport import (AuthFailed, BadRequest, CreditExhausted, Offline, Overloaded, RateLimited, Transport,
                         TransportError)
 
@@ -112,6 +113,7 @@ NO_CONNECTION = "no_connection"      # state offline: the API cannot be reached 
 NO_API_KEY = "no_api_key"            # state error: no key in the Keychain (runtime/__main__.py, before any call)
 INVALID_API_KEY = "invalid_api_key"  # state error: the API answered 401/403
 NO_CREDIT = "no_credit"              # state credit_exhausted: billing error / 402
+PROTOCOL_MISMATCH = "protocol_mismatch"  # state error: the app speaks another version of the protocol (fatal at start)
 BAD_SESSION = "bad_session"          # state error: the session folder given in `start` cannot be read (fatal at start)
 INTERNAL = "internal"                # state error: a message handler raised; the brain logged it and goes on (runtime/__main__.py)
 # Only these make Swift give up at start (app/Sources/VerseTurns/VerseRunner.swift `fatalAtStart`). A transient API error during
@@ -446,6 +448,12 @@ class Call:
         self.held_say: str | None = None
         self.held_points: list[str] = []
         self.stop_reason: str | None = None
+        self.dropped_reason: str | None = None
+        self.api_route: str | None = None     # "direct" | "proxy" | "fallback": who answered
+        self.output: list[str] = []           # every text chunk as it came, for calls.jsonl
+        self.t0: float | None = None          # the first request went out (time.time()); None: cancelled before that
+        self.t_end: float | None = None
+        self.traced = False
         self.usage: dict = {}
         self.error: TransportError | None = None
         self.hedged = False
@@ -494,6 +502,8 @@ class Call:
         for ev in buf:
             self._out(ev)
         self.brain.on_card_released(self)
+        if self.done.is_set():
+            self.brain.trace_call(self)
 
     def discard(self, reason: str = "superseded") -> None:
         if self.discarded:
@@ -503,7 +513,10 @@ class Call:
             self.brain._ev("call_dropped", turn=self.turn_id, tier=self.tier, id=self.id, reason=reason,
                            buffered=self.buffered or None, running=not self.done.is_set() or None)
         self.discarded = True
+        self.dropped_reason = reason
         self.buffer.clear()
+        if self.done.is_set():
+            self.brain.trace_call(self)
         if self.task is not None and not self.task.done():
             self.task.cancel()
             # A task cancelled before its first step never enters `run()`, so its `finally` never sets these: whoever
@@ -636,6 +649,7 @@ class Call:
                 self.first_text_seen = True
                 self._stage("first_delta")
                 self.brain.on_first_text(self)
+            self.output.append(ev.text)
             self.lines.feed(ev.text)
         elif ev.kind == "stop":
             self.usage.update(ev.usage)
@@ -645,6 +659,7 @@ class Call:
     # ---- run
     async def run(self) -> None:
         b = self.brain
+        self.t0 = time.time()
         try:
             while True:
                 try:
@@ -671,10 +686,14 @@ class Call:
                     raise
         except asyncio.CancelledError:
             self.discarded = True
+            self.dropped_reason = self.dropped_reason or "cancelled"
         except TransportError as e:
             self.error = e
             b.on_call_error(self, e)
         finally:
+            self.t_end = time.time()
+            if self.discarded or self.error is not None or not self.buffered:
+                b.trace_call(self)     # a finished call that is held back gets its line when it is shown or dropped
             self.bank_known.set()  # waiters re-check bank_id; a call without a BANK line must not stall D
             self.kind_known.set()  # ...and a probe that failed or never wrote KIND must not stall its decider
             self.done.set()        # before on_call_done: its follow-ups (next summary pass) must see this call as over
@@ -814,6 +833,8 @@ class Brain:
         self._own = OwnSpeech(self.config.own, clock=lambda: self._clock())   # room route: the card on screen, to tell the owner's own reading of it from the room
         self._own_turns: dict[str, str] = {}     # room turn id -> its last label "me" | "split" | "room" (a turn keeps its label unless its text stops lining up)
         self.events = EventLog(None)             # events.jsonl of the session folder (runtime/events.py)
+        self.trace = CallTrace(None)             # calls.jsonl (runtime/trace.py)
+        self._t_start = time.time()
         self._held: TurnState | None = None      # room route: the card held back while he reads the one on screen (at most one: the newest)
         self._held_task: asyncio.Task | None = None
         self._logged_cards: set[str] = set()
@@ -882,6 +903,29 @@ class Brain:
     def _ev(self, ev: str, **fields) -> None:
         self.events.write(ev, **fields)
 
+    def _set_run(self, run: object) -> None:
+        """The key of this run (runtime/events.py `run_key`), from Swift."""
+        if key := run_key(run):
+            self.events.run = key
+            self.trace.set_run(key)
+
+    def _run(self) -> str:
+        """The key of this run. A caller that never names one (tools, tests) gets the time the brain was started."""
+        if self.events.run is None:
+            self._set_run(f"{self._t_start:.3f}")
+        return self.events.run
+
+    def trace_call(self, call: Call) -> None:
+        """The one line of a request in calls.jsonl."""
+        if call.t0 is None or call.traced or self.session is None:
+            return
+        call.traced = True
+        try:
+            self._run()
+            self.trace.call(call, self.session.pack_for_model)
+        except Exception:  # noqa: BLE001 - `Call.run` still has to release whoever waits for the call
+            log.exception("call %s not traced", call.id)
+
     def _ts(self, turn_id: str) -> TurnState:
         st = self.ts.get(turn_id)
         if st is None:
@@ -943,13 +987,19 @@ class Brain:
         if s is not None and s.pack.strip():
             notes = {"title": "" if self.mode == "unprepared" else notes_title(s.path), "answers": len(s.bank)}
         return {"me": self.me.info() if self.me is not None else None, "call_type": self.call_type, "notes": notes,
-                "work_notes": bool(self.me is not None and self.me.work)}
+                "work_notes": bool(self.me is not None and self.me.work), "protocol": PROTOCOL, "release": RELEASE}
 
     # ------------------------------------------------------------------ dispatch
     async def handle(self, msg: dict) -> None:
         t = msg.get("type")
         if t == "start":
             await self.on_start(msg)
+            return
+        if t == "shown":           # these two only concern the logs: never queued behind the pre-warm
+            self._ev("shown", **shown_fields(msg))
+            return
+        if t == "control" and msg.get("action") == "run":
+            self._set_run(msg.get("run"))
             return
         if self._warm_queue is not None and not (t == "control" and msg.get("action") == "stop"):
             self._warm_queue.append(msg)      # handled in order once the pre-warm has ended (`_warm_up`)
@@ -1039,8 +1089,14 @@ class Brain:
         self.spend += cost or 0.0
         self.emitter.metric("", kind, time.time(), model=model, usage=usage, stop_reason=stop,
                             ms=round((time.time() - t0) * 1000, 1), cost_usd=rounded(cost))
+        self.trace.warm(kind, t0, time.time(), model=model, route=headers.get("api_route"), usage=usage_obj(usage), stop_reason=stop, cost=cost)
 
     async def on_start(self, msg: dict) -> None:
+        # A tool that names no version (scripts, replays) is taken as it is; the app always names one.
+        if msg.get("protocol") not in (None, PROTOCOL):
+            self._status("error", f"the app speaks protocol {msg['protocol']}, this brain {PROTOCOL} (release {RELEASE or 'none'})",
+                         reason=PROTOCOL_MISMATCH)
+            return
         try:
             self.session = load_session(msg["session_dir"])
         except (OSError, KeyError, ValueError) as e:
@@ -1065,7 +1121,12 @@ class Brain:
         self.route_kind = msg["route"] if msg.get("route") in ("meeting", "phone", "room") else "meeting"
         self.room_auto = "off" if msg.get("room_auto") == "off" else "questions"
         self.events.close()
-        self.events = EventLog(None if os.environ.get("VERSE_EVENTS") == "0" else self.session.path / "events.jsonl")
+        self.trace.close()
+        logs = None if os.environ.get("VERSE_EVENTS") == "0" else self.session.path
+        self.events = EventLog(logs and logs / "events.jsonl")
+        self.trace = CallTrace(logs and logs / "calls.jsonl")
+        self._t_start = time.time()
+        self._set_run(msg.get("run"))
         attach = getattr(self.transport, "set_event_sink", None)
         if callable(attach):
             attach(self._ev)     # API route changes (apiroute.py): api_route_fallback / api_route_primary
@@ -1655,6 +1716,7 @@ class Brain:
                         winner.append(lane)
                         call.winner_lane = lane
                         call.new_connection = getattr(stream, "new_connection", None)
+                        call.api_route = self._route_metrics(stream).get("api_route", "direct")
                         self.limiters[call.model].update_from_headers(getattr(stream, "headers", {}) or {})
                         call._stage("first_byte", lane=lane, new_connection=call.new_connection, **self._route_metrics(stream))
                         first.set()
@@ -3518,15 +3580,11 @@ class Brain:
                                                    "model": model_of("final" if note is None else "rolling"),
                                                    "follow": dict(self.follow_counts) if self.follow_on else None},
                              note=note)
-        path = self.session.path / "summary.md"
-        tmp = path.with_name(".summary.md.tmp")
         try:
-            tmp.write_text(md, encoding="utf-8")
-            os.replace(tmp, path)
+            return write_run(self.session.path, self._run(), md)
         except OSError as e:
             self._status("error", f"cannot write summary.md: {type(e).__name__}")
             return None
-        return path
 
     async def summarize(self, timeout: float | None = None) -> None:
         """Final merge (one call on the D prefix) into summary.md. Idempotent for an unchanged transcript."""
@@ -3619,4 +3677,11 @@ class Brain:
             if not t.done():
                 t.cancel()
         await asyncio.gather(*list(self.tasks), return_exceptions=True)
+        for c in self.calls:
+            if not c.traced and c.done.is_set():
+                c.dropped_reason = c.dropped_reason or "not_shown"     # finished, held back, and nothing ever asked for it
+                self.trace_call(c)
+        if self.session is not None:
+            self._run()
+        self.trace.close()
         await self.transport.aclose()

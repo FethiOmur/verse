@@ -52,6 +52,13 @@ enum HomeRenderSamples {
             var files = shortNotes(i + 1)
             files["meta.json"] = #"{"kind":"adhoc","lang":"en","mode":"unprepared","route":"\#(route)"}"#
             files["pack.md"] = ""
+            if i == 0 {
+                // The connection broke: the call was started twice.
+                files["summary.md"]! += "\n## Earlier run, \(formatter("yyyy-MM-dd HH:mm").string(from: when.addingTimeInterval(-2_400)))\n\n"
+                    + "Dana went through the import errors of the week one by one. Most of them come from the same supplier.\n\n"
+                    + "### Decisions\n\n- The old import stays until the end of the month\n\n"
+                    + "### Actions\n\n- Ask the supplier for a test file\n- Show the error list to support\n"
+            }
             try write(name, into: dir, date: when, files: files, spend: 0.17 + Double(i % 6) * 0.11)
         }
         return newest

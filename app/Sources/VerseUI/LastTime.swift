@@ -64,7 +64,7 @@ struct LastTime: Equatable, Sendable {
     private static func read(_ name: String, created: Date?, root: URL, owner: String) -> LastTime? {
         guard let text = try? String(contentsOf: summary(name, root: root), encoding: .utf8) else { return nil }
         let sections = HomeSessionDetail.parseSummary(text)
-        func items(_ title: String) -> [String] { sections.first { $0.title == title }?.items ?? [] }
+        func items(_ title: String) -> [String] { HomeSessionDetail.items(title, in: sections) }
         let actions = items("Actions"), dir = SessionCatalog.url(name, root: root)
         let when = callStart(dir) ?? created ?? SessionAutoSelect.createdAt(sessions: [name], root: root)[name] ?? .distantPast
         let last = LastTime(session: name, date: when, mine: actions.compactMap { mine($0, owner: owner) },

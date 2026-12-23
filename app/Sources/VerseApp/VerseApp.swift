@@ -294,6 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.bindPractice(sim)
         // Once, off the main thread, before any model load: removes compile bundles that killed runs left in the Core ML cache.
         E5BundleCacheCleaner.startOnce { FileLog.shared.write($0) }
+        Task.detached(priority: .utility) { SessionCatalog.makePrivate() }
         // SIGTERM / SIGINT (e.g. `kill`, Ctrl-C on a dev run): quit the normal way, which shuts the brain down.
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)

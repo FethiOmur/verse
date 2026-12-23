@@ -8,7 +8,7 @@ import XCTest
 struct ReplayBrain {
     let dir: URL
 
-    init(crashWord: String) throws {
+    init(crashWord: String, ready: String = #"{"type":"status","state":"ready","message":"","protocol":1}"#) throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("verse-replaybrain-\(UUID().uuidString)", isDirectory: true)
         let fm = FileManager.default
         try fm.createDirectory(at: dir.appendingPathComponent("verse_brain"), withIntermediateDirectories: true)
@@ -23,7 +23,7 @@ struct ReplayBrain {
           echo "$n $line" >> "$D/stdin.log"
           if [[ "$n" == 1 && "$line" == *'"type":"turn"'* && "$line" == *\(crashWord)* ]]; then exit 1; fi
           case "$line" in
-            *'"type":"start"'*) echo '{"type":"status","state":"ready","message":""}' ;;
+            *'"type":"start"'*) echo '\(ready)' ;;
             *'"action":"stop"'*) exit 0 ;;
           esac
         done
@@ -110,6 +110,39 @@ final class BrainLifecycleTests: XCTestCase {
         XCTAssertEqual(VerseRunner.replayPlan(history: hist, resend: other).before.count, 4, "a question not among them takes nothing out")
     }
 
+    // MARK: the version of the messages
+
+    /// A brain from before the number (or with another one) says `ready`: nobody may take it for ready, and the call does not start with it.
+    func testABrainOfAnotherVersionEndsTheStartWithItsOwnReason() async throws {
+        let fake = try ReplayBrain(crashWord: "\u{1}never\u{1}", ready: #"{"type":"status","state":"ready","message":""}"#)
+        defer { fake.delete() }
+        let session = try TempSession()
+        defer { session.delete() }
+        let rig = SwapRig()
+        rig.scripts["en|meeting"] = [.remote: SwapScenario.utterance("thanks for joining today everyone", from: 0.3)]
+        var o = RunOptions(sessionDir: session.dir)
+        o.listenEnvironment = rig.environment()
+        o.waitForBrainBeforeListening = true
+        o.brainDir = fake.dir
+        o.seconds = 10
+        let rec = SinkRecorder()
+        o.sink = rec.sink
+        let code = await VerseRunner(options: o).run()
+        XCTAssertEqual(code, 1)
+        let statuses = rec.all.compactMap { e -> [String: JSONValue]? in if case .brain(let b) = e, b.type == "status" { return b }; return nil }
+        XCTAssertEqual(statuses.map { $0[string: "state"] }, ["error"])
+        XCTAssertEqual(statuses.first?[string: "reason"], VerseRunner.protocolMismatch)
+        XCTAssertEqual(fake.invocations, 1, "another try would not help")
+        XCTAssertFalse(fake.stdin.contains { $0.obj.type == "turn" })
+    }
+
+    func testOnlyTheSameProtocolNumberFits() {
+        XCTAssertNil(VerseRunner.protocolError(ready: ["protocol": BrainCommand.protocolNumber]))
+        for other in [["protocol": BrainCommand.protocolNumber + 1, "release": "abc1234"], ["protocol": "1"], [:]] as [[String: Any]] {
+            XCTAssertEqual(VerseRunner.protocolError(ready: other)?["reason"] as? String, VerseRunner.protocolMismatch, "\(other)")
+        }
+    }
+
     // MARK: history replay: the real runner across a crash
 
     /// The first brain crashes on the remote question "… deadline …". While the restart waits out its backoff the owner answers
@@ -156,6 +189,14 @@ final class BrainLifecycleTests: XCTestCase {
 
         let second = fake.stdin.filter { $0.n == 2 }.map(\.obj)
         XCTAssertEqual(second.first?.type, "start")
+        // Both know which recording they belong to: the first is told when the call is heard, the second with its `start`.
+        let key = RunKey.of(try XCTUnwrap(transcript.first?[double: "run_start"]))
+        let first = fake.stdin.filter { $0.n == 1 }.map(\.obj)
+        XCTAssertNil(first.first?[string: "run"])
+        XCTAssertEqual(first.filter { $0[string: "action"] == "run" }.map { $0[string: "run"] }, [key])
+        XCTAssertLessThan(first.firstIndex { $0[string: "action"] == "run" } ?? .max, first.firstIndex { $0.type == "partial" } ?? .max)
+        XCTAssertEqual(second.first?[string: "run"], key)
+        XCTAssertFalse(second.contains { $0[string: "action"] == "run" }, "it knows already")
         let historyLines = second.enumerated().filter { $0.element.type == "history" }
         XCTAssertEqual(historyLines.count, 2, "before and after the re-sent question: \(second.map(\.type))")
         let liveTurns = second.enumerated().filter { $0.element.type == "turn" }

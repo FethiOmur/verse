@@ -1,5 +1,6 @@
 import Foundation
 import VerseAudio
+import VerseTurns
 
 // The Sessions page's transcript (spec 2.1): rows, timestamps, speakers and the cards that fired at that moment, built from the
 // session folder's `transcript.jsonl` and `events.jsonl`. This is the single source of truth for rows and stamps; Ask (F2b)
@@ -35,6 +36,8 @@ struct TranscriptRow: Identifiable, Equatable, Sendable {
     var speaker: TranscriptSpeaker
     var text: String
     var card: TranscriptCard?
+    /// `RunKey` of the row's recording; nil in older files.
+    var runKey: String?
 
     var stamp: String { TranscriptDocument.stamp(elapsed) }
 }
@@ -63,6 +66,8 @@ struct SessionEvent: Equatable, Sendable {
     var final: Bool?
     var label: String?
     var meWords: Int?
+    /// `RunKey` of the recording; nil in older files and in the first line of a call.
+    var run: String?
 }
 
 // MARK: - Document
@@ -112,6 +117,7 @@ struct TranscriptDocument: Equatable, Sendable {
             if let f = o["final"] as? Bool { e.final = f }
             e.label = o["label"] as? String
             if let n = number(o["me_words"]) { e.meWords = Int(n) }
+            e.run = o["run"] as? String
             return e
         }
     }
@@ -160,7 +166,8 @@ struct TranscriptDocument: Equatable, Sendable {
                 let elapsed = startElapsed + line.tAudioEnd
                 rows.append(TranscriptRow(id: "r\(k).\(n)", turnID: line.turnID, run: k, elapsed: elapsed,
                                           wall: allWall ? (line.tWall ?? run.wallStart.map { $0 + line.tAudioEnd }) : nil,
-                                          speaker: Self.speaker(line.speaker), text: line.text, card: nil))
+                                          speaker: Self.speaker(line.speaker), text: line.text, card: nil,
+                                          runKey: run.forwardStart.map(RunKey.of)))
             }
             let end = ordered.map(\.tAudioEnd).max() ?? 0
             cumulative = startElapsed + end
@@ -328,6 +335,7 @@ struct TranscriptDocument: Equatable, Sendable {
         var tier: String
         var say: String?
         var points: [String]
+        var run: String?
     }
 
     /// One card per turn, under the row it answered. `card_done` carries the whole card; an older log only has `card` (the first
@@ -343,10 +351,10 @@ struct TranscriptDocument: Equatable, Sendable {
             let tier = e.tier ?? "F"
             if e.ev == "card_done" {
                 guard e.say != nil || !e.points.isEmpty else { continue }
-                records.append(CardRecord(t: e.t, turn: turn, tier: tier, say: e.say, points: e.points))
+                records.append(CardRecord(t: e.t, turn: turn, tier: tier, say: e.say, points: e.points, run: e.run))
             } else if e.ev == "card", !(e.id.map(doneIDs.contains) ?? false), let text = e.text, !text.isEmpty {
                 records.append(CardRecord(t: e.t, turn: turn, tier: tier, say: e.kind == "point" ? nil : text,
-                                          points: e.kind == "point" ? [text] : []))
+                                          points: e.kind == "point" ? [text] : [], run: e.run))
             }
         }
         var perRow: [Int: [CardRecord]] = [:]
@@ -365,10 +373,10 @@ struct TranscriptDocument: Equatable, Sendable {
     }
 
     private static func target(for rec: CardRecord, in rows: [TranscriptRow]) -> Int? {
-        let same = rows.indices.filter { rows[$0].turnID == rec.turn }
+        let same = rows.indices.filter { rows[$0].turnID == rec.turn && (rec.run == nil || rows[$0].runKey == nil || rows[$0].runKey == rec.run) }
         if same.count == 1 { return same[0] }
         if same.count > 1 {
-            // The same id comes back in every run: the row nearest in wall time; a tie (the two halves of a split) takes the later.
+            // The same id comes back in every run, and an older log does not name its run: the row nearest in wall time; a tie (the two halves of a split) takes the later.
             var best = same[0]
             var bestGap = Double.infinity
             for i in same {

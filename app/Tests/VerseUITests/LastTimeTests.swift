@@ -48,6 +48,17 @@ final class LastTimeTests: XCTestCase {
         XCTAssertEqual(LastTime.find(for: "harbor-daily-2026-03-04", root: r, owner: "Dana")?.session, "harbor-daily-2026-03-01")
     }
 
+    /// The call was started again for a minute: what the longer start before it left is still open.
+    func testWhatAnEarlierRunLeftIsNotForgotten() throws {
+        let r = try root()
+        try session("harbor-daily-2026-03-01", in: r, created: "2026-03-01T08:00:00Z", summary:
+            "## Summary\n\nBye.\n\n## Actions\n\n- (none)\n\n## Earlier run, 2026-03-01 09:00\n\nLong.\n\n### Actions\n\n- Dana — call Omar\n\n### Open questions\n\n- Which depot?\n")
+        try session("harbor-daily-2026-03-02", in: r, created: "2026-03-02T08:00:00Z")
+        let last = LastTime.find(for: "harbor-daily-2026-03-02", root: r, owner: "Dana")
+        XCTAssertEqual(last?.mine, ["Call Omar"])
+        XCTAssertEqual(last?.open, ["Which depot?"])
+    }
+
     func testHisOwnActionsAreApartAndCountersStayOut() throws {
         let r = try root()
         try session("harbor-daily-2026-03-01", in: r, created: "2026-03-01T08:00:00Z", summary: """

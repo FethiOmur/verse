@@ -25,7 +25,7 @@ struct LifecycleBrain {
         let fm = FileManager.default
         try fm.createDirectory(at: dir.appendingPathComponent("verse_brain"), withIntermediateDirectories: true)
         try fm.createDirectory(at: dir.appendingPathComponent(".venv/bin"), withIntermediateDirectories: true)
-        let ready = #"echo '{"type":"status","state":"ready","message":""}'"#
+        let ready = #"echo '{"type":"status","state":"ready","message":"","protocol":1}'"#
         let start: String
         switch onStart {
         case .ready: start = ready
@@ -217,7 +217,8 @@ final class RunLifecycleTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 15)
         let heard = transcript(o.transcriptURL!).map(\.id)
         let lines = fake.lines(1)
-        XCTAssertEqual(lines.map(\.type), ["start", "history", "control"], "\(lines)")
+        XCTAssertEqual(lines.map(\.type), ["start", "control", "history", "control"], "\(lines)")
+        XCTAssertEqual(lines[1][string: "action"], "run")
         XCTAssertEqual(turnIDs(lines.first { $0.type == "history" }?["turns"]?.array), heard, "every finalized turn, in order")
         XCTAssertEqual(lines.last?[string: "action"], "stop")
         XCTAssertEqual(metrics(rec.all, "history_replay").first?[string: "reason"], "stop_while_warming")

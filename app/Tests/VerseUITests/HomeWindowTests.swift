@@ -49,6 +49,52 @@ final class HomeSessionParsingTests: XCTestCase {
         XCTAssertFalse(s[1].isParagraph)
     }
 
+    /// A call that was started twice: the newest run as always, the one before it as one section with its own parts.
+    func testParseSummaryOfASessionWithAnEarlierRun() throws {
+        let text = """
+        # Meeting summary
+
+        _generated 2026-12-02 11:40 · 8 finalized turns_
+
+        ## Summary
+
+        They said goodbye.
+
+        ## Actions
+
+        - Dana — send the notes
+
+        ## Earlier run, 2026-12-02 10:05
+
+        > DRAFT: final merge unavailable (offline); rolling notes only
+
+        The crane fits.
+
+        ### Decisions
+
+        - Start in Turin
+
+        ### Actions
+
+        - Dana — send the notes
+        - Omar — order the crane
+        """
+        let s = HomeSessionDetail.parseSummary(text)
+        XCTAssertEqual(s.map(\.title), ["Summary", "Actions", "Earlier run, 2026-12-02 10:05"])
+        XCTAssertEqual(s[1].items, ["Dana — send the notes"])
+        let earlier = s[2]
+        XCTAssertEqual(earlier.parts.map(\.title), ["Summary", "Decisions", "Actions"])
+        XCTAssertEqual(earlier.parts[0].items, ["The crane fits."])
+        XCTAssertEqual(earlier.items, [])
+        let when = try XCTUnwrap(earlier.earlierRunDate)
+        XCTAssertEqual(Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: when),
+                       DateComponents(year: 2026, month: 12, day: 2, hour: 10, minute: 5))
+        // What is still to do counts from every run, each item once.
+        XCTAssertEqual(HomeSessionDetail.items("Actions", in: s), ["Dana — send the notes", "Omar — order the crane"])
+        XCTAssertEqual(EntityFiles.actions(text), ["Dana — send the notes", "Omar — order the crane"])
+        XCTAssertEqual(EntityFiles.firstSentence(text), "They said goodbye.")
+    }
+
     func testQuestionsKeepTheLastTextOfATurnOnce() throws {
         let dir = try homeScratch()
         defer { try? FileManager.default.removeItem(at: dir) }

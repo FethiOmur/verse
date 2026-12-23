@@ -92,6 +92,8 @@ public final class VerseController: ObservableObject {
     private var runner: VerseRunner?
     private var runTask: Task<Void, Never>?
     private var runStartedAt = Date()
+    /// `RunKey` of the running call; nil until it is heard.
+    private var runKey: String?
     /// When the runner gave the brain up in this run (`answers_off`), and the status message it showed for it.
     private var answersOff: Date?
     private var runSessionDir: URL?
@@ -627,6 +629,7 @@ public final class VerseController: ObservableObject {
         runWasFake = fakeBrain
         runStartedAt = Date()
         sessionSpend = 0
+        runKey = nil
         answersOff = nil
         lastRunNote = nil
         self.route = route
@@ -1160,6 +1163,7 @@ public final class VerseController: ObservableObject {
         if case .brain(let o) = e, o.type == "status" { log("brain status \(o[string: "state"] ?? "") \(o[string: "message"] ?? "")") }
         if case .metric(let o) = e, o[string: "stage"] == "session_t0" {
             log(String(format: "listening after %.1f s", Date().timeIntervalSince(runStartedAt)))
+            runKey = o[double: "t"].map(RunKey.of)
         }
         if case .metric(let o) = e, o[string: "stage"] == VerseRunner.answersOffStage, answersOff == nil {
             answersOff = Date()
@@ -1196,10 +1200,10 @@ public final class VerseController: ObservableObject {
         // A rehearsal's real spend counts in the month under the prepared session, as its own kind (not a call run); its
         // temporary copy would take the record away with it.
         if let r = rehearsal {
-            SpendLedger.record(sessionDir: r.original, startedAt: runStartedAt, costUSD: sessionSpend, kind: RehearsalRun.spendKind)
+            SpendLedger.record(sessionDir: r.original, startedAt: runStartedAt, costUSD: sessionSpend, kind: RehearsalRun.spendKind, run: runKey)
             return
         }
-        SpendLedger.record(sessionDir: dir, startedAt: runStartedAt, costUSD: sessionSpend)
+        SpendLedger.record(sessionDir: dir, startedAt: runStartedAt, costUSD: sessionSpend, run: runKey)
     }
 
     /// The error panel's Retry: clears the message and starts again the way the failed run was started (review U4): the same

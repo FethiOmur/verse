@@ -267,7 +267,7 @@ public struct SettingsView: View {
                 HomeRowDivider()
                 HomeRow("This month", value: controller.monthSpend.formatted(Self.usd))
             }
-            HomeFootnote("From the brain's per-call cost; each session's total is kept in its spend.json.")
+            HomeFootnote("List price, includes proxy calls: what you really pay can be less. Each session's total is kept in its spend.json.")
 
             if testingOpened || Self.showsTesting(optionHeld: false, settings: settings, launchedFake: controller.fakeBrain) { testingSection }
     }

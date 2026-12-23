@@ -168,7 +168,8 @@ def run_live(session: Path, out: Path, word_ms: int, budget: float, fake: bool =
         shutil.copytree(session, work)
         before = _snapshot(work)
         res = _run_on(work, out, word_ms, budget, fake)
-        produced = [rel for rel, data in _snapshot(work).items() if before.get(rel) != data]
+        # calls.jsonl holds whole questions and answers: it goes with the temporary copy.
+        produced = [rel for rel, data in _snapshot(work).items() if before.get(rel) != data and rel != "calls.jsonl"]
         if produced:
             outputs.mkdir(parents=True, exist_ok=True)
             for rel in produced:

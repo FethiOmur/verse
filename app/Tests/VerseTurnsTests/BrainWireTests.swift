@@ -129,6 +129,28 @@ final class BrainWireTests: XCTestCase {
         XCTAssertEqual(read.trimmingCharacters(in: .whitespacesAndNewlines), "True")
     }
 
+    /// Both sides have the same protocol number, and the brain reads the run key and logs every field of a `shown` line.
+    func testProtocolNumberRunKeyAndShownFitTheBrain() throws {
+        XCTAssertEqual(RunKey.of(1_767_000_000.25), "1767000000.250")
+        XCTAssertEqual(RunKey.of(1_767_000_000), "1767000000.000")
+        let full = BrainCommand.shown(ShownCard(cardID: "f0012", turnID: "r7", reason: .released, words: 41, points: 2, bodyHeight: 212.5,
+                                                msSinceTurnEnd: 1800, meActive: true, sayWordsSaid: 9, msSinceRead: 350, readingLine: "point1"))
+        let short = BrainCommand.shown(ShownCard(cardID: "f0012", turnID: "r7", reason: .closed, words: 0, points: 0, bodyHeight: 0))
+        let start = BrainCommand.start(sessionDir: "/tmp/x", lang: "en", run: RunKey.of(1_767_000_000.25))
+        let script = """
+        import sys, json
+        from verse_brain.runtime.events import run_key
+        from verse_brain.runtime.protocol import PROTOCOL, parse_line, shown_fields
+        start, run, *shown = [parse_line(l) for l in sys.stdin]
+        print(json.dumps([start["protocol"] == PROTOCOL, run_key(start["run"]) == run_key(run["run"]) == "1767000000.250",
+                          *[sorted(set(m) - set(shown_fields(m))) for m in shown]]))
+        """
+        let lines = [start, .run(RunKey.of(1_767_000_000.25)), full, short].map { $0.jsonLine() }
+        let read = try runBrainPython(script, stdin: lines.joined(separator: "\n") + "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(read, #"[true, true, ["type"], ["type"]]"#)
+        XCTAssertFalse(short.jsonLine().contains("ms_since_read"))
+    }
+
     /// Follow my answer: `start` carries the flag (always explicit), and a `me` partial is a line the brain accepts.
     func testStartFlagAndMePartialAreBrainMessages() throws {
         let on = BrainCommand.start(sessionDir: "/tmp/x", lang: "en", follow: true).jsonLine()
@@ -207,7 +229,7 @@ final class BrainWireTests: XCTestCase {
         XCTAssertTrue(VerseRunner.fatalAtStart(state: nil, reason: nil), "timeout")
         XCTAssertTrue(VerseRunner.fatalAtStart(state: "exited", reason: nil))
         XCTAssertTrue(VerseRunner.fatalAtStart(state: "credit_exhausted", reason: "no_credit"))
-        for r in ["no_api_key", "invalid_api_key", "bad_session"] { XCTAssertTrue(VerseRunner.fatalAtStart(state: "error", reason: r), r) }
+        for r in ["no_api_key", "invalid_api_key", "bad_session", "protocol_mismatch"] { XCTAssertTrue(VerseRunner.fatalAtStart(state: "error", reason: r), r) }
         XCTAssertFalse(VerseRunner.fatalAtStart(state: "error", reason: nil), "an error without a fatal reason lets the call run")
         XCTAssertFalse(VerseRunner.fatalAtStart(state: "error", reason: "internal"))
         for s in ["ready", "offline", "rate_limited"] { XCTAssertFalse(VerseRunner.fatalAtStart(state: s, reason: nil), s) }

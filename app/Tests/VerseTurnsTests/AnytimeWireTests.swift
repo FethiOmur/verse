@@ -10,12 +10,12 @@ final class AnytimeWireTests: XCTestCase {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], line)
     }
 
-    /// A session that sets none of the new fields sends exactly the line it always did.
+    /// A session that sets none of the new fields sends the short line.
     func testDefaultStartLineIsUnchanged() {
         XCTAssertEqual(BrainCommand.start(sessionDir: "/tmp/x y", lang: "en").jsonLine(),
-                       #"{"follow":false,"lang":"en","session_dir":"/tmp/x y","type":"start"}"#)
+                       #"{"follow":false,"lang":"en","protocol":1,"session_dir":"/tmp/x y","type":"start"}"#)
         XCTAssertEqual(BrainCommand.start(sessionDir: "/s", lang: "it", follow: true).jsonLine(),
-                       #"{"follow":true,"lang":"it","session_dir":"/s","type":"start"}"#)
+                       #"{"follow":true,"lang":"it","protocol":1,"session_dir":"/s","type":"start"}"#)
     }
 
     /// Golden: every field set.
@@ -23,7 +23,7 @@ final class AnytimeWireTests: XCTestCase {
         let me = MeProfilePaths(core: "/p/me.md", library: "/p/me.library.jsonl", facts: "/p/me.facts.jsonl")
         let line = BrainCommand.start(sessionDir: "/sessions/adhoc-20261016-1432-room", lang: "tr", follow: false,
                                       mode: .unprepared, route: .room, me: me, roomAuto: .questions).jsonLine()
-        XCTAssertEqual(line, #"{"follow":false,"lang":"tr","me":{"core":"/p/me.md","facts":"/p/me.facts.jsonl","library":"/p/me.library.jsonl"},"mode":"unprepared","room_auto":"questions","route":"room","session_dir":"/sessions/adhoc-20261016-1432-room","type":"start"}"#)
+        XCTAssertEqual(line, #"{"follow":false,"lang":"tr","me":{"core":"/p/me.md","facts":"/p/me.facts.jsonl","library":"/p/me.library.jsonl"},"mode":"unprepared","protocol":1,"room_auto":"questions","route":"room","session_dir":"/sessions/adhoc-20261016-1432-room","type":"start"}"#)
     }
 
     func testEachFieldAloneAndRoomAutoOff() throws {
@@ -128,11 +128,11 @@ final class AnytimeWireTests: XCTestCase {
 
     func testAutoLanguageFieldsGoOnlyWithAuto() {
         XCTAssertEqual(BrainCommand.start(sessionDir: "/s", lang: "en", langAuto: true, langHint: "it").jsonLine(),
-                       #"{"follow":false,"lang":"en","lang_auto":true,"lang_hint":"it","session_dir":"/s","type":"start"}"#)
+                       #"{"follow":false,"lang":"en","lang_auto":true,"lang_hint":"it","protocol":1,"session_dir":"/s","type":"start"}"#)
         XCTAssertEqual(BrainCommand.start(sessionDir: "/s", lang: "it", langAuto: true, langHint: "it").jsonLine(),
-                       #"{"follow":false,"lang":"it","lang_auto":true,"session_dir":"/s","type":"start"}"#, "a hint equal to lang is left out")
+                       #"{"follow":false,"lang":"it","lang_auto":true,"protocol":1,"session_dir":"/s","type":"start"}"#, "a hint equal to lang is left out")
         XCTAssertEqual(BrainCommand.start(sessionDir: "/s", lang: "en", langHint: "it").jsonLine(),
-                       #"{"follow":false,"lang":"en","session_dir":"/s","type":"start"}"#, "no hint without AUTO")
+                       #"{"follow":false,"lang":"en","protocol":1,"session_dir":"/s","type":"start"}"#, "no hint without AUTO")
         XCTAssertEqual(BrainCommand.setLanguageAuto(false).jsonLine(), #"{"action":"lang_auto","on":false,"type":"control"}"#)
         XCTAssertEqual(BrainCommand.setLanguageAuto(true).jsonLine(), #"{"action":"lang_auto","on":true,"type":"control"}"#)
     }

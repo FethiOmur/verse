@@ -7,6 +7,7 @@ schema are additive (e.g. `id`/`tier` on metric events, `turn_id`/`id` on status
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from dataclasses import dataclass, field
@@ -16,7 +17,20 @@ from typing import IO, TYPE_CHECKING, Callable
 if TYPE_CHECKING:
     from .call import CallDirectives
 
+# The version of this contract. `start` carries the app's number and `ready` the brain's; two different ones never start a call. It changes only
+# when an older partner would misread a message, not for a new field or a new message. VerseTurns/Wire.swift has the same number.
+PROTOCOL = 1
+
 IN_TYPES = {"start", "partial", "turn", "bank_hit", "control"}
+# Runs, additive. `run` is the key of one recording: the transcript's `run_start` with three decimals, as a string. Swift -> brain:
+# `control{action:"run",run}` as soon as the call is heard (the brain is started before that), and `start.run` for a brain restarted in the
+# same call. Brain -> Swift: `ready` gains `protocol` and `release` (the commit of the installed pair, null in a checkout).
+# `shown{card_id,turn_id,words,points,body_height,ms_since_turn_end,reason,me_active,say_words_said,ms_since_read,reading_line}` (Swift ->
+# brain): what became visible on the island. The brain only writes it to events.jsonl. Numbers and short names (`shown_fields`), never text.
+IN_TYPES |= {"shown"}
+SHOWN_NUMBERS = ("words", "points", "body_height", "ms_since_turn_end", "say_words_said", "ms_since_read")
+SHOWN_NAMES = ("card_id", "turn_id", "reason", "reading_line")
+_NAME = re.compile(r"[\w.:-]{1,40}")
 # Anytime calls (docs/specs/2026-10-16-verse-anytime-calls-design.md section 3), additive. Swift -> brain: `start` gains `mode`
 # ("prepared"|"unprepared"), `route` ("meeting"|"phone"|"room"), `me` ({core,library,facts} paths, or null) and `room_auto`
 # ("questions"|"off"); `partial`/`turn` gain an optional `lang` and may carry `speaker:"room"`; `control` gains
@@ -206,6 +220,27 @@ class ListEmitter(Emitter):
 
     def of(self, type_: str, **match) -> list[dict]:
         return [e for e in self.events if e["type"] == type_ and all(e.get(k) == v for k, v in match.items())]
+
+
+def release_of(package: Path) -> str | None:
+    """The commit of the pair this brain was installed with (app/scripts/release.sh keeps RELEASE.json beside `brain/`); None in a checkout."""
+    try:
+        sha = json.loads((package.parent.parent / "RELEASE.json").read_text(encoding="utf-8")).get("sha")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return sha if isinstance(sha, str) else None
+
+
+RELEASE = release_of(Path(__file__).resolve().parents[1])
+
+
+def shown_fields(msg: dict) -> dict:
+    """The fields of a `shown` message that may be logged: a value that is not a number, a yes or no, or a short name is left out."""
+    out = {k: msg[k] for k in SHOWN_NUMBERS if _is_number(msg.get(k))}
+    out |= {k: msg[k] for k in SHOWN_NAMES if isinstance(msg.get(k), str) and _NAME.fullmatch(msg[k])}
+    if isinstance(msg.get("me_active"), bool):
+        out["me_active"] = msg["me_active"]
+    return out
 
 
 def msg_lang(msg: dict) -> str | None:

@@ -387,6 +387,8 @@ public final class VerseRunner: @unchecked Sendable {
         /// The route and language the current brain process was started with (its `start` line), so a switch made before it
         /// was ready can be told to it when it goes live.
         var brainStartedWith: (route: AudioRoute, lang: String)?
+        /// The current brain process knows the key of this run (`RunKey` of `wall0`), from its `start` or from `tellRun`.
+        var brainKnowsRun = false
         /// The call type he chose while no brain was there to hear it; a brain that starts later reads it from `call.json`.
         var untoldCallType: CallType?
         /// The turn engine of the running session, for the brain's paraphrase hits (`noteBrainBankHit`).
@@ -574,6 +576,7 @@ public final class VerseRunner: @unchecked Sendable {
         let originMe = await session.channelOrigin(.me)
         let wall0 = Date().timeIntervalSince1970 - now0
         state.withLock { $0.wall0 = wall0 }
+        tellRun()
         var t0: [String: Any] = ["type": "metric", "turn_id": "", "stage": "session_t0", "t": Text.ms(wall0), "origin_remote": Text.ms(origin),
                                  "source": "verse-run", "lang": o.lang, "fake_brain": o.fakeBrain, "brain_pid": Int(firstPID)]
         if let originMe { t0["origin_me"] = Text.ms(originMe) }
@@ -964,7 +967,7 @@ public final class VerseRunner: @unchecked Sendable {
     private func spawnBrain(dir: URL) throws {
         let b = try BrainProcess(brainDir: dir, extraArgs: brainArgs(), onStderr: { [logFn] l in logFn("[brain] " + l) })
         try b.start()
-        let (route, lang) = state.withLock { ($0.route, $0.lang) }
+        let (route, lang, knowsRun) = state.withLock { ($0.route, $0.lang, $0.wall0 > 0) }
         b.send(startCommand().jsonLine())
         let reader = Task { [weak self] in
             for await line in b.lines { self?.handleBrainLine(line) }
@@ -976,6 +979,19 @@ public final class VerseRunner: @unchecked Sendable {
             s.ready = nil
             s.readyReason = nil
             s.brainStartedWith = (route, lang)
+            s.brainKnowsRun = knowsRun
+        }
+    }
+
+    /// The first brain starts before the call is heard, so before there is a key. A brain that is not there now gets it with its `start` or
+    /// from `catchUpControls`.
+    private func tellRun() {
+        brainSendLock.withLock {
+            let (brain, key) = state.withLock { s -> (BrainProcess?, String) in
+                s.brainKnowsRun = true
+                return (s.brain, RunKey.of(s.wall0))
+            }
+            brain?.send(BrainCommand.run(key).jsonLine())
         }
     }
 
@@ -985,13 +1001,14 @@ public final class VerseRunner: @unchecked Sendable {
     /// The route and language are the call's current ones, not the options': a brain restarted after a crash in a call that was
     /// switched must start in the route the call is in now.
     func startCommand() -> BrainCommand {
-        let (route, lang, auto) = state.withLock { ($0.route, $0.lang, $0.autoLang) }
+        let (route, lang, auto, wall0) = state.withLock { ($0.route, $0.lang, $0.autoLang, $0.wall0) }
         let room = route == .room
         // AUTO: the brain's dominant language starts at the session's prepared language (`answerLangHint`); a restarted brain
         // rebuilds it from the `history` it is given.
         return .start(sessionDir: options.sessionDir.path, lang: lang, follow: options.follow,
                       mode: options.mode == .prepared ? nil : options.mode, route: route == .meeting ? nil : route,
-                      me: options.me, roomAuto: room ? options.roomAuto : nil, langAuto: auto, langHint: auto ? options.answerLangHint : nil)
+                      me: options.me, roomAuto: room ? options.roomAuto : nil, langAuto: auto, langHint: auto ? options.answerLangHint : nil,
+                      run: wall0 > 0 ? RunKey.of(wall0) : nil)
     }
 
     /// ⌥⌘↩: the brain answers the latest remote/room turn now (the open partial, else the last final). Nothing happens
@@ -1012,6 +1029,10 @@ public final class VerseRunner: @unchecked Sendable {
     public func markCard(card: String, mark: String, turn: String?, question: String?) -> Bool {
         sendControl(.cardMark(card: card, mark: mark, turn: turn, question: question))
     }
+
+    /// Something became visible on the island: one line in the session's event log.
+    @discardableResult
+    public func sendShown(_ card: ShownCard) -> Bool { sendControl(.shown(card)) }
 
     private func loadMaterial(_ type: CallType?) throws -> CallMaterial {
         try CallMaterial.load(sessionDir: options.sessionDir, meFacts: options.me.map { URL(fileURLWithPath: $0.facts) }, type: type)
@@ -1087,10 +1108,21 @@ public final class VerseRunner: @unchecked Sendable {
     }
 
     /// The `reason` values of a brain `status error` that end the run at start (brain/verse_brain/runtime/engine.py): no key,
-    /// a rejected key, no credit, an unreadable session folder. Nothing else is: a transient API error during the pre-warm
+    /// a rejected key, no credit, an unreadable session folder, a brain of another version. Nothing else is: a transient API error during the pre-warm
     /// comes as `ready` with `degraded`, and any other `error` (for example `internal`, a handler that raised) leaves the
     /// brain serving (review H1).
-    public static let fatalStartReasons: Set<String> = ["no_api_key", "invalid_api_key", "no_credit", "bad_session"]
+    public static let fatalStartReasons: Set<String> = ["no_api_key", "invalid_api_key", "no_credit", "bad_session", protocolMismatch]
+    /// The app and the brain are not from the same version (either side can find out).
+    public static let protocolMismatch = "protocol_mismatch"
+
+    /// What a `ready` becomes when it does not name this app's protocol number (a brain from before the number names none): an error that
+    /// ends the start. nil: they fit.
+    static func protocolError(ready o: [String: Any]) -> [String: Any]? {
+        let theirs = o["protocol"] as? Int
+        guard theirs != BrainCommand.protocolNumber else { return nil }
+        return ["type": "status", "state": "error", "reason": protocolMismatch,
+                "message": "the brain speaks protocol \(theirs.map(String.init) ?? "none"), this app \(BrainCommand.protocolNumber) (brain release \(o["release"] as? String ?? "none"))"]
+    }
 
     /// Whether the brain's first readiness answer ends the run: no answer in time, the process gone, credit used up, or an
     /// `error` with one of `fatalStartReasons`. `ready`, `offline` and `rate_limited` let the call run.
@@ -1225,6 +1257,10 @@ public final class VerseRunner: @unchecked Sendable {
     private func catchUpControls(_ s: inout State) -> [BrainCommand] {
         guard let w = s.brainStartedWith else { return [] }
         var out: [BrainCommand] = []
+        if !s.brainKnowsRun, s.wall0 > 0 {
+            out.append(.run(RunKey.of(s.wall0)))
+            s.brainKnowsRun = true
+        }
         if w.route != s.route {
             out.append(.setRoute(s.route, roomAuto: s.route == .room ? options.roomAuto : nil, follow: options.follow))
         }
@@ -1319,7 +1355,7 @@ public final class VerseRunner: @unchecked Sendable {
     private func openTranscript() {
         guard let url = options.transcriptURL else { return }
         let fm = FileManager.default
-        if !fm.fileExists(atPath: url.path) { fm.createFile(atPath: url.path, contents: nil) }
+        if !fm.fileExists(atPath: url.path) { fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
         guard let h = try? FileHandle(forWritingTo: url) else { log("cannot open the transcript file \(url.path)"); return }
         _ = try? h.seekToEnd()
         transcript.withLockUnchecked { $0 = h }
@@ -1467,7 +1503,13 @@ public final class VerseRunner: @unchecked Sendable {
 
     private func handleBrainLine(_ line: String) {
         state.withLock { $0.lastBrainLine = Date() }
-        let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+        var line = line
+        var obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+        if let ready = obj, ready["type"] as? String == "status", ready["state"] as? String == "ready", let error = Self.protocolError(ready: ready),
+           let data = try? JSONSerialization.data(withJSONObject: error, options: [.sortedKeys, .withoutEscapingSlashes]) {
+            obj = error      // nobody may take it for ready, the front end included
+            line = String(decoding: data, as: UTF8.self)
+        }
         if let obj, obj["type"] as? String == "status", let st = obj["state"] as? String {
             if ["ready", "offline", "error", "credit_exhausted", "rate_limited"].contains(st) {
                 let reason = obj["reason"] as? String

@@ -58,6 +58,23 @@ def test_forward_runs_use_the_wall_clock_and_dedup_inside_a_run(tmp_path):
     assert got == [("0:02", "Hello there?"), ("1:45", "hi")]
 
 
+def test_events_that_name_their_run_are_read_like_the_older_ones(tmp_path):
+    lines = [{"turn_id": "r1", "speaker": "room", "text": "I would start small", "t_audio_end": 4.0, "run_start": 1795000000.25,
+              "t_wall": 1795000004.25}]
+    events = [{"t": 1795000000.0, "ev": "start"},
+              {"t": 1795000004.3, "ev": "room_text", "turn": "r1", "final": True, "label": "me"},
+              {"t": 1795000005.0, "ev": "shown", "card_id": "f0001", "turn_id": "r1", "words": 9, "reason": "new"},
+              {"t": 1795000006.0, "ev": "card_done", "turn": "r1", "id": "f0001", "tier": "F", "say": "Start small."},
+              {"t": 1795000009.0, "ev": "card_mark", "card": "f0001", "mark": "bad", "turn": "r1"}]
+    got = []
+    for name, extra in (("old", {}), ("new", {"run": "1795000000.250"})):
+        _write(tmp_path / name, lines)
+        (tmp_path / name / "events.jsonl").write_text("".join(json.dumps({**e, **extra}) + "\n" for e in events))
+        s = load_session_rows(tmp_path / name)
+        got.append((s.rows, s.cards, s.marks))
+    assert got[0] == got[1] and got[0][0][0].role == "me" and got[0][1] == ["Start small."] and got[0][2][0].mark == "bad"
+
+
 def test_stamp_format():
     assert [stamp(x) for x in (0, 59.9, 61, 3600, 3725.2)] == ["0:00", "0:59", "1:01", "1:00:00", "1:02:05"]
 
