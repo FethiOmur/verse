@@ -63,8 +63,8 @@ public final class AppSettings: ObservableObject {
     /// Anytime calls (spec 2.2): the permanent "me" layer goes into every session. Off: `start.me` is null and the prompt
     /// prefix is what it was before the layer existed.
     @Published public var useMeProfile: Bool { didSet { defaults.set(useMeProfile, forKey: "useMeProfile") } }
-    /// Unprepared calls start from the standing prep when it is built: the compiled persona (`sessions/persona-core`) once it
-    /// exists, else the general prep (`sessions/general-core`). See `GeneralPrep.source`.
+    /// An unprepared call reads the standing prep once he says it is an interview: the compiled persona (`sessions/persona-core`)
+    /// when it exists, else the general prep (`sessions/general-core`). See `GeneralPrep.callTypeChanged`.
     @Published public var useGeneralPrep: Bool { didSet { defaults.set(useGeneralPrep, forKey: "useGeneralPrep") } }
     /// After each call, learn from what he said into the master persona (owner decision 1: on by default). Only the automatic
     /// run; "Learn from this call" on a session works either way. Without `persona_dir` in the owner profile nothing runs.

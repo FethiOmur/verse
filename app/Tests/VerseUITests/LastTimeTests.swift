@@ -137,6 +137,29 @@ final class LastTimeTests: XCTestCase {
         XCTAssertEqual(CallFile.type(in: d), .work)
     }
 
+    func testTheChoicesAreTheEarlierCallsAndThePickedOne() throws {
+        let r = try root()
+        try session("harbor-daily-2026-03-01", in: r, created: "2026-03-01T08:00:00Z", summary: notes("one"))
+        try session("harbor-planning", in: r, created: "2026-03-02T08:00:00Z", summary: notes("the plan"))
+        try session("harbor-daily-2026-03-03", in: r, created: "2026-03-03T08:00:00Z")
+        try session("harbor-review", in: r, created: "2026-03-04T08:00:00Z", summary: notes("later"))
+        func choices(_ s: String, _ picked: String?) -> [String] { LastTime.choices(for: s, picked: picked, root: r) }
+        let earlier = ["harbor-planning", "harbor-daily-2026-03-01"]
+        for picked in [nil, "", "harbor-planning"] { XCTAssertEqual(choices("harbor-daily-2026-03-03", picked), earlier) }
+        XCTAssertEqual(choices("harbor-daily-2026-03-03", "harbor-review"), earlier + ["harbor-review"])
+        XCTAssertEqual(choices("harbor-daily-2026-03-01", ""), [], "the first call has nothing to continue from")
+    }
+
+    func testLastTimeHasAPlaceInThePrepTabOrOnAnEmptyPage() {
+        func place(_ summary: Bool, _ transcript: Bool, _ prep: Bool) -> Bool {
+            SessionsDetailTab.hasLastTime(hasSummary: summary, hasTranscript: transcript, hasPrep: prep)
+        }
+        XCTAssertTrue(place(false, false, false))
+        XCTAssertTrue(place(true, true, true))
+        XCTAssertFalse(place(true, true, false), "a call that was held without a prep shows its debrief and transcript only")
+        XCTAssertFalse(place(false, true, false))
+    }
+
     func testAnUnpreparedCallIsInNoSeries() throws {
         let r = try root()
         try session("adhoc-20260301-1100-meeting", in: r, created: "2026-03-01T11:00:00Z", summary: notes("one"))

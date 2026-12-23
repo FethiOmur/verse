@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import VerseAudio
 import VerseTurns
 @testable import VerseUI
@@ -131,6 +132,83 @@ final class OverlayModelTests: XCTestCase {
         let got = take()
         XCTAssertEqual(got.map(\.reason), [.released])
         XCTAssertEqual(got.map(\.cardID), ["F1"])
+    }
+
+    func testACardThatHeOnlyLeftIsNotReleased() {
+        let c = Clock()
+        let (m, take) = shownModel(c)
+        m.setUpdate([UpdatePage(part: .today, say: "Today I write the guide.")])
+        for (tid, line) in [("r1", "One person clears it"), ("r2", "Twice a day")] {
+            m.apply(turn(tid, "And \(tid)?"))
+            for e in stream("F-" + tid, tid, "F", "SAY: " + line) { m.apply(e) }
+            settle(m, c)
+        }
+        _ = take()
+        m.stepUpdate()
+        settle(m, c)
+        m.stepUpdate()
+        settle(m, c)
+        var got = take()
+        XCTAssertEqual(got.map(\.cardID), ["update-1", "F-r2"])
+        XCTAssertEqual(got.map(\.reason), [.new, .new], "nothing waited behind the page")
+        m.showEarlierAnswer()
+        settle(m, c)
+        m.showNewerAnswer()
+        settle(m, c)
+        got = take()
+        XCTAssertEqual(got.map(\.cardID), ["F-r1", "F-r2"])
+        XCTAssertEqual(got.map(\.reason), [.new, .new])
+    }
+
+    func testWhatHadNoRoomIsNotCounted() {
+        let c = Clock()
+        let (m, take) = shownModel(c)
+        m.apply(turn("r1", "What about the queue?"))
+        for e in stream("F1", "r1", "F", "SAY: One person clears it") { m.apply(e) }
+        m.apply(delta("F1", "r1", "F", "- twice a day", done: true))
+        for line in ["- one two three four", "- five six"] { for e in stream("D1", "r1", "D", line) { m.apply(e) } }
+        XCTAssertEqual(m.state.card?.deepPoints.count, 2)
+        m.hiddenDeepPoints = 1
+        settle(m, c)
+        XCTAssertEqual(take().last.map { [$0.words, $0.points] }, [4 + 3 + 2, 2], "the oldest deep point goes first")
+        m.hiddenDeepPoints = .max
+        for e in stream("D1", "r1", "D", "- seven") { m.apply(e) }
+        settle(m, c)
+        XCTAssertEqual(take().last.map { [$0.words, $0.points] }, [4 + 3, 1])
+    }
+
+    /// The card itself says what it left out, also when only its room or its text changes.
+    func testTheCardReportsTheDeepPointsItHasNoRoomFor() {
+        _ = NSApplication.shared
+        var card = OverlayCard(turnID: "r1", question: "What about the queue?")
+        card.say = "One person clears it."
+        card.deepPoints = ["First deep point.", "Second deep point.", "Third deep point."]
+        var hidden: [Int] = []
+        func view(_ height: CGFloat) -> some View {
+            CardView(card: card, scale: 1, maxHeight: height, onHidden: { hidden.append($0) }).frame(width: 600)
+        }
+        let whole = NSHostingController(rootView: view(600)).sizeThatFits(in: CGSize(width: 600, height: 700)).height
+        hidden = []
+        let host = NSHostingView(rootView: view(600))
+        host.sizingOptions = []        // the window keeps its size, as the island's does
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        func settle() { host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        settle()
+        XCTAssertEqual(hidden, [0], "only the version on screen speaks")
+        host.rootView = view(whole - 10)
+        settle()
+        XCTAssertEqual(hidden, [0, 1])
+        host.rootView = view(40)
+        settle()
+        XCTAssertEqual(hidden, [0, 1, .max])
+        card.deepPoints = []
+        host.rootView = view(600)
+        settle()
+        XCTAssertEqual(hidden.last, 0)
     }
 
     func testOverlayQuestionCard() {

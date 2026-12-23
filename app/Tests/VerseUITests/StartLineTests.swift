@@ -41,7 +41,7 @@ final class StartLineTests: XCTestCase {
         let answers: [(R.Answers, String, R.Tone)] = [
             (.warming, "Answers warming up", .waiting), (.on, "Answers on", .good), (.notConfirmed, "Answers not confirmed", .problem),
             (.off(.connection), "Answers off: no connection", .problem), (.off(.credit), "Answers off: no credit", .problem),
-            (.off(.key), "Answers off: key rejected", .problem), (.off(.other), "Answers off", .problem)]
+            (.off(.key), "Answers off: key rejected", .problem), (.off(.noKey), "Answers off: no API key", .problem), (.off(.other), "Answers off", .problem)]
         for (a, text, tone) in answers {
             XCTAssertEqual(R(answers: a).parts.first, .init(text: text, tone: tone))
         }
@@ -92,7 +92,8 @@ final class StartLineTests: XCTestCase {
         }
         XCTAssertEqual(after(status("offline")), .off(.connection))
         XCTAssertEqual(after(status("credit_exhausted")), .off(.credit))
-        XCTAssertEqual(after(.brain(obj(["type": "status", "state": "error", "reason": "no_api_key", "message": ""]))), .off(.key))
+        XCTAssertEqual(after(.brain(obj(["type": "status", "state": "error", "reason": "no_api_key", "message": ""]))), .off(.noKey))
+        XCTAssertEqual(after(.brain(obj(["type": "status", "state": "error", "reason": "invalid_api_key", "message": ""]))), .off(.key))
         XCTAssertEqual(after(.status(state: "error", message: "")), .off(.other))
         let m = started()
         m.apply(status("offline"))
@@ -315,7 +316,7 @@ final class StartLineTests: XCTestCase {
         let title = String(repeating: "Harbor review ", count: 5)
         for lang in [InterfaceLanguage.en, .it, .tr] {
             L10nState.shared.apply(lang)
-            for answers in [Readiness.Answers.on, .notConfirmed, .off(.connection), .off(.credit), .off(.key)] {
+            for answers in [Readiness.Answers.on, .notConfirmed, .off(.connection), .off(.credit), .off(.key), .off(.noKey)] {
                 for transcript in [Readiness.Transcript.waiting, .behind, .stopped] {
                     let p = Readiness(notes: .loaded(CallNotes(prepared: .init(title: title, answers: 134))), answers: answers, transcript: transcript).parts
                     XCTAssertLessThanOrEqual(width(p[0].text), room, "[\(lang)] \(p[0].text)")

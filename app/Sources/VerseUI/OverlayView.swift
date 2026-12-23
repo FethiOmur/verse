@@ -387,6 +387,7 @@ public struct OverlayView: View {
                 .overlay(alignment: .bottomTrailing) { stopRow }
         case .card(let card):
             LiveCardView(card: card, scale: scale, maxHeight: max(maxIslandHeight - metrics.capsuleHeight, 120), reading: prompter.cardReading,
+                         onHidden: { model.hiddenDeepPoints = $0 },
                          marker: model.updateMarker ?? model.history.marker, update: model.updateOnScreen, nudge: state.nudge, onDismissNudge: { model.dismissNudge() })
                 .overlay(alignment: .bottom) {
                     // Centred, unless the control row (Back, Forward, Regenerate, Bad, Stop) would cover it at a narrow card.

@@ -199,7 +199,8 @@ final class RecoveringEngine: TranscriptionEngine, @unchecked Sendable {
             watch(fb, gen: gen)
             let (fin, fcont) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .unbounded)
             try await fb.start(input: fin, onResult: whileActive(gen, shift: shift, onResult))
-            lock.withLockUnchecked { active = fb; activeSince = shift }
+            // A restart asked for meanwhile was about the engine that is gone.
+            lock.withLockUnchecked { active = fb; activeSince = shift; pendingRestart = false }
             report(.speechRecovered(channel, "\(failedName) failed (\(msg)); \(fb.engineName) took over at \(String(format: "%.1f", shift)) s"))
             sink(ListenStatus(state: "engine_fallback", channel: channel, engine: fb.engineName, from: failedName,
                               reason: "recognizer failed mid-call: \(msg)", switchAtSec: shift))
@@ -224,7 +225,7 @@ final class RecoveringEngine: TranscriptionEngine, @unchecked Sendable {
             let (nin, ncont) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .unbounded)
             try await next.start(input: nin, onResult: whileActive(gen, shift: live, onResult))
             let skipped = processedSeconds.map { max(0, live - $0) }
-            lock.withLockUnchecked { active = next; activeGen = gen; activeSince = live; lagRestarts += 1; pendingFailure = nil }
+            lock.withLockUnchecked { active = next; activeGen = gen; activeSince = live; lagRestarts += 1; pendingFailure = nil; pendingRestart = false }
             retire(old)
             let much = skipped.map { String(format: "%.1f s of audio skipped", $0) } ?? "the backlog was skipped"
             report(.speechRecovered(channel, "\(old.engineName) was too far behind; \(next.engineName) goes on at \(String(format: "%.1f", live)) s, \(much)"))

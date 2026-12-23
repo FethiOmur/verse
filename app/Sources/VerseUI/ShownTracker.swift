@@ -21,6 +21,8 @@ struct ShownTracker {
         var turnID: String
         var say: String?
         var points: [String]
+        /// How many of `points`, at the end, are deep ones: the card leaves out the oldest of these when it is too high.
+        var deep: Int
 
         init(_ card: OverlayCard, nudge: OverlayNudge?) {
             key = card.turnID.isEmpty ? CardMarks.cardID(for: card) : AnswerHistory.key(for: card) + (AnswerHistory.isAnswer(card) ? "|A" : "")
@@ -28,9 +30,14 @@ struct ShownTracker {
             turnID = card.turnID
             say = card.say
             points = [nudge?.pointText].compactMap { $0 } + card.bullets + card.deepPoints
+            deep = card.deepPoints.count
         }
 
-        var words: Int { ([say].compactMap { $0 } + points).reduce(0) { $0 + $1.split(whereSeparator: \.isWhitespace).count } }
+        /// The words and points on the island when `hidden` deep points were left out.
+        func visible(hidden: Int) -> (words: Int, points: Int) {
+            let left = points.prefix(points.count - deep) + points.suffix(max(0, deep - hidden))
+            return (([say].compactMap { $0 } + left).reduce(0) { $0 + $1.split(whereSeparator: \.isWhitespace).count }, left.count)
+        }
     }
 
     /// What the island shows now. `message`: a status panel has its body. `behind`: the live card while something else covers it.
@@ -41,7 +48,10 @@ struct ShownTracker {
     }
 
     private var view = View()
-    private var waiting: (record: ShownCard, due: TimeInterval)?
+    /// The live card he saw last (`Face.key`), while a page or an earlier answer covers it too.
+    private var lastLive: String?
+    /// A record and the card whose visible words it still has to count.
+    private var waiting: (record: ShownCard, face: Face?, due: TimeInterval)?
     private var grown: TimeInterval?
     private var turnEnds: [String: TimeInterval] = [:]
     private var runStart: TimeInterval?
@@ -59,49 +69,56 @@ struct ShownTracker {
         }
     }
 
-    /// The island shows `new` now. `released`: the reducer had held this card back. `height`: of the body as it was laid out last.
-    mutating func observe(_ new: View, released: Bool, reading: ReadingProgress, height: Double, now: TimeInterval) -> [ShownCard] {
+    /// The island shows `new` now. `released`: the reducer had held this card back. `height`: of the body as it was laid out last;
+    /// `hidden`: the deep points it had no room for.
+    mutating func observe(_ new: View, released: Bool, reading: ReadingProgress, height: Double, hidden: Int, now: TimeInterval) -> [ShownCard] {
         var out: [ShownCard] = []
         let old = view
         view = new
+        defer { if new.behind == nil, let key = new.face?.key { lastLive = key } }
         guard old.face?.key != new.face?.key || (new.message && !old.message) else {
             if old.face?.say != new.face?.say || old.face?.points != new.face?.points { grown = now + Self.settle }
-            return flush(reading: reading, height: height, now: now)
+            return flush(reading: reading, height: height, hidden: hidden, now: now)
         }
-        out += finish(old.face, reading: reading, height: height, now: now)
+        out += finish(old.face, reading: reading, height: height, hidden: hidden, now: now)
         let reason: ShownCard.Reason
         if let face = new.face {
-            reason = released || old.behind == face.key ? .released : .new
+            // The card he left for a page or an earlier answer was not waiting: it is back as he knows it.
+            let back = old.behind == face.key && lastLive == face.key
+            reason = !back && (released || old.behind == face.key) ? .released : .new
         } else {
             reason = new.message ? .status : .closed
         }
-        waiting = (record(new.face, left: old.face, reason: reason, reading: reading, now: now), now + Self.layout)
+        waiting = (record(new.face, left: old.face, reason: reason, reading: reading, now: now), new.face, now + Self.layout)
         return out
     }
 
     /// The records that are due.
-    mutating func flush(reading: ReadingProgress, height: Double, now: TimeInterval) -> [ShownCard] {
+    mutating func flush(reading: ReadingProgress, height: Double, hidden: Int, now: TimeInterval) -> [ShownCard] {
         var out: [ShownCard] = []
-        if let w = waiting, now >= w.due { out += send(height: height) }
-        if let due = grown, now >= due { out += finish(view.face, reading: reading, height: height, now: now) }
+        if let w = waiting, now >= w.due { out += send(height: height, hidden: hidden) }
+        if let due = grown, now >= due { out += finish(view.face, reading: reading, height: height, hidden: hidden, now: now) }
         return out
     }
 
     /// Everything that is still open, now: another card takes the place of `face`.
-    private mutating func finish(_ face: Face?, reading: ReadingProgress, height: Double, now: TimeInterval) -> [ShownCard] {
-        var out = send(height: height)
+    private mutating func finish(_ face: Face?, reading: ReadingProgress, height: Double, hidden: Int, now: TimeInterval) -> [ShownCard] {
+        var out = send(height: height, hidden: hidden)
         if grown != nil, let face {
             var r = record(face, left: face, reason: .new, reading: reading, now: now)
             r.bodyHeight = height
+            (r.words, r.points) = face.visible(hidden: hidden)
             out.append(r)
         }
         grown = nil
         return out
     }
 
-    private mutating func send(height: Double) -> [ShownCard] {
-        guard var r = waiting?.record else { return [] }
+    private mutating func send(height: Double, hidden: Int) -> [ShownCard] {
+        guard let (record, face, _) = waiting else { return [] }
         waiting = nil
+        var r = record
+        if let face { (r.words, r.points) = face.visible(hidden: hidden) }
         r.bodyHeight = r.reason == .closed ? 0 : height
         return [r]
     }
@@ -112,8 +129,8 @@ struct ShownTracker {
         let read = left?.say != nil && reading.say == left?.say
         var sinceTurnEnd: Int?
         if let runStart, let end = subject.flatMap({ turnEnds[$0.turnID] }) { sinceTurnEnd = Int(((now - runStart - end) * 1000).rounded()) }
-        return ShownCard(cardID: subject?.cardID ?? "", turnID: subject?.turnID ?? "", reason: reason, words: face?.words ?? 0,
-                         points: face?.points.count ?? 0, bodyHeight: 0, msSinceTurnEnd: sinceTurnEnd, meActive: reading.meActive,
+        return ShownCard(cardID: subject?.cardID ?? "", turnID: subject?.turnID ?? "", reason: reason, words: 0,
+                         points: 0, bodyHeight: 0, msSinceTurnEnd: sinceTurnEnd, meActive: reading.meActive,
                          sayWordsSaid: read ? reading.sayWordsSaid : 0, msSinceRead: read ? reading.msSinceRead : nil,
                          readingLine: read ? reading.line : nil)
     }

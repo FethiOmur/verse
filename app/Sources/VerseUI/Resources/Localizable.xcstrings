@@ -2342,6 +2342,22 @@
         }
       }
     },
+    "Answers off: no API key": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risposte disattivate: nessuna chiave API"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıtlar kapalı: API anahtarı yok"
+          }
+        }
+      }
+    },
     "Answers off: no connection": {
       "localizations": {
         "it": {
@@ -3868,23 +3884,6 @@
         }
       }
     },
-    "Classic mode: %@": {
-      "extractionState": "stale",
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Modalità classica: %@"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Klasik mod: %@"
-          }
-        }
-      }
-    },
     "Claude": {
       "localizations": {
         "it": {
@@ -3993,6 +3992,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bu sohbet temizlensin mi?"
+          }
+        }
+      }
+    },
+    "Close the script first": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chiudi prima il copione"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Önce metni kapat"
           }
         }
       }
@@ -11577,6 +11592,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ön eleme"
+          }
+        }
+      }
+    },
+    "Script open": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copione aperto"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Metin açık"
           }
         }
       }

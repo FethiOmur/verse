@@ -383,6 +383,43 @@ final class HomePagesLayoutTests: XCTestCase {
         }
     }
 
+    /// A prep that is written into the session while its page is open shows without leaving the page.
+    func testAnOpenSessionShowsAPrepThatIsWrittenNow() async throws {
+        _ = NSApplication.shared
+        let fixtures = try HomeRender.Fixtures(filled: false)
+        defer { fixtures.cleanUp() }
+        let dir = fixtures.sessions.root.appendingPathComponent("harbor-weekly", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let session = HomeSession.load(name: "harbor-weekly", root: fixtures.sessions.root)
+        let host = NSHostingView(rootView: HomeSessionDetailView(session: session, controller: fixtures.controller, settings: fixtures.settings)
+            .frame(width: 700, height: 600))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        func picture() throws -> Data {
+            host.layoutSubtreeIfNeeded()
+            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            return try XCTUnwrap(rep.tiffRepresentation)
+        }
+        try await Task.sleep(for: .seconds(1))
+        let empty = try picture()
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(try picture(), empty, "the page stands still by itself")
+        // As the import does it: written beside the folder, then moved in.
+        let tmp = fixtures.sessions.root.appendingPathComponent(".bank.tmp")
+        try Data(#"{"id":"b1","question":"Is the harbour open?","opener":"Since March."}"#.utf8).write(to: tmp)
+        try FileManager.default.moveItem(at: tmp, to: dir.appendingPathComponent("bank.jsonl"))
+        var changed = false
+        for _ in 0..<50 where !changed {
+            try await Task.sleep(for: .milliseconds(100))
+            changed = try picture() != empty
+        }
+        XCTAssertTrue(changed)
+    }
+
     /// The smallest window leaves a session's detail about 420 points. The longest title with its actions has to fit there in each language:
     /// a wider detail pushes the window's edges out of view.
     func testASessionsDetailFitsTheSmallestWindow() throws {

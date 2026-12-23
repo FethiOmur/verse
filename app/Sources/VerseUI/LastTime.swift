@@ -31,6 +31,13 @@ struct LastTime: Equatable, Sendable {
         return nil
     }
 
+    /// What "Continues from" offers: the last calls before `session`, and the picked one, which is always among them.
+    static func choices(for session: String, picked: String?, root: URL) -> [String] {
+        let names = earlier(than: session, root: root).prefix(12).map(\.name)
+        guard let picked, !picked.isEmpty, !names.contains(picked) else { return names }
+        return names + [picked]
+    }
+
     /// The sessions with a summary that were made before `session`, newest first.
     static func earlier(than session: String, root: URL) -> [(name: String, created: Date)] {
         let names = SessionCatalog.list(root: root).filter { $0 == session || hasSummary($0, root: root) }

@@ -88,6 +88,8 @@ final class IslandWingRender: XCTestCase {
         var topics = nudge
         topics.nudge = nil
         topics.topics = [OverlayChip(text: "Tide tables", source: L10n.tr("glossary"), kind: "topic")]
+        var script = start(Readiness(notes: notes, answers: .on, transcript: .on), type: .work, open: false)
+        script.keyNote = .scriptOpen
         let states: [(String, OverlayState)] = [
             ("start-starting", start(Readiness(), type: .interview, phase: .starting(step: L10n.tr("Loading speech recognition and answers")))),
             ("start-warming", start(Readiness(notes: .unknown), type: .interview)),
@@ -97,6 +99,8 @@ final class IslandWingRender: XCTestCase {
             ("start-degraded", start(Readiness(notes: long, answers: .notConfirmed), type: .work)),
             ("start-offline-behind", start(Readiness(notes: long, answers: .off(.connection), transcript: .behind), type: .personal)),
             ("start-no-profile", start(Readiness(notes: .profileMissing, answers: .off(.key)), type: .interview, route: nil)),
+            ("start-no-key", start(Readiness(notes: notes, answers: .off(.noKey)), type: .interview)),
+            ("prompter-script-open", script),
             ("start-no-profile-on", start(Readiness(notes: .profileMissing, answers: .on, transcript: .on), type: .work)),
             ("capsule-no-profile", start(Readiness(notes: .profileMissing, answers: .on, transcript: .on), type: .work, open: false)),
             ("capsule-quiet", start(Readiness(notes: notes, answers: .on, transcript: .on), type: .interview, open: false)),
@@ -109,7 +113,7 @@ final class IslandWingRender: XCTestCase {
             ForEach(states, id: \.0) { name, state in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: name).font(.system(size: 10)).foregroundStyle(.black.opacity(0.6))
-                    let kind = IslandKind.resolve(state, prompterOpen: false)
+                    let kind = IslandKind.resolve(state, prompterOpen: name.hasPrefix("prompter"))
                     let width = IslandWidth.width(kind: kind, state: state, metrics: .macBookPro, cardWidth: 600)
                     VStack(spacing: 0) {
                         IslandBand(state: state, kind: kind, metrics: .macBookPro, width: width, prompter: nil)

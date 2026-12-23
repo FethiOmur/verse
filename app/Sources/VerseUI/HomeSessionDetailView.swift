@@ -18,6 +18,11 @@ extension SessionsDetailTab {
         return (tabs.count > 1 ? tabs : [], tabs.contains(stored) ? stored : tabs.first ?? .summary)
     }
 
+    /// "Last time" has a place on the page: in the Prep tab, or on the page of a session that has nothing else yet.
+    static func hasLastTime(hasSummary: Bool, hasTranscript: Bool, hasPrep: Bool) -> Bool {
+        hasPrep || !hasSummary && !hasTranscript
+    }
+
     var label: LocalizedStringKey {
         switch self {
         case .summary: "Debrief"
@@ -44,13 +49,19 @@ private struct SessionDetailFiles: Sendable {
     var detail = HomeSessionDetail()
     var pack = PrepPack()
     var last: LastTime?
+    /// "Continues from": what he picked (`CallFile.continuesFrom`), and the calls to pick from.
+    var continuesFrom: String?
+    var earlier: [String] = []
 
     static func load(_ session: HomeSession, owner: String) -> SessionDetailFiles {
         var f = SessionDetailFiles(detail: HomeSessionDetail.load(session))
         // An unprepared call holds a copy of the general prep: nothing in it was prepared for that call.
         guard session.kind != .practice, !session.unprepared else { return f }
         f.pack = PrepPack.load(session.dir)
-        f.last = LastTime.find(for: session.name, root: session.dir.deletingLastPathComponent(), owner: owner)
+        let root = session.dir.deletingLastPathComponent()
+        f.last = LastTime.find(for: session.name, root: root, owner: owner)
+        f.continuesFrom = CallFile.continuesFrom(in: session.dir)
+        f.earlier = LastTime.choices(for: session.name, picked: f.continuesFrom, root: root)
         return f
     }
 }
@@ -130,10 +141,17 @@ struct HomeSessionDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task(id: session.name) {
             done = checklist.done(session: session.name)
+            let changes = FolderChanges.stream(session.dir)    // before the first read, so nothing falls between the two
             await loadFiles()
             if hasTranscript {
                 let dir = session.dir, owner = settings.ownerName
                 transcript = await Task.detached { TranscriptDocument.load(sessionDir: dir, ownerName: owner) }.value
+            }
+            // A prep that finishes, or a note that is imported again, while the page is open.
+            for await _ in changes {
+                try? await Task.sleep(for: .milliseconds(300))     // the files come one after another
+                if Task.isCancelled { return }
+                await loadFiles()
             }
         }
         // A citation chip in Ask asks for a row: the transcript is where it lives.
@@ -194,7 +212,7 @@ struct HomeSessionDetailView: View {
                 Button { controller.selector.choose(session.name) } label: { Text("Use for the next call", bundle: .module) }
                     .disabled(controller.running || isNext)
             }
-            if session.kind != .practice, !session.unprepared, controller.recordingSessionName != session.name { continuesMenu }
+            if let files, showsContinues(files) { continuesMenu(files) }
             if let persona, session.kind != .practice {
                 Button { learn(persona) } label: { Text("Learn from this call", bundle: .module) }
                     .disabled(!persona.canLearn(session: session.name))
@@ -211,26 +229,24 @@ struct HomeSessionDetailView: View {
         .accessibilityIdentifier("verse.home.sessions.more")
     }
 
+    /// Only where a choice changes the page: there are earlier calls, and "Last time" has a place on it.
+    private func showsContinues(_ files: SessionDetailFiles) -> Bool {
+        session.kind != .practice && !session.unprepared && controller.recordingSessionName != session.name && !files.earlier.isEmpty
+            && SessionsDetailTab.hasLastTime(hasSummary: hasSummary, hasTranscript: hasTranscript, hasPrep: hasPrep)
+    }
+
     /// Which earlier call "Last time" shows. The name decides unless he picks one.
-    private var continuesMenu: some View {
+    private func continuesMenu(_ files: SessionDetailFiles) -> some View {
         Menu {
-            let root = session.dir.deletingLastPathComponent()
-            Picker(selection: Binding(get: { CallFile.continuesFrom(in: session.dir) }, set: { choose(previous: $0) })) {
+            Picker(selection: Binding(get: { files.continuesFrom }, set: { choose(previous: $0) })) {
                 Text("Same name", bundle: .module).tag(String?.none)
                 Text("Nothing", bundle: .module).tag(String?.some(""))
-                ForEach(earlierCalls(root), id: \.self) { name in
+                ForEach(files.earlier, id: \.self) { name in
                     Text(verbatim: HomeSession.title(forFolder: name)).tag(String?.some(name))
                 }
             } label: { EmptyView() }
             .pickerStyle(.inline).labelsHidden()
         } label: { Text("Continues from", bundle: .module) }
-    }
-
-    /// The last calls before this one; the picked one is always among them.
-    private func earlierCalls(_ root: URL) -> [String] {
-        let names = LastTime.earlier(than: session.name, root: root).prefix(12).map(\.name)
-        guard let picked = CallFile.continuesFrom(in: session.dir), !picked.isEmpty, !names.contains(picked) else { return names }
-        return names + [picked]
     }
 
     private func choose(previous name: String?) {

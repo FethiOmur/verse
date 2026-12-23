@@ -197,6 +197,8 @@ public enum KeyNote: Equatable, Sendable {
     case noCard
     /// ⌥⌘↑ in a session without a prepared update.
     case noUpdate
+    /// ⌥⌘↑ while the prompter shows a script.
+    case scriptOpen
 
     var isWaiting: Bool { self == .answering || self == .newAnswer }
 
@@ -213,6 +215,7 @@ public enum KeyNote: Equatable, Sendable {
         case .markRemoved: return IslandWing(L10n.tr("Mark removed"))
         case .noCard: return IslandWing(L10n.tr("No answer on screen"), short: L10n.tr("No answer"))
         case .noUpdate: return IslandWing(L10n.tr("No update prepared"), short: L10n.tr("No update"))
+        case .scriptOpen: return IslandWing(L10n.tr("Close the script first"), short: L10n.tr("Script open"))
         }
     }
 }
@@ -1102,7 +1105,8 @@ public struct OverlayReducer: Sendable {
         case "error":
             state.status = Self.errorStatus(reason: reason, aboutCall: aboutCall)
             switch reason {
-            case "no_api_key"?, "invalid_api_key"?: state.start?.readiness.answers = .off(.key)
+            case "no_api_key"?: state.start?.readiness.answers = .off(.noKey)
+            case "invalid_api_key"?: state.start?.readiness.answers = .off(.key)
             case "no_credit"?: state.start?.readiness.answers = .off(.credit)
             case Self.answersOffReason?, VerseRunner.protocolMismatch?: state.start?.readiness.answers = .off(.other)
             default: break

@@ -420,8 +420,9 @@ public final class DictationController: ObservableObject {
         }
     }
 
-    /// A meeting or run started: a recording (or one being finalised) is dropped and the microphone released at once.
-    /// An insertion already under way finishes (the microphone is closed by then).
+    /// A meeting, a practice interview or the prompter started (`VerseController.dictationBlocked`): a recording, or one being
+    /// finalised, is dropped with its request to Groq, and the microphone released at once. An insertion already under way finishes
+    /// (its Return is skipped).
     public func runBecameActive() {
         guard phase == .recording || phase == .finalising else { return }
         log("dictation: cancelled, a run started")

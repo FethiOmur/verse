@@ -122,9 +122,11 @@ struct VerseListen {
             stream = try await session.start()
         } catch let e as ListenError {
             status(["type": "issue", "code": e.code, "message": e.description])
+            await NemotronModel.unloadIdle()
             exit(e.code == "permission_denied" ? 3 : 1)
         } catch {
             status(["type": "issue", "code": "error", "message": "\(error)"])
+            await NemotronModel.unloadIdle()
             exit(1)
         }
         let routes = await session.routes()
@@ -174,6 +176,8 @@ struct VerseListen {
         levelsTask?.cancel()
         _ = signals
         status(["state": "stopped", "events": count, "droppedEchoEvents": session.droppedEchoEvents])
+        // As in verse-run: a process that ends with a loaded model leaves Core ML's 100 MB temp bundle behind.
+        await NemotronModel.unloadIdle()
     }
 }
 

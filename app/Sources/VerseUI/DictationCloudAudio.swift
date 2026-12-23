@@ -53,7 +53,8 @@ public struct DictationResampler: Sendable, Equatable {
 /// and `overflowed` is set: the cloud engine then uses the on-device text rather than send half a dictation.
 ///
 /// `record` may be called on a real-time audio thread: it converts under an unfair lock, as `DictationInputMeter` does. It
-/// never touches the disk; the samples go when the transcriber goes.
+/// never touches the disk. The microphone source holds it too, so the samples go once the Apple engine has closed, which can be
+/// a moment after the text was inserted.
 public final class DictationAudioRecorder: @unchecked Sendable {
     public static let maxSeconds: TimeInterval = 300
 

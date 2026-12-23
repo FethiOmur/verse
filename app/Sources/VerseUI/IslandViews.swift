@@ -447,12 +447,20 @@ private extension View {
     func proposingHeight(_ maxHeight: CGFloat) -> some View { ProposeHeight(maxHeight: maxHeight) { self } }
 }
 
+/// The deep points that the version of a card on screen leaves out. Only the version `ViewThatFits` picked reports one.
+private struct HiddenPoints: PreferenceKey {
+    static let defaultValue = 0
+    static func reduce(value: inout Int, nextValue: () -> Int) { value = max(value, nextValue()) }
+}
+
 /// The question card: hearing (the heard question), the answer, or what continues his own line.
 struct CardView: View {
     var card: OverlayCard
     var scale: CGFloat
     /// Room for the body under the band. nil: as tall as the content (previews).
     var maxHeight: CGFloat?
+    /// How many deep points were left out for want of room, each time that changes (`Int.max`: all of them).
+    var onHidden: (Int) -> Void = { _ in }
     /// Whole words of the SAY line the owner has already said (`CardReading`).
     var spokenWords = 0
     /// The said words by index, when the reading jumped (`CardReading.struck`).
@@ -469,15 +477,17 @@ struct CardView: View {
         if let maxHeight {
             // Deep points drop first, oldest first, until the card fits; the last variant scrolls.
             ViewThatFits(in: .vertical) {
-                content(dropping: 0)
-                content(dropping: 1)
-                content(dropping: 2)
-                content(dropping: 3)
-                content(dropping: 4)
+                content(dropping: 0).preference(key: HiddenPoints.self, value: 0)
+                content(dropping: 1).preference(key: HiddenPoints.self, value: 1)
+                content(dropping: 2).preference(key: HiddenPoints.self, value: 2)
+                content(dropping: 3).preference(key: HiddenPoints.self, value: 3)
+                content(dropping: 4).preference(key: HiddenPoints.self, value: 4)
                 ScrollView(.vertical, showsIndicators: false) { content(dropping: card.deepPoints.count) }
                     .scrollBounceBehavior(.basedOnSize)
+                    .preference(key: HiddenPoints.self, value: .max)
             }
             .proposingHeight(maxHeight)
+            .onPreferenceChange(HiddenPoints.self) { n in MainActor.assumeIsolated { onHidden(n) } }
         } else {
             content(dropping: 0)
         }
@@ -597,13 +607,14 @@ struct LiveCardView: View {
     var scale: CGFloat
     var maxHeight: CGFloat?
     @ObservedObject var reading: CardReading
+    var onHidden: (Int) -> Void = { _ in }
     var marker: String? = nil
     var update: UpdatePage? = nil
     var nudge: OverlayNudge? = nil
     var onDismissNudge: () -> Void = {}
 
     var body: some View {
-        CardView(card: card, scale: scale, maxHeight: maxHeight, spokenWords: reading.spoken(for: card.say),
+        CardView(card: card, scale: scale, maxHeight: maxHeight, onHidden: onHidden, spokenWords: reading.spoken(for: card.say),
                  struck: reading.struckWords(for: card.say), marker: marker, update: update, nudge: nudge, onDismissNudge: onDismissNudge)
     }
 }

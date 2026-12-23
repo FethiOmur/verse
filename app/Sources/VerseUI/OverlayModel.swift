@@ -35,6 +35,8 @@ public final class OverlayModel: ObservableObject {
     private var shownTimer: (timer: Timer, due: TimeInterval)?
     /// The height of the island's body as it is laid out; the view sets it.
     var bodyHeight = 0.0
+    /// How many deep points the card left out to fit (at least: more than it has means all); the view sets it.
+    var hiddenDeepPoints = 0
     private var reducer: OverlayReducer
     private let clock: () -> TimeInterval
     private var timer: Timer?
@@ -314,12 +316,18 @@ public final class OverlayModel: ObservableObject {
     /// A page opened, turned or closed: his reading has another text now. The controller sets it.
     public var updateChanged: (() -> Void)?
 
-    /// ⌥⌘↑: opens the update, turns to its next page, and closes it after the last one.
-    public func stepUpdate() {
+    /// ⌥⌘↑: opens the update, turns to its next page, and closes it after the last one. `scriptOpen`: he reads a script in the prompter,
+    /// which stays; the wing says why no page comes.
+    public func stepUpdate(scriptOpen: Bool = false) {
         guard state.running, state.sim == nil, !stopping else { return }
         guard !updatePages.isEmpty else {
             historyLog?("update none prepared")
             flash(.noUpdate)
+            return
+        }
+        guard !scriptOpen else {
+            historyLog?("update not shown: a script is open")
+            flash(.scriptOpen)
             return
         }
         let next = updateIndex.map { $0 + 1 } ?? 0
@@ -366,7 +374,7 @@ public final class OverlayModel: ObservableObject {
             if updateIndex != nil || history.isPinned { view.behind = state.card.map { ShownTracker.Face($0, nudge: nil).key } }
         }
         let released = view.face.map { !$0.turnID.isEmpty && $0.turnID == reducer.releasedTurn } ?? false
-        for card in shown.observe(view, released: released, reading: reading, height: bodyHeight, now: now) { shownActions?(card) }
+        for card in shown.observe(view, released: released, reading: reading, height: bodyHeight, hidden: hiddenDeepPoints, now: now) { shownActions?(card) }
         scheduleShown()
     }
 

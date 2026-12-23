@@ -533,8 +533,8 @@ public final class VerseController: ObservableObject {
     public func startNow() { startNow(unpreparedOnly: false) }
 
     /// Start unprepared (⌥⇧⌘V, the menu row under Start, the meeting prompt when no prepared session matches): an unprepared call
-    /// at once, fed by the persona or the general prep when that is on. The selected session and the manual pick are left as
-    /// they are (owner decision 5).
+    /// at once. It is a work call: the persona or the general prep is loaded only when he says it is an interview. The selected
+    /// session and the manual pick are left as they are (owner decision 5).
     public func startUnprepared() { startNow(unpreparedOnly: true) }
 
     /// The session he picked by hand that a start may use (`SessionSelector.manualSession`).
@@ -749,11 +749,11 @@ public final class VerseController: ObservableObject {
         overlay.mark(m)
     }
 
-    /// "My update" (⌥⌘↑, the menu): the next page of what he prepared to say, over the live card. Ignored while he reads a script in the
-    /// prompter; a prompter that only shows the live card makes room.
+    /// "My update" (⌥⌘↑, the menu): the next page of what he prepared to say, over the live card. A script he reads in the
+    /// prompter stays, and the wing says so; a prompter that only shows the live card makes room.
     public func showMyUpdate() {
-        guard running, !stopping, !prompter.isOpen || prompter.source.isMeetingCard else { return }
-        overlay.stepUpdate()
+        guard running, !stopping else { return }
+        overlay.stepUpdate(scriptOpen: prompter.isOpen && !prompter.source.isMeetingCard)
     }
 
     /// His reading follows the text on the island: the live card, or the page of his update that covers it.
@@ -1295,7 +1295,7 @@ public final class VerseController: ObservableObject {
             start()
             var ok = false
             while Date().timeIntervalSince(t0) < readyTimeout {
-                if overlay.state.startup?.phase == .ready || overlay.state.startup?.phase == .listening { ok = true; break }
+                if overlay.state.start?.phase == .ready || overlay.state.start?.phase == .listening { ok = true; break }
                 if !running { break }
                 try? await Task.sleep(for: .milliseconds(50))
             }

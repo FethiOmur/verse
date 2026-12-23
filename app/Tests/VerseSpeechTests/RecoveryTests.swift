@@ -271,6 +271,27 @@ final class RecoveryTests: XCTestCase {
 
     // MARK: too far behind
 
+    /// A recognizer that fell behind and then failed is replaced once: the restart asked for was about the one that is gone.
+    func testAFailureAnswersTheRestartThatWasWaitingToo() async throws {
+        let fallback = FakeEngine("apple", sayAt: 0.5, text: "after")
+        let states = Box<ListenStatus>(), results = Box<EngineResult>()
+        let e = RecoveringEngine(primary: FakeEngine("local", failAt: 0.3), channel: .remote, makeFallback: { fallback },
+                                 makePrimary: { FakeEngine("local again") }, report: { _ in })
+        e.attach(channel: .remote) { states.add($0) }
+        _ = try await e.prepare()
+        let (input, cont) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .unbounded)
+        try await e.start(input: input) { results.add($0) }
+        for _ in 0..<3 { cont.yield(AnalyzerInput(buffer: Self.buffer(seconds: 0.1))) }
+        try await Task.sleep(for: .milliseconds(200))       // the failure is known, no buffer has come since
+        e.restartAtLivePosition()
+        for _ in 0..<10 { cont.yield(AnalyzerInput(buffer: Self.buffer(seconds: 0.1))) }
+        cont.finish()
+        try await e.finish()
+        XCTAssertEqual(states.items.map(\.state), ["engine_fallback"])
+        XCTAssertEqual(e.engineName, "apple")
+        XCTAssertEqual(results.items.map(\.text), ["after"])
+    }
+
     /// A recognizer that works through its audio only up to `stuckAt` (as one starved by a busy Mac does).
     final class StuckEngine: TranscriptionEngine, @unchecked Sendable {
         let lang = "en"

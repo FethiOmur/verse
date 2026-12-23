@@ -17,7 +17,7 @@ public struct Readiness: Equatable, Sendable {
         /// The first request failed, or the connection was lost, and no request has worked since.
         case notConfirmed
         case off(Reason)
-        public enum Reason: Equatable, Sendable { case connection, credit, key, other }
+        public enum Reason: Equatable, Sendable { case connection, credit, key, noKey, other }
     }
 
     public enum Transcript: Equatable, Sendable {
@@ -76,6 +76,7 @@ public struct Readiness: Equatable, Sendable {
         case .off(.connection): return Part(text: L10n.tr("Answers off: no connection"), tone: .problem)
         case .off(.credit): return Part(text: L10n.tr("Answers off: no credit"), tone: .problem)
         case .off(.key): return Part(text: L10n.tr("Answers off: key rejected"), tone: .problem)
+        case .off(.noKey): return Part(text: L10n.tr("Answers off: no API key"), tone: .problem)
         case .off(.other): return Part(text: L10n.tr("Answers off"), tone: .problem)
         }
     }

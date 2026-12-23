@@ -181,6 +181,18 @@ final class MyUpdateTests: XCTestCase {
         XCTAssertEqual(m.state.wing?.text, "No update prepared")
     }
 
+    func testAnOpenScriptStaysAndTheWingSaysWhy() {
+        let m = model()
+        m.stepUpdate(scriptOpen: true)
+        XCTAssertNil(m.updateOnScreen)
+        XCTAssertEqual(m.state.wing?.text, "Close the script first")
+        m.stepUpdate()
+        XCTAssertNotNil(m.updateOnScreen)
+        let none = model(pages: [])
+        none.stepUpdate(scriptOpen: true)
+        XCTAssertEqual(none.state.wing?.text, "No update prepared", "closing the script would not help")
+    }
+
     func testAnEarlierAnswerIsStillThereBehindThePage() {
         let m = model()
         answer(m, "r1", "The first answer.")
