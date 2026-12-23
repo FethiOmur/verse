@@ -18,8 +18,8 @@ public enum GeneralPrep {
     public static let personaName = "persona-core"
     /// The marker the brain writes into a folder it compiled.
     static let compiledMarker = ".verse-compiled"
-    /// The files copied into an unprepared session, whichever exist.
-    static let files = ["pack.md", "bank.jsonl", "facts.jsonl", "glossary.jsonl", "snippets.jsonl"]
+    /// The files copied into an unprepared session, whichever exist. `pack-classic.md` is the short pack that Classic answers read.
+    static let files = ["pack.md", "pack-classic.md", "bank.jsonl", "facts.jsonl", "glossary.jsonl", "snippets.jsonl"]
 
     /// A standing prep folder, not a session: the general prep or the compiled persona.
     public static func isGeneral(_ session: String) -> Bool { session == name || session == personaName }

@@ -71,6 +71,23 @@ final class GeneralPrepTests: XCTestCase {
         }
     }
 
+    /// Classic answers read a short pack of their own beside the whole note.
+    func testTheShortPackComesAndGoesWithTheGeneralPrep() throws {
+        for standing in [true, false] {
+            let r = try root()
+            try makeGeneral(r)
+            let short = r.appendingPathComponent("general-core/pack-classic.md")
+            try "short".write(to: short, atomically: true, encoding: .utf8)
+            let n = try adhoc(r, .interview)
+            XCTAssertEqual(read(r, n, "pack-classic.md"), "short")
+            // The standing prep was compiled again without one while the call ran.
+            if !standing { try FileManager.default.removeItem(at: short) }
+            GeneralPrep.callTypeChanged(to: .work, in: SessionCatalog.url(n, root: r), root: r, use: true, personaOn: false)
+            XCTAssertNil(read(r, n, "pack-classic.md"), "standing: \(standing)")
+            XCTAssertEqual(read(r, n, "pack.md"), "")
+        }
+    }
+
     func testWhatHePreparedHimselfStaysWhateverTheType() throws {
         let r = try root()
         try makeGeneral(r)
