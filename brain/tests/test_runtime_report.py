@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 from verse_brain.runtime import report
 
@@ -315,6 +318,74 @@ def test_a_call_type_and_turns_without_a_card_by_rule_are_expected(tmp_path):
     assert [p["turn"] for p in found["question_suppressed"]] == [p["turn"] for p in found["turn_no_tier"]] == ["r3"]
     assert "owner_regenerated" not in found
     assert rep["totals"]["questions_to_owner"] == 2 and rep["totals"]["questions_with_card"] == 1
+
+
+
+def single_session(tmp: Path, turns: list[tuple], extra=(), start_route="single") -> dict:
+    """A call on the single route: (turn id, kind, cue, continues, events after the turn)."""
+    s = tmp / NAME
+    s.mkdir()
+    rows, events = [], [ev(T0 + 1, "start", mode="prepared", route="meeting", lang="en", answer_route=start_route), *extra]
+    for i, (tid, kind, cue, cont, after) in enumerate(turns, 1):
+        text = f"What do you think about the plan for the old harbor number {i}?"
+        rows.append(row(tid, "remote", text, 10.0 * i, kind=kind))
+        events.append(ev(T0 + 10 * i + 0.1, "turn", turn=tid, speaker="remote", kind=kind, cue=cue, text=text, words=12, continues=cont))
+        events += [ev(T0 + 10 * i + 1, name, turn=tid, **f) for name, f in after]
+    write_jsonl(s / "transcript.jsonl", rows)
+    write_jsonl(s / "events.jsonl", events)
+    return report.analyze(s, log_path=tmp / "none.log")
+
+
+def said(verdict, **f):
+    return "decision", {"verdict": verdict, "card": "k1-1", **f}
+
+
+CARD_W = ("card", {"tier": "W", "id": "k1-1", "kind": "say", "text": "We start in March."})
+
+
+def test_a_deliberate_silence_of_the_single_route_is_no_fault(tmp_path):
+    rep = single_session(tmp_path, [
+        ("r1", "question", True, None, [said("skip")]), ("r2", "statement", True, None, [said("skip")]), ("r3", "statement", False, None, [said("skip")]),
+        ("r4", "question", True, None, [said("nofact")]), ("r5", "question", True, None, [said("maybe")]),
+        ("r6", "question", True, None, [CARD_W, said("answer")]),
+        ("r7", "question", True, None, []), ("r8", "statement", True, "r7", [said("failed", error="offline"), said("skip")])])
+    assert rep["problems"] == []
+    [note] = by_kind(rep)["stayed_quiet"]
+    assert note["what"] == "stayed quiet on 3 turns that sounded like questions: r1 (00:10), r2 (00:20), r8 (01:20)"
+    assert note["what"] in report.render_markdown(rep) and note["severity"] == "low"
+    assert (rep["totals"]["questions_to_owner"], rep["totals"]["questions_with_card"]) == (1, 1)
+    assert "K" not in rep["totals"]["calls_seen_by_tier"]                 # a card's id is not the id of a nudge check
+
+
+@pytest.mark.parametrize("after, why", [
+    ([], "no error was recorded"), ([said("failed", error="timeout")], "timeout"), ([said("dropped", why="replaced")], "replaced"),
+    ([said("skip"), said("failed", error="timeout")], "timeout")])
+@pytest.mark.parametrize("kind", ["question", "statement"])
+def test_a_turn_the_single_route_never_decided_is_a_fault(tmp_path, after, why, kind):
+    rep = single_session(tmp_path, [("r1", kind, True, None, after)])
+    [fault] = rep["problems"]
+    assert fault["kind"] == ("question_no_card" if kind == "question" else "answer_lost") and fault["turn"] == "r1"
+    assert why in fault["what"] or (kind == "statement" and not after and "no end was recorded" in fault["what"])
+
+
+def test_the_route_in_force_counts_not_the_one_at_the_start(tmp_path):
+    lost = [("r1", "statement", False, None, [])]
+    (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
+    to_single = single_session(tmp_path / "a", lost, [ev(T0 + 2, "answer_route", route="single")], start_route="classic")
+    to_classic = single_session(tmp_path / "b", lost, [ev(T0 + 2, "answer_route", route="classic")])
+    assert "answer_lost" in by_kind(to_single) and "answer_lost" not in by_kind(to_classic)
+
+
+def test_a_piece_is_lost_when_the_next_one_was_never_asked_about(tmp_path):
+    rep = single_session(tmp_path, [("r1", "question", True, None, []), ("r2", "statement", False, "r1", [("card_suppressed", {"reason": "short"})])])
+    assert [p["turn"] for p in by_kind(rep)["question_no_card"]] == ["r1"]
+
+
+def test_every_event_the_brain_writes_is_known():
+    written = {name for p in Path(report.__file__).parent.glob("*.py") if p.name != "report.py"
+               for name in re.findall(r"""(?:_ev|_log)\(\s*["']([a-z_]+)["']""", p.read_text(encoding="utf-8"))}
+    assert {"decision", "answer_route", "answer_model", "embed", "embed_skip", "nudge_drop", "nudge_hold"} <= written
+    assert written <= report.KNOWN_EVENTS
 
 
 def route_session(tmp: Path, *, mode="prepared", route="room", nudges=True, log_line=False,

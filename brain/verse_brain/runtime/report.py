@@ -68,7 +68,8 @@ KNOWN_EVENTS = {
     "start", "turn", "probe", "card", "card_done", "card_suppressed", "card_held", "card_released", "own_card", "bank_verdict",
     "point_dropped", "room_gate", "room_text", "card_now", "card_mark", "regenerate", "lang_dominant", "route", "history",
     "follow_state", "follow_embed_state", "follow_diverged", "call_dropped",
-    "nudge_gate", "nudge_judge", "nudge_fire", "nudge_retire", "shown", "call_type",
+    "nudge_gate", "nudge_judge", "nudge_fire", "nudge_retire", "nudge_drop", "nudge_hold", "shown", "call_type",
+    "answer_route", "answer_model", "decision", "embed", "embed_skip",
 }
 NORMAL_STATUS = {"warming", "ready", "restarting"}     # restarting is reported from the log's restart line itself
 HIGH_STATUS = {"error", "offline", "credit_exhausted"}
@@ -76,7 +77,11 @@ OK_SUPPRESS = {"card_now_covers"}                      # the question was answer
 # no card by itself, by rule: a private call, or words that reached the brain too late to answer (⌥⌘↩ still answers both)
 EXPECTED_SUPPRESS = {"private": "(private call: only on the key)", "behind": "(words too old)"}
 # turns that reach no tier on purpose (also: addressed to someone else, the owner reading his own card aloud)
-BENIGN_NO_TIER = OK_SUPPRESS | EXPECTED_SUPPRESS.keys() | {"for_others", "probe_skipped_own_score"}
+BENIGN_NO_TIER = OK_SUPPRESS | EXPECTED_SUPPRESS.keys() | {"for_others", "probe_skipped_own_score", "reading", "room_off"}
+# How the single answer route (answer_route.py) ended a turn on purpose (`decision.verdict`), as the question table shows it. Its other
+# verdicts: "answer" (the card is in the log), "failed" (with its error) and "dropped" (`why`: what ended it before there was an answer).
+DECIDED = {"skip": "(stayed quiet)", "maybe": "(only a hint)", "nofact": "(no fact for an answer)"}
+HIS_OWN = {"card_now", "regenerate", "answer_route", "call_type", "stop"}      # `why` of a dropped answer: something he did himself
 ROUTES = ("meeting", "phone", "room")
 ROOM_NUDGES_WHAT = ("ran on the microphone-only route; nudges are off on this route and the other side is not separated")
 ROOM_MEETING_WHAT = ("a meeting app took the microphone after Start; the session stayed on the microphone-only route")
@@ -238,6 +243,20 @@ class Turn:
     closed_by: str | None = None         # why the turn closed: quiet | gap | me | me_hold | flush
     acks: list[dict] = field(default_factory=list)       # `card{kind:"ack"}`: an acknowledgement line, not an answer card
     dropped: list[dict] = field(default_factory=list)    # `call_dropped` events of this turn
+    decisions: list[dict] = field(default_factory=list)  # `decision` events: how the single route ended its answers to this turn
+    single: bool = False                 # the single answer route was in force when the turn arrived
+
+    @property
+    def decided(self) -> str | None:
+        """What the single route decided last, when it was a decision and no fault."""
+        last = next((d.get("verdict") for d in reversed(self.decisions) if d.get("verdict") != "dropped"), None)
+        return last if isinstance(last, str) and last in DECIDED else None
+
+    @property
+    def undecided(self) -> str:
+        """Why the single route ended without a decision, "" when nothing says so."""
+        d = self.decisions[-1] if self.decisions else {}
+        return text_of(d.get("error")) or text_of(d.get("why")) or text_of(d.get("verdict"))
 
     @property
     def brain_kind(self) -> str | None:
@@ -480,6 +499,7 @@ def fill_run(run: Run, unknown: Counter) -> None:
         t.t_end_wall = _row_wall(r)[0]
         t.continues = sid(r.get("continues"))
         t.closed_by = sid(r.get("closed_by"))
+    single = False
     for e in run.events:
         ev = e.get("ev")
         t_ev = num(e.get("t"))
@@ -489,6 +509,8 @@ def fill_run(run: Run, unknown: Counter) -> None:
         if not isinstance(ev, str) or ev not in KNOWN_EVENTS:
             unknown[ev if isinstance(ev, str) else f"<{type(ev).__name__}>"] += 1
             continue
+        if ev in ("start", "answer_route"):
+            single = e.get("answer_route" if ev == "start" else "route") == "single"
         if ev == "start":
             run.starts += 1
             if run.starts == 1:
@@ -503,6 +525,7 @@ def fill_run(run: Run, unknown: Counter) -> None:
             t = run.turn(tid)
             if t.ev_turn is None:
                 t.ev_turn = e
+                t.single = single
                 t.continues = t.continues or sid(e.get("continues"))
                 t.closed_by = t.closed_by or sid(e.get("closed_by"))
             if e.get("speaker") == "me" or "closed_by" in e or "continues" in e:
@@ -534,6 +557,8 @@ def fill_run(run: Run, unknown: Counter) -> None:
             run.drops.append(e)
             if tid:
                 run.turn(tid).dropped.append(e)
+        elif ev == "decision" and tid:
+            run.turn(tid).decisions.append(e)
         elif ev == "own_card" and tid:
             t = run.turn(tid)
             if t.own_bank is None:
@@ -892,8 +917,9 @@ def _turn_wall(t: Turn) -> float | None:
 
 
 def _reached_tier(t: Turn) -> bool:
-    """Some tier (S, F, D, a statement probe, the bank opener) was launched or answered for this turn."""
-    return bool(t.probe is not None or t.probe_id or t.cards or t.acks or t.card_done or t.own_bank is not None
+    """Some tier (S, F, D, a statement probe, the bank opener) or the single route was asked about this turn."""
+    return bool((t.single and not t.suppressed) or t.decisions or t.probe is not None or t.probe_id or t.cards or t.acks or t.card_done
+                or t.own_bank is not None
                 or any(sid(d.get("id")) for d in t.dropped))
 
 
@@ -1264,15 +1290,17 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
     cards_by_tier: Counter = Counter()
     calls_seen: set[str] = set()
     q_owner = q_card = 0
+    quiet: list[str] = []                 # turns that sounded like questions and got a SKIP
+    continued = {t.continues for t in run.turns.values() if t.continues and not t.suppressed}
     for tid in run.order:
         t = run.turns[tid]
         if t.in_transcript:
             speakers[t.speaker or "?"] += 1
         for c in t.cards:
-            if sid(c.get("id")):
+            if sid(c.get("id")) and c.get("tier") != "W":        # there the id names the card; its requests are in calls.jsonl
                 calls_seen.add(c["id"])
         for d in t.card_done + t.acks:
-            if sid(d.get("id")):
+            if sid(d.get("id")) and d.get("tier") != "W":
                 calls_seen.add(d["id"])
         if t.probe_id:
             calls_seen.add(t.probe_id)
@@ -1313,6 +1341,14 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
                       source="events.jsonl")
         elif t.probe == "none" and not t.probe_discarded:
             f.add("probe_no_verdict", LOW, "the statement probe gave no verdict", run=run, turn=t, call=t.probe_id)
+        if fc is None and t.to_owner and t.decided == "skip" and (t.question or t.ev_turn is not None and t.ev_turn.get("cue") is True):
+            quiet.append(f"{tid} ({mmss(audio)})")
+        # a piece whose words were asked again with the next one is decided there
+        unasked = (t.single or t.decisions) and tid in continued and not t.decisions
+        lost = (t.single or t.decisions) and t.ev_turn is not None and fc is None and not t.suppressed and t.decided is None and not unasked
+        if lost and t.to_owner and not t.question and t.undecided not in HIS_OWN:
+            f.add("answer_lost", MED, f"the answer model was asked about this turn and gave no decision ({t.undecided or 'no end was recorded'})",
+                  run=run, turn=t)
         if not (t.question or fc is not None or probe_failed):
             continue
         nudge_here = ", ".join(t.nudges) or None
@@ -1332,6 +1368,9 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
         reasons = [text_of(s.get("reason")) for s in t.suppressed]
         if fc is None and (rule := next((EXPECTED_SUPPRESS[r] for r in reasons if r in EXPECTED_SUPPRESS), None)):
             row["card"] = rule           # not one of the questions that should have got a card
+            continue
+        if fc is None and (t.decided or unasked):
+            row["card"] = DECIDED.get(t.decided or "", "(answered with the next piece)")
             continue
         q_owner += 1
         if fc is not None:
@@ -1354,6 +1393,8 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
                 if c["turn"] == tid or (c["turn"] is None and ref is not None and ref - 1.0 <= c["wall"] <= ref + CAUSE_WINDOW_S)]
         hint += [f"{text_of(d.get('tier')) or '?'} call dropped ({text_of(d.get('reason')) or '?'})" for d in t.dropped
                  if d.get("reason") != "continues"]
+        if t.decisions:
+            hint.insert(0, f"the answer ended without a card: {t.undecided}")
         if reasons or t.held:
             why = ", ".join(r for r in reasons if r) or ("held, never released" if not t.released else "held")
             f.add("question_suppressed", MED, f"question to you got no card: suppressed ({why})", run=run, turn=t,
@@ -1361,6 +1402,11 @@ def analyze_run(run: Run, name: str, sdir: Path, bank: dict[str, dict], f: Findi
         else:
             f.add("question_no_card", HIGH, "question to you got no card" + (f" (likely: {hint[0]})" if hint else
                   " and no error was recorded for it"), run=run, turn=t, turn_kind=t.brain_kind, probe=t.probe, causes=hint or None)
+
+    if quiet:
+        what = "1 turn that sounded like a question" if len(quiet) == 1 else f"{len(quiet)} turns that sounded like questions"
+        f.add("stayed_quiet", LOW, f"stayed quiet on {what}: {', '.join(quiet)}", run=run, said="",
+              key=f"stayed_quiet:{run.index}", turns=[x.split(" ")[0] for x in quiet])
 
     # calls seen through nudge checks
     for e in run.judges:
@@ -1440,7 +1486,7 @@ def _dq(s: str) -> str:
 
 
 NUDGE_KINDS = {"nudge_rejected", "nudge_call_error", "nudge_discarded", "k_max_tokens", "nudge_never_fired"}
-NO_REPRODUCE = {"ack_card", "island_pinned", "call_dropped", "card_replaced_fast"}     # nothing a single replayed line shows
+NO_REPRODUCE = {"stayed_quiet", "ack_card", "island_pinned", "call_dropped", "card_replaced_fast"}     # nothing a single replayed line shows
 
 
 def reproduce(items: list[dict], runs: list[Run], sdir: Path, name: str) -> list[dict]:
