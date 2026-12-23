@@ -1795,13 +1795,24 @@ class Brain:
         r = await self.transport.ping(model, lane)
         self.limiters[model].update_from_headers(r.get("headers", {}))
 
+    async def _ping_all(self) -> None:
+        """One lost ping on a busy Mac or a weak Wi-Fi is not a lost connection: he reads "no connection" only after a second one."""
+        for again in (False, True):
+            try:
+                await asyncio.gather(*(self._ping_one(m, lane) for m in self.ping_models for lane in (0, 1)))
+                return
+            except Offline:
+                if again or self.offline:
+                    raise
+                await asyncio.sleep(self.config.ping_again_s)
+
     async def _ping_loop(self) -> None:
         while not self.stopped.is_set():
             await asyncio.sleep(self.config.offline_ping_every_s if self.offline else self.config.ping_every_s)
             if self.halted:
                 continue
             try:
-                await asyncio.gather(*(self._ping_one(m, lane) for m in self.ping_models for lane in (0, 1)))
+                await self._ping_all()
             except Offline:
                 if not self.offline:
                     self.offline = True

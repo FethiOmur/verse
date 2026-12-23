@@ -113,3 +113,26 @@ def test_simulated_api_failures_need_no_key(monkeypatch):
     assert isinstance(simulated_fault("offline"), Offline)
     assert isinstance(simulated_fault("auth"), AuthFailed) and isinstance(simulated_fault("credit"), CreditExhausted)
     assert simulated_fault("") is None and simulated_fault("nonsense") is None
+
+
+@pytest.mark.parametrize("lost, seen", [(1, []), (99, ["offline"])])
+def test_one_lost_ping_is_not_a_lost_connection(lost, seen):
+    async def go():
+        b, t, em = make(ping_every_s=0.01, offline_ping_every_s=0.01, ping_again_s=0.01, keepalive_check_s=9)
+        await start(b)
+        n, left, ping = len(em.events), [lost], t.ping
+
+        async def flaky(model, lane):
+            await ping(model, lane)
+            if lane == 0 and left[0]:
+                left[0] -= 1
+                raise Offline("down")
+            return {}
+
+        t.ping = flaky
+        task = asyncio.create_task(b._ping_loop())
+        await asyncio.sleep(0.3)
+        task.cancel()
+        return [e["state"] for e in em.events[n:] if e["type"] == "status"]
+
+    assert asyncio.run(go()) == seen

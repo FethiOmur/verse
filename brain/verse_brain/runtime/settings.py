@@ -102,6 +102,7 @@ class Config:
     hedge_after_s: float = 1.5      # S/F (Haiku)
     hedge_after_s_d: float = 2.0    # D: healthy first bytes reach ~1.5 s (P1-2 live run)
     ping_every_s: float = 30.0
+    ping_again_s: float = 1.0                # a lost ping is repeated after this long before the call counts as offline
     prewarm_attempts: int = 3
     prewarm_attempt_s: float = 12.0   # a healthy pre-warm takes ~1-2 s; longer means a stalled connection
     prewarm_backoff_s: float = 1.0    # wait before retrying a pre-warm that got 5xx/overloaded/429 (doubles per attempt)
