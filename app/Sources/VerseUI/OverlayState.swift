@@ -76,7 +76,9 @@ public enum OverlayStatus: Equatable, Sendable {
     case rateLimited
     case creditExhausted(String)
     case restarting
-    case error(String)
+    /// A plain sentence for the panel, and the few words that say the same in the wing (nil: "Error"). Never the raw text of a
+    /// failure: that is in the log.
+    case error(String, wing: String? = nil)
     /// Audio recording ("audioCapture") or microphone permission is missing; the overlay offers System Settings.
     case permission(String)
     /// ⌥⌘V was pressed once while a session runs: "Press ⌥⌘V again to stop" for `StopConfirm.window` seconds.
@@ -127,7 +129,7 @@ public enum OverlayStatus: Equatable, Sendable {
         case .rateLimited: return L10n.tr("Rate limited")
         case .creditExhausted: return L10n.tr("No credit")
         case .restarting: return L10n.tr("Restarting")
-        case .error: return L10n.tr("Error")
+        case .error(_, let wing): return wing ?? L10n.tr("Error")
         case .permission: return L10n.tr("Needs access")
         case .stopConfirm: return L10n.tr("Stop?")
         case .meMissing: return L10n.tr("No profile")
@@ -138,12 +140,12 @@ public enum OverlayStatus: Equatable, Sendable {
     /// The longer explanation, when there is one.
     public var detail: String? {
         switch self {
-        case .creditExhausted(let m), .error(let m): return m.isEmpty ? nil : m
+        case .creditExhausted(let m), .error(let m, _): return m.isEmpty ? nil : m
         case .permission(let k):
             return k == "microphone"
                 ? L10n.tr("Verse needs the microphone to hear your side of the call. Allow it in System Settings, then press Start again.")
                 : L10n.tr("Verse needs System Audio Recording to hear the meeting app. Allow it in System Settings, then press Start again.")
-        case .restarting: return L10n.tr("The brain stopped; restarting it.")
+        case .restarting: return L10n.tr("Answers are starting again. The transcript goes on.")
         case .stopConfirm: return L10n.tr("Verse keeps listening if you don't.")
         case .meMissing: return L10n.tr("Verse answers without it. Build it on the Me page.")
         case .reconnected: return L10n.tr("A few seconds may be missing from the transcript.")
@@ -159,13 +161,12 @@ public enum OverlayStatus: Equatable, Sendable {
         }
     }
 
-    /// While a session runs, an answer card is shown over this status instead of behind it (review H6): one failed call must
-    /// not hide every later card until Dismiss. The status stays in the state (the capsule's chip) and its panel comes back
-    /// when no card is open.
-    public var yieldsToCard: Bool {
+    /// How the wing draws it: something is limited (amber), something stopped (coral), or only said (white).
+    var wingTone: IslandWing.Tone {
         switch self {
-        case .error, .reconnected: return true
-        default: return false
+        case .error: return .failed
+        case .stopConfirm, .reconnected: return .plain
+        default: return .limited
         }
     }
 
@@ -173,6 +174,53 @@ public enum OverlayStatus: Equatable, Sendable {
     public var isTransientNotice: Bool {
         if case .reconnected = self { return true }
         return false
+    }
+}
+
+/// What the wing says about a key he pressed. It shows in the same call as the press.
+public enum KeyNote: Equatable, Sendable {
+    /// ⌥⌘↩ and ⌥⌘R: on their way, until the first line.
+    case answering
+    case newAnswer
+    /// The two ways ⌥⌘↩ and ⌥⌘R end without a line.
+    case nothingHeard
+    case noAnswer
+    /// ⌥⌘↓, set and taken back.
+    case markedBad
+    case markRemoved
+    /// ⌥⌘R or ⌥⌘↓ with no answer on screen.
+    case noCard
+
+    var isWaiting: Bool { self == .answering || self == .newAnswer }
+
+    /// How long a note that does not wait for anything stays.
+    var duration: TimeInterval { self == .nothingHeard || self == .noAnswer ? 4 : 1.5 }
+
+    var wing: IslandWing {
+        switch self {
+        case .answering: return IslandWing(L10n.tr("Answering…"))
+        case .newAnswer: return IslandWing(L10n.tr("New answer…"))
+        case .nothingHeard: return IslandWing(L10n.tr("Nothing heard yet"))
+        case .noAnswer: return IslandWing(L10n.tr("No answer · ⌥⌘↩ again"), short: L10n.tr("No answer"))
+        case .markedBad: return IslandWing(L10n.tr("Marked bad"))
+        case .markRemoved: return IslandWing(L10n.tr("Mark removed"))
+        case .noCard: return IslandWing(L10n.tr("No answer on screen"), short: L10n.tr("No answer"))
+        }
+    }
+}
+
+/// A few words in the island's right wing.
+struct IslandWing: Equatable {
+    enum Tone { case plain, limited, failed }
+    var text: String
+    /// Says the same where `text` does not fit (a narrow card).
+    var short: String?
+    var tone = Tone.plain
+
+    init(_ text: String, short: String? = nil, tone: Tone = .plain) {
+        self.text = text
+        self.short = short
+        self.tone = tone
     }
 }
 
@@ -197,6 +245,10 @@ public struct OverlayState: Equatable, Sendable {
     /// The tag names someone else (shown dimmed, no SAY line).
     public var tagDimmed = false
     public var status: OverlayStatus?
+    /// ⌥⌘V was pressed once: the island asks for the second press, whatever else it shows.
+    public var stopArmed = false
+    /// The answer to the key he pressed last, in the wing for a moment.
+    public var keyNote: KeyNote?
     public var card: OverlayCard?
     /// Topic chips (F4, `chip` with `kind:"topic"`) while no card is open: a slim row under the capsule.
     public var topics: [OverlayChip] = []
@@ -242,11 +294,23 @@ public struct OverlayState: Equatable, Sendable {
 
     public init() {}
 
-    /// A status message takes the island's body (the first rule of `IslandKind.resolve`): a per-call error in a running
-    /// session gives way to an answer card (review H6); everything else keeps its panel.
+    /// A status message takes the island's body (the first rule of `IslandKind.resolve`). Never the place of an answer in a
+    /// running call: the status is in the wing then, and its panel opens when the card closes. A practice interview has no
+    /// status in its wing, so it keeps the panel.
     var statusPanelShowing: Bool {
         guard let st = status, st.needsPanel else { return false }
-        return !(st.yieldsToCard && running && card != nil)
+        return !(running && card != nil && sim == nil)
+    }
+
+    /// The wing's answer to a key: the stop question first, then the note.
+    var pressWing: IslandWing? {
+        if stopArmed || status == .stopConfirm { return IslandWing(L10n.tr("⌥⌘V again to stop"), short: L10n.tr("Stop? ⌥⌘V")) }
+        return keyNote?.wing
+    }
+
+    /// What the wing says before any tag: a key's answer, else the status.
+    var wing: IslandWing? {
+        pressWing ?? status.map { IslandWing($0.shortTitle, tone: $0.wingTone) }
     }
 
     /// `en · for you`, or `practice · Q3/8` during a practice interview.
@@ -355,6 +419,8 @@ public struct OverlayConfig: Equatable, Sendable {
     public var audibleHold: TimeInterval = 2.5
     /// How long a "reconnected" notice stays (`OverlayStatus.reconnected`).
     public var noticeDuration: TimeInterval = 4
+    /// A key press that asked for an answer says "No answer" when no line came within this many seconds.
+    public var keyAnswerWait: TimeInterval = 6
     /// A continuation whose only SAY line is a bank opener waits at most this long for its own S/F answer before the opener
     /// takes the card anyway (`OverlayReducer.promoteContinuation`). The brain hedges a slow F at 1.5 s (`hedge_after_s`) and
     /// D waits 3 s for F's BANK line (`bank_verdict_wait_s`): an F that has no SAY line by then is not coming soon. The clock
@@ -402,11 +468,24 @@ public struct OverlayReducer: Sendable {
     /// What failed for good, per channel: a capture (`capture_failed`) and a recognizer (`speech_failed`) are tracked apart, so
     /// one channel's recovery never takes down another channel's (or the other kind's) failure, and a second failure never
     /// replaces the first. The panel shows every entry still here.
-    private var failures: [ChannelFailure: String] = [:]
-    /// The `.error` message the failures last put up, so a recovery only takes down (or rewrites) its own panel.
-    private var failurePanel: String?
+    private var failures: Set<ChannelFailure> = []
+    /// The `.error` the failures last put up, so a recovery only takes down (or rewrites) its own panel.
+    private var failurePanel: OverlayStatus?
     /// When the "reconnected" notice on screen goes.
     private var noticeUntil: TimeInterval?
+
+    /// The answer a key press waits for.
+    private struct KeyWait: Sendable {
+        var note: KeyNote
+        var since: TimeInterval
+        /// The card-now turn the brain opened for it; nil until its first message.
+        var turn: String?
+    }
+    private var keyWait: KeyWait?
+    /// The turn of a press that already got "No answer": a line that comes after all takes the note down.
+    private var givenUpTurn: String?
+    /// A note that goes by itself. It covers a wait, which goes on under it.
+    private var keyFlash: (note: KeyNote, until: TimeInterval)?
 
     /// One channel's permanent failure. `channel` nil: the issue text named no channel.
     private struct ChannelFailure: Hashable, Sendable {
@@ -419,6 +498,26 @@ public struct OverlayReducer: Sendable {
             let c: Int
             switch channel { case .remote?: c = 0; case .me?: c = 1; case nil: c = 2 }
             return c * 2 + kind.rawValue
+        }
+
+        var sentence: String {
+            switch (kind, channel) {
+            case (.capture, .remote?): return L10n.tr("Verse cannot hear the meeting.")
+            case (.capture, .me?): return L10n.tr("Verse cannot hear your microphone.")
+            case (.capture, nil): return L10n.tr("Verse lost the audio.")
+            case (.speech, .remote?): return L10n.tr("The other side is no longer transcribed.")
+            case (.speech, .me?): return L10n.tr("Your side is no longer transcribed.")
+            case (.speech, nil): return L10n.tr("The transcript stopped.")
+            }
+        }
+
+        var wing: String {
+            switch (kind, channel) {
+            case (.capture, .remote?): return L10n.tr("No meeting audio")
+            case (.capture, .me?): return L10n.tr("Mic stopped")
+            case (.capture, nil): return L10n.tr("No audio")
+            case (.speech, _): return L10n.tr("Transcript stopped")
+            }
         }
     }
 
@@ -530,6 +629,103 @@ public struct OverlayReducer: Sendable {
         state.regenerating = false
     }
 
+    // MARK: the answer to a key press
+
+    /// ⌥⌘↩ or ⌥⌘R asked for an answer: the wing says so until the first line, "Nothing heard yet", or "No answer".
+    mutating func keyAsked(_ note: KeyNote, now: TimeInterval) {
+        keyWait = KeyWait(note: note, since: now)
+        keyFlash = nil
+        givenUpTurn = nil
+        showKeyNote()
+    }
+
+    /// A note that needs no answer from the brain.
+    mutating func keyFlashed(_ note: KeyNote, now: TimeInterval) {
+        keyFlash = (note, now + note.duration)
+        showKeyNote()
+    }
+
+    /// The press got no answer. A status that says why (no connection, no credit) is left to speak: pressing again would not help.
+    mutating func keyFailed(now: TimeInterval) {
+        guard let w = keyWait else { return }
+        keyWait = nil
+        givenUpTurn = w.turn
+        keyFlash = nil
+        if !answersStopped { keyFlash = (.noAnswer, now + KeyNote.noAnswer.duration) }
+        showKeyNote()
+    }
+
+    /// When the note on screen changes by itself; nil: it does not.
+    var keyNoteDeadline: TimeInterval? {
+        [keyFlash?.until, keyWait.map { $0.since + config.keyAnswerWait }].compactMap { $0 }.min()
+    }
+
+    private mutating func showKeyNote() { state.keyNote = keyFlash?.note ?? keyWait?.note }
+
+    private mutating func clearKeyNotes() {
+        keyWait = nil
+        keyFlash = nil
+        givenUpTurn = nil
+        showKeyNote()
+    }
+
+    /// No answer can come until this status goes.
+    private var answersStopped: Bool {
+        switch state.status {
+        case .offline?, .creditExhausted?, .restarting?: return true
+        case .error?: return ["no_api_key", "invalid_api_key", Self.answersOffReason].contains { state.status == Self.errorStatus(reason: $0) }
+        default: return false
+        }
+    }
+
+    /// The first message about a card-now turn nobody knew before belongs to the press that waits. Read before the message is
+    /// applied (which makes the turn known).
+    private mutating func claimKeyTurn(_ o: [String: JSONValue]) {
+        guard keyWait != nil, keyWait?.turn == nil, let tid = o[string: "turn_id"], Self.isNowTurn(tid), turns[tid] == nil else { return }
+        keyWait?.turn = tid
+    }
+
+    /// Ends the wait when the brain's message `o` (already applied) brought a line, or the news that none comes.
+    private mutating func settleKey(_ o: [String: JSONValue], now: TimeInterval) {
+        let stage = o.type == "metric" ? o[string: "stage"] : nil
+        if stage == "card_now_empty" {
+            clearKeyNotes()
+            keyFlashed(.nothingHeard, now: now)
+            return
+        }
+        // The brain is still writing the previous new answer: that is the one to wait for.
+        if stage == "regenerate_busy", let by = o[string: "by"] { keyWait?.turn = by }
+        if let tid = keyWait?.turn ?? givenUpTurn, hasLine(tid) {
+            keyWait = nil
+            givenUpTurn = nil
+            if keyFlash?.note == .noAnswer { keyFlash = nil }
+            showKeyNote()
+            return
+        }
+        guard let wait = keyWait else { return }
+        switch o.type {
+        case "status":
+            guard ["error", "offline", "credit_exhausted"].contains(o[string: "state"] ?? "") else { return }
+            // An error about another turn's call says nothing about this one.
+            if let tid = o[string: "turn_id"], !tid.isEmpty, tid != wait.turn { return }
+            keyFailed(now: now)
+        case "metric":
+            if stage == "regenerate_empty" || (stage == "regenerate_done" && o[string: "turn_id"] == wait.turn) { keyFailed(now: now) }
+        default:
+            break
+        }
+    }
+
+    /// Something of turn `tid`'s answer can be read.
+    private func hasLine(_ tid: String) -> Bool {
+        if let c = state.card, c.turnID == tid, !c.isEmpty { return true }
+        return lines.values.contains { l in
+            guard l.turnID == tid else { return false }
+            let p = Self.parseLines(l)
+            return p.say != nil || !p.items.isEmpty
+        }
+    }
+
     public mutating func reset(lang: String) {
         state = OverlayState()
         state.lang = lang
@@ -550,7 +746,8 @@ public struct OverlayReducer: Sendable {
         lastAudible = -.infinity
         callCue = nil
         clearableError = false
-        failures = [:]
+        clearKeyNotes()
+        failures = []
         failurePanel = nil
         noticeUntil = nil
     }
@@ -584,9 +781,11 @@ public struct OverlayReducer: Sendable {
     public mutating func apply(_ e: RunnerEvent, now: TimeInterval) {
         switch e {
         case .brain(let o):
+            claimKeyTurn(o)
             applyBrain(o, now: now)
             refreshBackground(o[string: "turn_id"])
             promoteContinuation(o[string: "turn_id"], now: now)
+            settleKey(o, now: now)
         case .chip(let o):
             applyChip(o, now: now)
             refreshBackground(o[string: "turn_id"])
@@ -595,7 +794,10 @@ public struct OverlayReducer: Sendable {
             applyOutbound(o, now: now)
             refreshBackground(o[string: "turn_id"])
             promoteContinuation(o[string: "turn_id"], now: now)
-        case .status(let st, let m): applyStatus(st, message: m)
+        case .status(let st, let m):
+            // The runner's own `error` is one thing: it gave the brain up, no answers for the rest of the call.
+            applyStatus(st, message: m, reason: st == "error" ? Self.answersOffReason : nil)
+            if st == "error" || st == "restarting" { keyFailed(now: now) }
         case .issue(let code, let m, let channel):
             applyIssue(code, message: m, channel: channel, now: now)
         case .level(let remote, let me): applyLevel(remoteDbfs: remote, meDbfs: me, now: now)
@@ -618,8 +820,10 @@ public struct OverlayReducer: Sendable {
             state.remoteSpeaking = false
             state.remoteBars = [0, 0, 0]
             state.meBars = [0, 0, 0]
+            state.stopArmed = false
+            clearKeyNotes()
             if state.status?.isTransientNotice == true { state.status = nil; noticeUntil = nil }
-            if code != 0, state.status == nil { state.status = .error(L10n.tr("The session ended with an error.")) }
+            if code != 0, state.status == nil { state.status = Self.endStatus(code: code) }
             if code == 0, state.status == .restarting || state.status == .offline || state.status == .rateLimited { state.status = nil }
         }
         if case .ended = e { pendingContinuation = nil }
@@ -633,6 +837,11 @@ public struct OverlayReducer: Sendable {
         if let until = noticeUntil, now >= until {
             noticeUntil = nil
             if state.status?.isTransientNotice == true { state.status = nil }
+        }
+        if let w = keyWait, now - w.since >= config.keyAnswerWait { keyFailed(now: now) }
+        if let f = keyFlash, now >= f.until {
+            keyFlash = nil
+            showKeyNote()
         }
         if state.remoteSpeaking, now - lastAudible >= config.audibleHold {
             state.remoteSpeaking = false
@@ -660,7 +869,7 @@ public struct OverlayReducer: Sendable {
         state.activity = .warming
         state.route = route
         state.unprepared = unprepared
-        state.startup = StartupPanel(phase: .starting(step: L10n.tr("Starting the brain and loading models")), session: session, app: app,
+        state.startup = StartupPanel(phase: .starting(step: L10n.tr("Loading speech recognition and answers")), session: session, app: app,
                                      route: route, lang: lang, autoLang: auto)
     }
 
@@ -699,43 +908,72 @@ public struct OverlayReducer: Sendable {
 
     mutating func setStatus(_ s: OverlayStatus?) { state.status = s }
 
+    mutating func setStopArmed(_ on: Bool) { state.stopArmed = on }
+
     mutating func setPrompt(_ p: MeetingPrompt?) { state.meetingPrompt = p }
 
-    /// The sentence for a `reason` the brain put on a `status` event (brain/verse_brain/runtime/engine.py: NO_API_KEY,
-    /// INVALID_API_KEY). Without one the brain's own English `message` is shown, as before.
-    static func reasonText(_ reason: String?) -> String? {
+    /// The runner gave the brain up: no answers for the rest of the call.
+    static let answersOffReason = "answers_off"
+
+    /// What an `error` says, by its `reason` (brain/verse_brain/runtime/engine.py: NO_API_KEY, INVALID_API_KEY, BAD_SESSION;
+    /// `answersOffReason` is the runner's). `aboutCall`: the brain named the call that failed. The raw message is never shown:
+    /// the controller logs it.
+    static func errorStatus(reason: String?, aboutCall: Bool = false) -> OverlayStatus {
         switch reason {
-        case "no_api_key": return L10n.tr("No Anthropic API key. Add it in Settings, then start again.")
-        case "invalid_api_key": return L10n.tr("The Anthropic API key was not accepted. Check it in Settings, then start again.")
-        default: return nil
+        case "no_api_key"?:
+            return .error(L10n.tr("No Anthropic API key. Add it in Settings, then start again."), wing: L10n.tr("No API key"))
+        case "invalid_api_key"?:
+            return .error(L10n.tr("The Anthropic API key was not accepted. Check it in Settings, then start again."), wing: L10n.tr("Key rejected"))
+        case "bad_session"?:
+            return .error(L10n.tr("The files of this session cannot be read. Prepare it again, or start unprepared."))
+        case answersOffReason?:
+            return .error(L10n.tr("Answers are off for the rest of this call. The transcript goes on."), wing: L10n.tr("Answers are off"))
+        default:
+            return aboutCall ? .error(L10n.tr("That answer failed. Verse keeps listening."), wing: L10n.tr("Answer failed"))
+                             : .error(L10n.tr("Something went wrong. The details are in the log."))
         }
     }
 
-    private mutating func applyStatus(_ st: String, message: String, reason: String? = nil) {
+    /// Why listening did not start (or did not come back after a switch), by `ListenError.code`.
+    static func listenStatus(code: String) -> OverlayStatus {
+        switch code {
+        case "tap_failed": return .error(L10n.tr("Verse cannot reach the meeting app's audio. Open the call, then start again."))
+        case "mic_failed": return .error(L10n.tr("The microphone did not open. Check the input device, then start again."))
+        case "speech_unavailable": return .error(L10n.tr("Speech recognition did not start. Try again, or choose another call language in Settings."))
+        default: return .error(L10n.tr("Verse could not start listening. Try again."))
+        }
+    }
+
+    /// A run that ended with an exit code and no status of its own (`VerseRunner.run`: 2 is an unreadable session folder).
+    static func endStatus(code: Int32) -> OverlayStatus {
+        code == 2 ? errorStatus(reason: "bad_session") : .error(L10n.tr("The session ended with an error."))
+    }
+
+    private mutating func applyStatus(_ st: String, message: String, reason: String? = nil, aboutCall: Bool = false) {
         switch st {
         case "warming":
             state.activity = .warming
             if state.startup != nil { state.startup?.answersWarming = true }
         case "ready":
             state.startup?.answersWarming = false
-            if case .starting? = state.startup?.phase { state.startup?.phase = .starting(step: L10n.tr("Brain ready · starting speech recognition")) }
+            if case .starting? = state.startup?.phase { state.startup?.phase = .starting(step: L10n.tr("Answers ready · starting speech recognition")) }
             if state.activity == .warming || state.activity == .offline || state.activity == .idle { state.activity = .listening }
             if state.status == .offline || state.status == .rateLimited || state.status == .restarting { state.status = nil }
         case "offline":
             state.status = .offline
             state.activity = .offline
         case "rate_limited": state.status = .rateLimited
-        case "credit_exhausted": state.status = .creditExhausted(message)
+        case "credit_exhausted": state.status = .creditExhausted(L10n.tr("Your Anthropic credit is used up. Add credit, then start again."))
         case "refusal": break   // the fast tiers show nothing; D still answers
         case "restarting": state.status = .restarting
         case "error":
-            state.status = .error(Self.reasonText(reason) ?? message)
+            state.status = Self.errorStatus(reason: reason, aboutCall: aboutCall)
             // A brain error in a running call (one failed request, an internal error) goes away with the next card that has
             // content. A missing or rejected key, no credit or a bad session folder stays until dismissed.
             clearableError = state.running && !Self.lastingErrorReasons.contains(reason ?? "")
             return
         case "permission_denied": state.status = .permission(message)
-        case "listen_failed": state.status = .error(message)
+        case "listen_failed": state.status = Self.listenStatus(code: message)
         default: break
         }
         // Any other status replaces the error; `listen_failed` is an error of its own that no card can clear.
@@ -753,10 +991,8 @@ public struct OverlayReducer: Sendable {
         switch code {
         case "permission_denied": state.status = .permission(m.contains("microphone") ? "microphone" : "audioCapture")
         case "capture_failed", "speech_failed":
-            failures[ChannelFailure(kind: code == "capture_failed" ? .capture : .speech, channel: channel)] = m
-            let panel = failureText
-            state.status = .error(panel)
-            failurePanel = panel
+            failures.insert(ChannelFailure(kind: code == "capture_failed" ? .capture : .speech, channel: channel))
+            showFailures()
             clearableError = false
         case "capture_recovered":
             recover(.capture, channel: channel)
@@ -781,9 +1017,14 @@ public struct OverlayReducer: Sendable {
         noticeUntil = now + config.noticeDuration
     }
 
-    /// Every failure still standing, one line each, in a fixed order.
-    private var failureText: String {
-        failures.sorted { $0.key.order < $1.key.order }.map(\.value).joined(separator: "\n")
+    /// Puts up every failure still standing, one sentence each, in a fixed order; the wing names the first.
+    private mutating func showFailures() {
+        let standing = failures.sorted { $0.order < $1.order }
+        guard let first = standing.first else { return }
+        let text = standing.map(\.sentence) + [L10n.tr("If it does not come back, stop and start again.")]
+        let panel = OverlayStatus.error(text.joined(separator: " "), wing: first.wing)
+        state.status = panel
+        failurePanel = panel
     }
 
     /// A channel's capture or recognizer works again: its failure goes; the panel shows what is left, or goes too. A recovery
@@ -793,25 +1034,23 @@ public struct OverlayReducer: Sendable {
         if let channel {
             key = ChannelFailure(kind: kind, channel: channel)
         } else {
-            let ofKind = failures.keys.filter { $0.kind == kind }
+            let ofKind = failures.filter { $0.kind == kind }
             guard ofKind.count == 1, let only = ofKind.first else { return }
             key = only
         }
-        guard failures.removeValue(forKey: key) != nil else { return }
+        guard failures.remove(key) != nil else { return }
         // Only the panel the failures put up is changed; a status that replaced it since stays.
-        guard let shown = failurePanel, state.status == .error(shown) else { return }
+        guard let shown = failurePanel, state.status == shown else { return }
         if failures.isEmpty {
             state.status = nil
             failurePanel = nil
         } else {
-            let panel = failureText
-            state.status = .error(panel)
-            failurePanel = panel
+            showFailures()
         }
     }
 
     /// `reason`s of a brain `status error` that are not about one call (brain/verse_brain/runtime/engine.py).
-    static let lastingErrorReasons: Set<String> = ["no_api_key", "invalid_api_key", "no_credit", "bad_session"]
+    static let lastingErrorReasons: Set<String> = ["no_api_key", "invalid_api_key", "no_credit", "bad_session", answersOffReason]
 
     /// A new card with content proves the brain answers again: a per-call error and the rate-limit chip go (review H6; the
     /// brain never sends the `ready` that would clear `rate_limited`).
@@ -1120,7 +1359,8 @@ public struct OverlayReducer: Sendable {
             turns[tid, default: TurnInfo()].covered[cid, default: []].insert(Int(p))
             refreshCard(now: now)
         case "status":
-            applyStatus(o[string: "state"] ?? "", message: o[string: "message"] ?? "", reason: o[string: "reason"])
+            applyStatus(o[string: "state"] ?? "", message: o[string: "message"] ?? "", reason: o[string: "reason"],
+                        aboutCall: o[string: "turn_id"]?.isEmpty == false)
         case "metric":
             // AUTO language (brain runtime/lang.py): the call's dominant language and the language each turn's answer is in.
             switch o[string: "stage"] {
@@ -1384,6 +1624,12 @@ extension OverlayReducer {
         state.sim = SimOverlay(startedAt: now, voice: voice, showCaption: showCaption)
     }
 
+    /// A practice interview's status carries no `reason` (`SimEvent.status`): the two the owner can fix are read from the text.
+    private static func simReason(_ message: String) -> String? {
+        if message.hasPrefix("No API key") { return "no_api_key" }
+        return message.hasPrefix("API key rejected") ? "invalid_api_key" : nil
+    }
+
     public mutating func simToggleCaption() {
         state.sim?.showCaption.toggle()
     }
@@ -1403,7 +1649,7 @@ extension OverlayReducer {
         guard var sim = state.sim else { return }
         switch e {
         case .status(let st, let m):
-            if st == "voice_error" { sim.voiceFellBack = true } else { applyStatus(st, message: m) }
+            if st == "voice_error" { sim.voiceFellBack = true } else { applyStatus(st, message: m, reason: Self.simReason(m)) }
         case .progress(let i, let n):
             sim.qIndex = i
             sim.qTotal = n

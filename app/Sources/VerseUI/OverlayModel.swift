@@ -28,6 +28,8 @@ public final class OverlayModel: ObservableObject {
     private var reducer: OverlayReducer
     private let clock: () -> TimeInterval
     private var timer: Timer?
+    /// Fires when the key note on screen is due to change: the one-second clock would keep a 1.5 s note for up to 2.5 s.
+    private var noteTimer: (timer: Timer, due: TimeInterval)?
     /// The order in which turn ids first appeared in this session (remote turns as sent to the brain, card-now turns on their
     /// first brain line), for "newer than the card on screen" in `regenerate`.
     private var turnOrder: [String: Int] = [:]
@@ -100,15 +102,36 @@ public final class OverlayModel: ObservableObject {
         publish()
     }
 
-    /// "Press ⌥⌘V again to stop" on or off. It overlays whatever the island shows and never replaces a real status
-    /// (an error or a permission message stays; a "reconnected" notice gives way); taking it down leaves any other status alone.
+    /// The stop question on or off. The wing asks it whatever the island shows. It is also a status, so that it has a panel when
+    /// no card is open, but never in place of a real one (an error or a permission message stays; a "reconnected" notice gives
+    /// way); taking it down leaves any other status alone.
     public func setStopConfirm(_ on: Bool) {
+        reducer.setStopArmed(on)
         if on {
             let s = reducer.state.status
             if s == nil || s == .meMissing || s?.isTransientNotice == true { reducer.setStatus(.stopConfirm) }
         } else if reducer.state.status == .stopConfirm {
             reducer.setStatus(nil)
         }
+        publish()
+    }
+
+    // MARK: the answer to a key press
+
+    /// ⌥⌘↩ was pressed: the wing says "Answering…" until the first line.
+    public func cardNowAsked() {
+        reducer.keyAsked(.answering, now: clock())
+        publish()
+    }
+
+    /// The press reached no brain.
+    public func cardNowNotSent() {
+        reducer.keyFailed(now: clock())
+        publish()
+    }
+
+    private func flash(_ note: KeyNote) {
+        reducer.keyFlashed(note, now: clock())
         publish()
     }
 
@@ -226,18 +249,28 @@ public final class OverlayModel: ObservableObject {
     /// the owner presses it because the question just asked is unanswered, not to hear the old card again.
     @discardableResult
     public func regenerate() -> RegenerateRequest? {
-        guard canRegenerate, let card = answerOnScreen else { return nil }
+        guard canRegenerate, let card = answerOnScreen else {
+            if state.running, state.sim == nil, !stopping {
+                // One is on its way (the wing may say so already), or there is nothing to answer again.
+                if !state.regenerating { flash(.noCard) } else if state.keyNote != .newAnswer { flash(.newAnswer) }
+            }
+            return nil
+        }
+        reducer.keyAsked(.newAnswer, now: clock())
         if let unanswered = state.newestUnansweredRemoteTurnID, isTurn(unanswered, newerThan: card.turnID) {
             let req = RegenerateRequest(turn: unanswered, question: "", lang: nil, reset: false, avoid: nil, cardNow: true)
             moveHistory(by: "regenerate") { $0.returnToLive() }
-            guard regenerateActions?(req) != false else { return nil }
-            return req
+            let sent = regenerateActions?(req) != false
+            if !sent { reducer.keyFailed(now: clock()) }
+            publish()
+            return sent ? req : nil
         }
         let req = RegenerateRule.request(for: card, dominant: state.majorityLang ?? state.dominantLang)
         reducer.beginRegenerate(now: clock())
         moveHistory(by: "regenerate") { $0.returnToLive() }
         if regenerateActions?(req) == false {
             reducer.cancelRegenerate()
+            reducer.keyFailed(now: clock())
             publish()
             return nil
         }
@@ -252,15 +285,22 @@ public final class OverlayModel: ObservableObject {
     /// cards go on. Every change goes to `markActions` (a `cleared` names the id the card's mark was sent under). Returns the last change, nil when no answer is on screen.
     @discardableResult
     public func mark(_ m: CardMark) -> CardMarkEvent? {
-        guard !stopping, let card = answerOnScreen else { return nil }
+        guard !stopping else { return nil }
+        guard let card = answerOnScreen else {
+            if state.running, state.sim == nil { flash(.noCard) }
+            return nil
+        }
         let events = marks.press(m, on: card)
         for e in events { markActions?(e) }
+        flash(marks.mark(for: card) == nil ? .markRemoved : .markedBad)
         return events.last
     }
 
     /// Shows an error message (with Retry) for a run that ended without saying why.
-    public func showError(_ message: String) {
-        reducer.setStatus(.error(message))
+    public func showError(_ message: String) { showStatus(.error(message)) }
+
+    func showStatus(_ s: OverlayStatus) {
+        reducer.setStatus(s)
         publish()
     }
 
@@ -284,11 +324,30 @@ public final class OverlayModel: ObservableObject {
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
+        scheduleNote()
     }
 
     public func stopClock() {
         timer?.invalidate()
         timer = nil
+        scheduleNote()
+    }
+
+    /// One tick at the moment the key note changes by itself, while the clock runs.
+    private func scheduleNote() {
+        let due = timer == nil ? nil : reducer.keyNoteDeadline
+        guard due != noteTimer?.due else { return }
+        noteTimer?.timer.invalidate()
+        noteTimer = nil
+        guard let due else { return }
+        let t = Timer(timeInterval: max(0, due - clock()) + 0.02, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.noteTimer = nil
+                self?.tick()
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        noteTimer = (t, due)
     }
 
     // MARK: practice interview (S4)
@@ -333,6 +392,7 @@ public final class OverlayModel: ObservableObject {
     private func publish() {
         if state != reducer.state { state = reducer.state }
         recordHistory()
+        scheduleNote()
     }
 
     /// The history follows the live card of a meeting session; a session that is not running (stopped, or not started yet)

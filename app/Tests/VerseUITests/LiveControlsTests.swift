@@ -267,6 +267,153 @@ final class LiveControlsTests: XCTestCase {
         XCTAssertNil(m.regenerate())
     }
 
+    // MARK: every key answers in the wing
+
+    private func cardNowRequest(_ tid: String) -> RunnerEvent { metric("card_now_request", ["turn_id": tid]) }
+
+    func testAnswerNowSaysSoAtOnceUntilTheFirstLine() {
+        let m = runningModel()
+        answer(m, "r1", "One.")
+        m.cardNowAsked()
+        XCTAssertEqual(m.state.wing?.text, "Answering…")
+        guard case .card = IslandKind.resolve(m.state, prompterOpen: false) else { return XCTFail("the card stays") }
+        for e in stream("d1", "r1", "D", "- A late point of the old answer.") { m.apply(e) }
+        XCTAssertEqual(m.state.keyNote, .answering, "another answer's line is not the one he asked for")
+        m.apply(cardNowRequest("now-1"))
+        m.apply(delta("n1", "now-1", "F", "SAY:"))
+        XCTAssertEqual(m.state.keyNote, .answering, "nothing to read yet")
+        m.apply(delta("n1", "now-1", "F", " Two."))
+        XCTAssertNil(m.state.keyNote)
+        XCTAssertEqual(m.state.card?.say, "Two.")
+    }
+
+    func testAnswerNowWithNothingHeard() {
+        let clock = Clock()
+        let m = runningModel(clock)
+        m.cardNowAsked()
+        m.apply(metric("card_now_empty"))
+        XCTAssertEqual(m.state.wing?.text, "Nothing heard yet")
+        clock.now += 3.9
+        m.tick()
+        XCTAssertEqual(m.state.keyNote, .nothingHeard)
+        clock.now += 0.1
+        m.tick()
+        XCTAssertNil(m.state.keyNote)
+    }
+
+    func testNoLineWithinSixSecondsSaysSoAndALateLineTakesItBack() {
+        let clock = Clock()
+        let m = runningModel(clock)
+        m.cardNowAsked()
+        m.apply(cardNowRequest("now-1"))
+        clock.now += 5.9
+        m.tick()
+        XCTAssertEqual(m.state.keyNote, .answering)
+        clock.now += 0.1
+        m.tick()
+        XCTAssertEqual(m.state.wing?.text, "No answer · ⌥⌘↩ again")
+        m.apply(delta("n1", "now-1", "F", "SAY: Late, but here.", done: true))
+        XCTAssertNil(m.state.keyNote, "it came after all")
+
+        m.cardNowAsked()
+        clock.now += 6
+        m.tick()
+        clock.now += 4
+        m.tick()
+        XCTAssertNil(m.state.keyNote, "the note goes by itself")
+    }
+
+    func testAnErrorEndsTheWaitButNotAnErrorOfAnotherTurn() {
+        let m = runningModel()
+        func failed(_ tid: String) -> RunnerEvent {
+            .brain(obj(["type": "status", "state": "error", "message": "x", "turn_id": tid, "id": "c1"]))
+        }
+        answer(m, "r1", "One.")
+        m.cardNowAsked()
+        m.apply(cardNowRequest("now-1"))
+        m.apply(failed("r1"))
+        XCTAssertEqual(m.state.keyNote, .answering)
+        m.apply(failed("now-1"))
+        XCTAssertEqual(m.state.keyNote, .noAnswer)
+        XCTAssertEqual(m.state.card?.say, "One.", "the answer on screen stays")
+        m.cardNowAsked()
+        m.cardNowNotSent()
+        XCTAssertEqual(m.state.keyNote, .noAnswer, "no brain to ask")
+    }
+
+    func testAStatusThatStopsAnswersSpeaksInsteadOfPressAgain() {
+        let m = runningModel()
+        answer(m, "r1", "One.")
+        m.cardNowAsked()
+        m.apply(status("offline"))
+        XCTAssertEqual(m.state.wing, IslandWing("No connection", tone: .limited))
+    }
+
+    func testNewAnswerSaysSoAtOnceUntilItsLineOrItsEnd() {
+        let m = runningModel()
+        m.regenerateActions = { _ in true }
+        answer(m, "r1", "One.")
+        XCTAssertNotNil(m.regenerate())
+        XCTAssertEqual(m.state.wing?.text, "New answer…")
+        m.apply(metric("regenerate", ["turn_id": "now-1", "of": "r1", "question": "Question r1?"]))
+        m.apply(delta("f9", "now-1", "F", "SAY: Again.", done: true))
+        XCTAssertNil(m.state.keyNote)
+        XCTAssertNil(m.regenerate())
+        XCTAssertEqual(m.state.keyNote, .newAnswer, "still being written: the press is answered, not swallowed")
+        m.apply(metric("regenerate_done", ["turn_id": "now-1", "id": "f9"]))
+
+        XCTAssertNotNil(m.regenerate())
+        m.apply(metric("regenerate", ["turn_id": "now-2", "of": "now-1", "question": "Question r1?"]))
+        m.apply(metric("regenerate_done", ["turn_id": "now-2", "id": "f10"]))
+        XCTAssertEqual(m.state.keyNote, .noAnswer, "it ended without a line")
+
+        m.regenerateActions = { _ in false }
+        XCTAssertNil(m.regenerate())
+        XCTAssertEqual(m.state.keyNote, .noAnswer, "no brain to ask")
+    }
+
+    func testTheBadKeySaysWhatItDidAndAWaitGoesOnUnderIt() {
+        let clock = Clock()
+        let m = runningModel(clock)
+        m.mark(.bad)
+        XCTAssertEqual(m.state.wing?.text, "No answer on screen")
+        answer(m, "r1", "One.")
+        m.cardNowAsked()
+        m.mark(.bad)
+        XCTAssertEqual(m.state.wing?.text, "Marked bad")
+        m.mark(.bad)
+        XCTAssertEqual(m.state.wing?.text, "Mark removed")
+        clock.now += 1.5
+        m.tick()
+        XCTAssertEqual(m.state.keyNote, .answering)
+        m.apply(.ended(exitCode: 0))
+        XCTAssertNil(m.state.keyNote)
+    }
+
+    /// Every note fits the wing of the narrowest card and of a 480 pt panel in three languages, at the wing's smallest scale.
+    func testTheWordsFitTheNarrowestIsland() {
+        defer { L10nState.shared.apply(.en) }
+        let metrics = NotchMetrics.macBookPro
+        for lang in [InterfaceLanguage.en, .it, .tr] {
+            L10nState.shared.apply(lang)
+            var stop = OverlayState()
+            stop.stopArmed = true
+            let failures = ["no_api_key", "invalid_api_key", "answers_off"].map { OverlayReducer.errorStatus(reason: $0) }
+                + [OverlayReducer.errorStatus(reason: nil, aboutCall: true)]
+            let notes: [KeyNote] = [.answering, .newAnswer, .nothingHeard, .noAnswer, .markedBad, .markRemoved, .noCard]
+            let wings = notes.map(\.wing) + [stop.wing!] + failures.map { IslandWing($0.shortTitle) }
+            for w in wings {
+                // The bare capsule grows with its text and never needs to cut it.
+                let capsule = IslandWidth.listeningWidth(wingText: IslandWidth.fitting(w, width: IslandWidth.maxListening, metrics: metrics), metrics: metrics)
+                for width in [capsule, CGFloat(AppSettings.cardWidthRange.lowerBound), IslandWidth.startup] {
+                    let room = (width - metrics.notchWidth) / 2 - VT.Radius.islandShoulder - IslandBand.wingInset(width: width)
+                    let text = IslandWidth.fitting(w, width: width, metrics: metrics)
+                    XCTAssertLessThanOrEqual(IslandWidth.wingTextWidth(text) * IslandWidth.wingShrink, room, "[\(lang)] \(text) at \(width)")
+                }
+            }
+        }
+    }
+
     // MARK: marks
 
     func testAMarkToggles() {

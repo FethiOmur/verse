@@ -83,7 +83,8 @@ public enum RunnerEvent: Sendable, Equatable {
     /// A metric the runner measures itself (`session_t0`, `turn_sent`, `first_text`).
     case metric([String: JSONValue])
     /// A status the runner makes itself: `restarting` and `error` (brain supervision), `warming` (listening already runs while the
-    /// brain is still warming up), `permission_denied` (message = `audioCapture` | `microphone`, sink only), `listen_failed` (sink only).
+    /// brain is still warming up), `permission_denied` (message = `audioCapture` | `microphone`, sink only), `listen_failed` (message =
+    /// the `ListenError.code`, or empty; sink only). The words for the owner are the front end's; the log has the details.
     case status(state: String, message: String)
     /// A problem the listen session reported while running (`{type:"issue", code, message, channel?}`). `channel` (`remote` | `me`)
     /// is set when the issue is about one channel, nil otherwise (and for a line from an older runner, which did not carry it).
@@ -126,20 +127,8 @@ public enum RunnerEvent: Sendable, Equatable {
     }
 }
 
-/// What the app says when a run ended normally but the brain was given up on mid-call (it crashed past
-/// `RunOptions.maxBrainRestarts`, or never became ready): listening and the transcript went on, the answers did not.
+/// What a front end needs to say how a run ended.
 public enum RunEndNote {
-    /// A short title and one sentence. `since`: when the answers stopped (the runner's `answers_off` metric).
-    public static func answersOff(since: Date, summaryWritten: Bool, timeZone: TimeZone = .current) -> (title: String, detail: String) {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = timeZone
-        f.dateFormat = "HH:mm"
-        let summary = summaryWritten ? "The summary was written." : "No summary could be written."
-        return ("Call ended · answers were off for part of it",
-                "Verse stopped answering at \(f.string(from: since)) because the brain stopped working; the transcript of the whole call is complete. \(summary)")
-    }
-
     /// Whether `summary.md` in the session folder was written during the run that started at `since`.
     public static func summaryWritten(sessionDir: URL, since: Date) -> Bool {
         let url = sessionDir.appendingPathComponent("summary.md")
@@ -515,14 +504,14 @@ public final class VerseRunner: @unchecked Sendable {
             if case .permissionDenied(let kind) = e {
                 emitSinkOnly(.status(state: "permission_denied", message: kind.rawValue))
             } else {
-                emitSinkOnly(.status(state: "listen_failed", message: e.description))
+                emitSinkOnly(.status(state: "listen_failed", message: e.code))
             }
             startup.cancel()
             await stopBrain()
             return e.code == "permission_denied" ? 3 : 1
         } catch {
             log("listen failed: \(error)")
-            emitSinkOnly(.status(state: "listen_failed", message: "\(error)"))
+            emitSinkOnly(.status(state: "listen_failed", message: (error as? ListenError)?.code ?? ""))
             startup.cancel()
             await stopBrain()
             return 1
@@ -608,7 +597,7 @@ public final class VerseRunner: @unchecked Sendable {
                     started = (back, try await back.start(), route0, lang0)
                 } catch {
                     log("restarting the previous listen configuration failed too: \(error)")
-                    emitSinkOnly(.status(state: "listen_failed", message: "\(error)"))
+                    emitSinkOnly(.status(state: "listen_failed", message: (error as? ListenError)?.code ?? ""))
                     state.withLock { $0.listenFailed = true }
                     p.resume(false)
                     return false
@@ -937,8 +926,9 @@ public final class VerseRunner: @unchecked Sendable {
     }
 
     /// ⌥⌘↩: the brain answers the latest remote/room turn now (the open partial, else the last final). Nothing happens
-    /// when no brain is running.
-    public func cardNow() { sendControl(.cardNow) }
+    /// when no brain is running (false).
+    @discardableResult
+    public func cardNow() -> Bool { sendControl(.cardNow) }
 
     /// The island's Regenerate: the brain answers turn `turn`'s question again (`BrainCommand.regenerate`). Returns false when no
     /// brain is running to ask.

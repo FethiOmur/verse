@@ -16,7 +16,8 @@ final class ListenIssueOverlayTests: XCTestCase {
     func testCaptureFailureShowsAndItsRecoveryClearsIt() {
         var r = running()
         r.apply(.issue(code: "capture_failed", message: "audio capture on your microphone channel stopped"), now: 1)
-        XCTAssertEqual(r.state.status, .error("audio capture on your microphone channel stopped"))
+        XCTAssertEqual(shown(r), "Verse cannot hear your microphone. \(advice)")
+        XCTAssertEqual(r.state.status?.shortTitle, "Mic stopped")
         r.apply(.issue(code: "capture_recovered", message: "restarted"), now: 2)
         XCTAssertEqual(r.state.status, .reconnected([.audio]), "the failure panel goes; the notice says it came back")
         r.tick(now: 2 + r.config.noticeDuration)
@@ -31,9 +32,9 @@ final class ListenIssueOverlayTests: XCTestCase {
         r.tick(now: 1 + r.config.noticeDuration)
         XCTAssertNil(r.state.status, "a channel that works again needs nothing on screen once the notice went")
         r.apply(.issue(code: "speech_failed", message: "speech recognition on the meeting audio channel failed"), now: 2)
-        XCTAssertEqual(r.state.status, .error("speech recognition on the meeting audio channel failed"))
+        XCTAssertEqual(shown(r), "The other side is no longer transcribed. \(advice)")
         r.apply(.issue(code: "capture_recovered", message: "restarted"), now: 3)
-        XCTAssertEqual(r.state.status, .error("speech recognition on the meeting audio channel failed"),
+        XCTAssertEqual(shown(r), "The other side is no longer transcribed. \(advice)",
                        "a capture recovery does not hide a recognizer that is still dead")
     }
 
@@ -48,7 +49,7 @@ final class ListenIssueOverlayTests: XCTestCase {
         r.apply(.issue(code: "capture_failed", message: "meeting audio stopped", channel: .remote), now: 1)
         r.apply(.issue(code: "capture_failed", message: "input device gone", channel: .me), now: 2)
         r.apply(.issue(code: "capture_recovered", message: "default input device changed", channel: .me), now: 3)
-        XCTAssertEqual(shown(r), "meeting audio stopped", "the microphone came back; the meeting audio is still down")
+        XCTAssertEqual(shown(r), "Verse cannot hear the meeting. \(advice)", "the microphone came back; the meeting audio is still down")
         r.apply(.issue(code: "capture_recovered", message: "restarted", channel: .remote), now: 4)
         XCTAssertEqual(r.state.status, .reconnected([.meetingAudio]))
     }
@@ -59,11 +60,15 @@ final class ListenIssueOverlayTests: XCTestCase {
         r.apply(.issue(code: "capture_failed", message: "stopped after the meeting audio channel changed device", channel: .me), now: 1)
         r.apply(.issue(code: "capture_failed", message: ListenError.captureFailed(.remote, "x").description), now: 2)
         r.apply(.issue(code: "capture_recovered", message: "back", channel: .me), now: 3)
-        XCTAssertEqual(shown(r), ListenError.captureFailed(.remote, "x").description, "no field: the text's channel (remote) is used")
+        XCTAssertEqual(shown(r), "Verse cannot hear the meeting. \(advice)", "no field: the text's channel (remote) is used")
     }
 
+    private let advice = "If it does not come back, stop and start again."
+    private let noMic = "Verse cannot hear your microphone."
+    private let noMeeting = "Verse cannot hear the meeting."
+
     private func shown(_ r: OverlayReducer) -> String? {
-        if case .error(let m)? = r.state.status { return m }
+        if case .error(let m, _)? = r.state.status { return m }
         return nil
     }
 
@@ -76,8 +81,8 @@ final class ListenIssueOverlayTests: XCTestCase {
         r.apply(issue(.captureRecovered(.remote, "default output device changed")), now: 3)
         let m = shown(r)
         XCTAssertNotNil(m, "the microphone is still down")
-        XCTAssertTrue(m?.contains("your microphone channel") == true, m ?? "")
-        XCTAssertFalse(m?.contains("the meeting audio channel") == true, m ?? "")
+        XCTAssertTrue(m?.contains(noMic) == true, m ?? "")
+        XCTAssertFalse(m?.contains(noMeeting) == true, m ?? "")
         r.apply(issue(.captureRecovered(.me, "default input device changed")), now: 4)
         XCTAssertEqual(r.state.status, .reconnected([.microphone]), "every failed channel recovered: only the notice is left")
         r.tick(now: 4 + r.config.noticeDuration)
@@ -90,12 +95,12 @@ final class ListenIssueOverlayTests: XCTestCase {
         r.apply(issue(.captureFailed(.me, "no input device")), now: 1)
         r.apply(issue(.captureFailed(.remote, "output device gone")), now: 2)
         let m = shown(r) ?? ""
-        XCTAssertTrue(m.contains("your microphone channel"), m)
-        XCTAssertTrue(m.contains("the meeting audio channel"), m)
+        XCTAssertTrue(m.contains(noMic), m)
+        XCTAssertTrue(m.contains(noMeeting), m)
         r.apply(issue(.captureRecovered(.me, "default input device changed")), now: 3)
         let after = shown(r) ?? ""
-        XCTAssertTrue(after.contains("the meeting audio channel"), after)
-        XCTAssertFalse(after.contains("your microphone channel"), after)
+        XCTAssertTrue(after.contains(noMeeting), after)
+        XCTAssertFalse(after.contains(noMic), after)
     }
 
     /// A dead recognizer on one channel survives the other channel's capture recovering, and the same channel's capture
@@ -105,10 +110,10 @@ final class ListenIssueOverlayTests: XCTestCase {
         r.apply(issue(.speechFailed(.remote, "Nemotron and Apple failed")), now: 1)
         r.apply(issue(.captureFailed(.me, "no input device")), now: 2)
         r.apply(issue(.captureRecovered(.me, "default input device changed")), now: 3)
-        XCTAssertEqual(shown(r), ListenError.speechFailed(.remote, "Nemotron and Apple failed").description)
+        XCTAssertEqual(shown(r), "The other side is no longer transcribed. \(advice)")
         r.apply(issue(.captureFailed(.remote, "output device gone")), now: 4)
         r.apply(issue(.captureRecovered(.remote, "default output device changed")), now: 5)
-        XCTAssertEqual(shown(r), ListenError.speechFailed(.remote, "Nemotron and Apple failed").description,
+        XCTAssertEqual(shown(r), "The other side is no longer transcribed. \(advice)",
                        "the meeting channel's capture is back; its recognizer is still dead")
     }
 
@@ -119,7 +124,7 @@ final class ListenIssueOverlayTests: XCTestCase {
         r.apply(issue(.captureFailed(.remote, "output device gone")), now: 2)
         r.apply(.issue(code: "capture_recovered", message: "restarted"), now: 3)
         let m = shown(r) ?? ""
-        XCTAssertTrue(m.contains("your microphone channel") && m.contains("the meeting audio channel"), m)
+        XCTAssertTrue(m.contains(noMic) && m.contains(noMeeting), m)
     }
 
     /// The channel is read from the text `ListenError` writes (VerseRunner forwards only code and message).
@@ -162,7 +167,7 @@ final class ListenIssueOverlayTests: XCTestCase {
         XCTAssertEqual(r.state.status?.title, "Transcription restarted")
     }
 
-    /// The notice never hides a real status, and gives way to an answer card like a per-call error (`yieldsToCard`).
+    /// The notice never hides a real status, and gives way to an answer card like every status.
     func testNoticeYieldsToCardsAndNeverReplacesARealStatus() {
         var r = running()
         r.apply(.status(state: "offline", message: ""), now: 1)

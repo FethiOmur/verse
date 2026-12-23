@@ -1,3 +1,4 @@
+import VerseTurns
 import XCTest
 @testable import VerseUI
 
@@ -40,6 +41,37 @@ final class SessionStopTests: XCTestCase {
         XCTAssertFalse(c.overlay.stopping)
         // Not running: the wired action is a no-op, and the island offers no Stop.
         XCTAssertFalse(c.overlay.canStop)
+    }
+
+    /// One press of ⌥⌘V over an answer: the question is in the wing in the same call, on every island that has a wing.
+    func testTheFirstStopPressIsAskedInTheWing() {
+        let m = OverlayModel()
+        m.sessionStarting(lang: "en")
+        m.apply(turn("r1", "What did you build?"))
+        let c = VerseController(settings: AppSettings(defaults: TestDefaults.make()))
+        XCTAssertEqual(c.startStopKeyAction(running: true), .arm)
+        XCTAssertEqual(c.overlay.state.pressWing?.text, "⌥⌘V again to stop")
+        XCTAssertEqual(c.startStopKeyAction(running: true), .stop)
+        XCTAssertNil(c.overlay.state.pressWing)
+
+        m.apply(status("offline"))                                         // the status slot is taken
+        m.setStopConfirm(true)
+        XCTAssertEqual(m.state.wing?.text, "⌥⌘V again to stop")
+        guard case .card = IslandKind.resolve(m.state, prompterOpen: false) else { return XCTFail("the card stays") }
+        m.setStopConfirm(false)
+        XCTAssertEqual(m.state.wing, IslandWing("No connection", tone: .limited))
+        m.setStopConfirm(true)
+        m.apply(.ended(exitCode: 0))
+        XCTAssertNil(m.state.wing, "nothing left to stop")
+    }
+
+    func testTheNoteAfterACallWhoseAnswersStopped() {
+        let at = Date(timeIntervalSince1970: 1_800_000_000)   // 08:00 UTC
+        let utc = TimeZone(identifier: "UTC")!
+        let n = VerseController.answersOffNote(since: at, summaryWritten: false, timeZone: utc)
+        XCTAssertEqual(n.title, "Call ended · answers were off for part of it")
+        XCTAssertEqual(n.detail, "No answers after 08:00. The transcript of the whole call is complete. No summary could be written.")
+        XCTAssertTrue(VerseController.answersOffNote(since: at, summaryWritten: true, timeZone: utc).detail.hasSuffix("The summary was written."))
     }
 
     func testRulesAndLabels() {

@@ -19,6 +19,7 @@ public final class MeetingSettings: ObservableObject {
     @Published public var offerSummaryToVault: Bool { didSet { defaults.set(offerSummaryToVault, forKey: "summaryToVault") } }
     /// "Follow my answer": when the owner leaves the card, the brain watches his speech and updates the card in his direction
     /// (a "following you" card, covered points struck through). Sent to the brain in `start`; takes effect at the next Start.
+    /// Off by default: a card that changes while he reads it costs more than it gives. A choice he made himself is kept.
     @Published public var followMyAnswer: Bool { didSet { defaults.set(followMyAnswer, forKey: "followMyAnswer") } }
     @Published public var vaultPath: String { didSet { defaults.set(vaultPath, forKey: "vaultPath") } }
     /// Prepare a session in the background for an upcoming real meeting that has none (owner decision 3): once per occurrence,
@@ -49,7 +50,7 @@ public final class MeetingSettings: ObservableObject {
         detectMeetings = d.object(forKey: "meetingDetect") as? Bool ?? true
         useCalendar = d.bool(forKey: "meetingCalendar")
         offerSummaryToVault = d.bool(forKey: "summaryToVault")
-        followMyAnswer = d.object(forKey: "followMyAnswer") as? Bool ?? true
+        followMyAnswer = d.object(forKey: "followMyAnswer") as? Bool ?? false
         vaultPath = d.string(forKey: "vaultPath") ?? Self.defaultVaultPath
         autoPrepare = d.object(forKey: "meetingAutoPrepare") as? Bool ?? true
         calendarNudgeDone = d.bool(forKey: "calendarNudgeDone")

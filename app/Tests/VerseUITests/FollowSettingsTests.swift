@@ -8,16 +8,14 @@ import XCTest
 final class FollowSettingsTests: XCTestCase {
     private func defaults() -> UserDefaults { TestDefaults.make() }
 
-    func testDefaultsOnAndSurvivesANewInstance() {
+    func testDefaultsOffAndKeepsHisOwnChoice() {
         let d = defaults()
         let first = MeetingSettings(defaults: d)
-        XCTAssertTrue(first.followMyAnswer, "default on")
-        first.followMyAnswer = false
-        XCTAssertFalse(MeetingSettings(defaults: d).followMyAnswer, "off is remembered")
+        XCTAssertFalse(first.followMyAnswer, "off until he turns it on")
         first.followMyAnswer = true
-        XCTAssertTrue(MeetingSettings(defaults: d).followMyAnswer)
-        // Older installs have no such key: on.
-        XCTAssertTrue(MeetingSettings(defaults: defaults()).followMyAnswer)
+        XCTAssertTrue(MeetingSettings(defaults: d).followMyAnswer, "on is remembered")
+        first.followMyAnswer = false
+        XCTAssertFalse(MeetingSettings(defaults: d).followMyAnswer)
         // Its other settings are untouched.
         XCTAssertTrue(MeetingSettings(defaults: defaults()).detectMeetings)
         XCTAssertFalse(MeetingSettings(defaults: defaults()).offerSummaryToVault)

@@ -1,6 +1,7 @@
 import Foundation
+import VerseAudio
 import VerseTurns
-import VerseUI
+@testable import VerseUI
 import XCTest
 
 /// A JSON object as the runner hands it over.
@@ -203,18 +204,19 @@ final class OverlayModelTests: XCTestCase {
         XCTAssertEqual(m.state.activity, .listening)
 
         m.apply(status("credit_exhausted", "Credit used up until 1 December"))
-        XCTAssertEqual(m.state.status, .creditExhausted("Credit used up until 1 December"))
+        XCTAssertEqual(m.state.status, .creditExhausted("Your Anthropic credit is used up. Add credit, then start again."), "not the brain's words")
         XCTAssertEqual(m.state.status?.title, "Max API credit used up")
-        XCTAssertEqual(m.state.status?.detail, "Credit used up until 1 December")
         XCTAssertTrue(m.state.status?.needsPanel ?? false)
 
         // Online-only: a missing or rejected key is named (the brain sends a `reason`), never the Keychain's raw text.
         m.apply(.brain(obj(["type": "status", "state": "error", "message": "No API key: Keychain item service=x missing (exit 44)", "reason": "no_api_key"])))
-        XCTAssertEqual(m.state.status, .error("No Anthropic API key. Add it in Settings, then start again."))
+        XCTAssertEqual(m.state.status, .error("No Anthropic API key. Add it in Settings, then start again.", wing: "No API key"))
         m.apply(.brain(obj(["type": "status", "state": "error", "message": "API key rejected (401 )", "reason": "invalid_api_key"])))
-        XCTAssertEqual(m.state.status, .error("The Anthropic API key was not accepted. Check it in Settings, then start again."))
+        XCTAssertEqual(m.state.status, .error("The Anthropic API key was not accepted. Check it in Settings, then start again.", wing: "Key rejected"))
         m.apply(.brain(obj(["type": "status", "state": "error", "message": "request rejected: 400"])))
-        XCTAssertEqual(m.state.status, .error("request rejected: 400"), "no reason: the brain's message as before")
+        XCTAssertEqual(m.state.status, .error("Something went wrong. The details are in the log."), "no reason: a plain sentence, never the brain's words")
+        m.apply(.brain(obj(["type": "status", "state": "error", "message": "timeout: read timed out", "turn_id": "r1", "id": "d0002"])))
+        XCTAssertEqual(m.state.status, .error("That answer failed. Verse keeps listening.", wing: "Answer failed"), "it names a call")
         m.apply(.brain(obj(["type": "status", "state": "offline", "message": "no connection (network error)", "reason": "no_connection"])))
         XCTAssertEqual(m.state.status, .offline)
 
@@ -232,10 +234,77 @@ final class OverlayModelTests: XCTestCase {
                        "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
 
         m.apply(.status(state: "error", message: "brain process ended unexpectedly again"))
-        XCTAssertEqual(m.state.status, .error("brain process ended unexpectedly again"))
+        XCTAssertEqual(m.state.status, .error("Answers are off for the rest of this call. The transcript goes on.", wing: "Answers are off"))
         m.apply(.ended(exitCode: 1))
         XCTAssertFalse(m.state.running)
-        XCTAssertEqual(m.state.status, .error("brain process ended unexpectedly again"), "the error stays readable after the end")
+        XCTAssertEqual(m.state.status, .error("Answers are off for the rest of this call. The transcript goes on.", wing: "Answers are off"), "the error stays readable after the end")
+    }
+
+    // MARK: a status never covers an answer, and never shows the text of a failure
+
+    private static let everyStatus: [OverlayStatus] = [
+        .offline, .rateLimited, .creditExhausted("x"), .restarting, .error("x"), .permission("microphone"), .permission("audioCapture"),
+        .stopConfirm, .meMissing, .reconnected([.microphone]),
+    ]
+
+    /// With an answer on screen in a running call every status is in the wing; its panel opens when the card closes.
+    func testNoStatusTakesThePlaceOfAnAnswer() {
+        for st in Self.everyStatus {
+            var s = OverlayState()
+            s.running = true
+            s.status = st
+            s.card = OverlayCard(turnID: "r1", question: "Q?")
+            guard case .card = IslandKind.resolve(s, prompterOpen: false) else { XCTFail("\(st) covers the card"); continue }
+            XCTAssertEqual(s.wing?.text, st == .stopConfirm ? "⌥⌘V again to stop" : st.shortTitle)
+            s.card = nil
+            if case .statusPanel = IslandKind.resolve(s, prompterOpen: false) { XCTAssertTrue(st.needsPanel) } else { XCTAssertFalse(st.needsPanel, "\(st): the panel is back") }
+        }
+    }
+
+    /// What reaches the owner's eyes from the runner's, the brain's and the listen session's failures, in three languages.
+    func testNoStatusShowsEngineText() {
+        defer { L10nState.shared.apply(.en) }
+        let raw = "brain process timeout: Errno 60 at pipe.py"
+        var events: [RunnerEvent] = [.ended(exitCode: 1), .ended(exitCode: 2)]
+        for st in ["offline", "rate_limited", "credit_exhausted", "error"] { events.append(status(st, raw)) }
+        for reason in ["no_api_key", "invalid_api_key", "bad_session", "internal"] {
+            events.append(.brain(obj(["type": "status", "state": "error", "message": raw, "reason": reason])))
+        }
+        for st in ["error", "restarting", "listen_failed"] { events.append(.status(state: st, message: raw)) }
+        for code in ["tap_failed", "mic_failed", "speech_unavailable", "source_failed"] {
+            events.append(.status(state: "listen_failed", message: code))
+        }
+        for code in ["capture_failed", "speech_failed"] {
+            for channel in [Channel.me, Channel.remote, nil] { events.append(.issue(code: code, message: raw, channel: channel)) }
+        }
+        for lang in [InterfaceLanguage.en, .it, .tr] {
+            L10nState.shared.apply(lang)
+            let start = OverlayModel()
+            start.sessionStarting(lang: "en")
+            var said = [start.state.startup?.subtitle ?? ""]
+            start.apply(status("ready"))
+            said.append(start.state.startup?.subtitle ?? "")
+            for e in events {
+                let m = OverlayModel()
+                m.sessionStarting(lang: "en")
+                m.apply(e)
+                guard let st = m.state.status else { XCTFail("no status for \(e)"); continue }
+                said += [st.title, st.shortTitle, st.detail ?? ""]
+            }
+            for s in said {
+                for word in ["brain", "cervello", "beyin", "timeout", "errno", "pipe.py", "_failed", "sonnet", "haiku"] {
+                    XCTAssertFalse(s.lowercased().contains(word), "[\(lang)] \(s)")
+                }
+            }
+        }
+    }
+
+    func testAnswersGivenUpStayInTheWingWhateverCardComesLater() {
+        let m = model(Clock())
+        m.apply(turn("r1", "What did you build?"))
+        m.apply(.status(state: "error", message: "x"))
+        for e in stream("f0001", "r1", "F", "SAY: A reconciliation service.") { m.apply(e) }
+        XCTAssertEqual(m.state.wing, IslandWing("Answers are off", tone: .failed), "a late line does not say that answers work again")
     }
 
     func testOverlayTimeout() {

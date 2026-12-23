@@ -91,7 +91,7 @@ public final class VerseController: ObservableObject {
     private var runTask: Task<Void, Never>?
     private var runStartedAt = Date()
     /// When the runner gave the brain up in this run (`answers_off`), and the status message it showed for it.
-    private var answersOff: (at: Date, message: String)?
+    private var answersOff: Date?
     private var runSessionDir: URL?
     private var runWasFake = false
     private var cancellables: Set<AnyCancellable> = []
@@ -438,9 +438,6 @@ public final class VerseController: ObservableObject {
     }
     static let defaultMeetingApps = ["ai.perplexity.comet", "com.brave.Browser", "us.zoom.xos", "com.microsoft.teams2"]
 
-    /// The last log line of the run, shown when a run fails without a status of its own.
-    private var lastLogLine: String?
-
     public func log(_ line: String) {
         FileLog.shared.write(line)
     }
@@ -521,7 +518,7 @@ public final class VerseController: ObservableObject {
                           autoRoute: autoRoute)
         } catch {
             log("start now failed: \(error)")
-            overlay.showError(L10n.tr("Could not create a session folder: \(error.localizedDescription)"))
+            overlay.showError(L10n.tr("Could not create a folder for this call. Check the free disk space, then try again."))
             showPanel()
         }
     }
@@ -559,18 +556,14 @@ public final class VerseController: ObservableObject {
         rehearsalRun?.feed.apply(to: &o)
         rehearsal = rehearsalRun
         log("start session=\(name) lang=\(lang) mode=\(mode.rawValue) route=\(route.rawValue) me=\(o.me != nil) fake=\(fakeBrain) file=\(rehearsalRun == nil ? testFile ?? "-" : "-") rehearsal=\(rehearsalRun != nil) live_seconds=\(o.seconds.map { String(Int($0)) } ?? "file")")
-        lastLogLine = nil
         o.sink = { [weak self] e in
             // One FIFO hop to the main thread keeps the runner's order.
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.handle(e) } }
         }
         let micTap = prompter.meetingStarted(room: route == .room)
         o.transcriptTap = { micTap.ingest($0) }
-        let r = VerseRunner(options: o, log: { [weak self] line in
-            // Brain and runner logs go to ~/Library/Logs/Verse/verse.log; they never contain the key or audio.
-            FileLog.shared.write(line)
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.lastLogLine = line } }
-        })
+        // Brain and runner logs go to ~/Library/Logs/Verse/verse.log; they never contain the key or audio.
+        let r = VerseRunner(options: o, log: { FileLog.shared.write($0) })
         overlay.bank = BankOpener.load(sessionDir: dir)
         overlay.config = settings.overlayConfig
         overlay.sessionStarting(lang: lang, session: name, app: route == .meeting && rehearsalRun == nil ? Self.meetingAppName() : nil,
@@ -684,8 +677,7 @@ public final class VerseController: ObservableObject {
         if req.cardNow {
             // The newest remote turn has no card of its own: the brain's card-now answers it (the ⌥⌘↩ request).
             log("regenerate sent as card now: turn=\(req.turn) has no card")
-            r.cardNow()
-            return true
+            return r.cardNow()
         }
         guard r.regenerate(turn: req.turn, question: req.question, lang: req.lang, reset: req.reset, avoid: req.avoid) else {
             log("regenerate not sent: the brain is not running")
@@ -773,7 +765,7 @@ public final class VerseController: ObservableObject {
         stopArmTask?.cancel()
         stopArmTask = nil
         stopArmed = on
-        // The island says "Press ⌥⌘V again to stop" for as long as the confirmation lasts.
+        // The island asks for the second press for as long as the confirmation lasts.
         overlay.setStopConfirm(on)
         if on { showPanel() }
         guard on else { return }
@@ -873,7 +865,11 @@ public final class VerseController: ObservableObject {
     public func cardNow() {
         guard running, !stopping, let r = runner else { return }
         log("card now")
-        r.cardNow()
+        overlay.cardNowAsked()
+        if !r.cardNow() {
+            log("card now not sent: the brain is not running")
+            overlay.cardNowNotSent()
+        }
     }
 
     /// Settings > Testing's "Play as remote…": runs the selected session with `url` as the remote channel (the same file
@@ -1014,21 +1010,18 @@ public final class VerseController: ObservableObject {
         // A brain given up on mid-call is a normal end (the runner exits 0): the transcript is complete, answers were off for the
         // rest of the call. The error it showed then goes; a note says what happened instead.
         if code == 0, rehearsed == nil, let off = answersOff, let dir = runSessionDir {
-            if overlay.state.status == .error(off.message) { overlay.dismissStatus() }
-            let note = RunEndNote.answersOff(since: off.at, summaryWritten: RunEndNote.summaryWritten(sessionDir: dir, since: runStartedAt))
+            if overlay.state.status == OverlayReducer.errorStatus(reason: OverlayReducer.answersOffReason) { overlay.dismissStatus() }
+            let note = Self.answersOffNote(since: off, summaryWritten: RunEndNote.summaryWritten(sessionDir: dir, since: runStartedAt))
             lastRunNote = note.title + " " + note.detail
-            log("run ended normally with answers off since \(off.at)")
+            log("run ended normally with answers off since \(off)")
             if overlay.state.meetingPrompt == nil {
                 overlay.showPrompt(MeetingPrompt(kind: .saved, title: note.title, subtitle: note.detail, acceptLabel: L10n.tr("OK")))
                 showPanel()
             }
         }
-        // Never fail silently: a failed run without a status of its own says what the log said last.
+        // Never fail silently: a failed run says so also when nothing named the reason (the log has it).
         if code != 0 {
-            let detail = lastLogLine.map { L10n.tr("The session ended: \($0)") } ?? L10n.tr("The session ended with an error (code \(code)).")
-            if overlay.state.status == nil || overlay.state.status == .error(L10n.tr("The session ended with an error.")) {
-                overlay.showError(detail)
-            }
+            if overlay.state.status == nil { overlay.showStatus(OverlayReducer.endStatus(code: code)) }
             showPanel()
         }
         // Keep the overlay up only for a message that needs reading (permission, credit, error) or a question to answer.
@@ -1040,14 +1033,27 @@ public final class VerseController: ObservableObject {
         }
     }
 
+    /// What the island says after a call whose answers stopped on the way (the brain was given up on, the call went on).
+    static func answersOffNote(since: Date, summaryWritten: Bool, timeZone: TimeZone = .current) -> (title: String, detail: String) {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = timeZone
+        f.dateFormat = "HH:mm"
+        let transcript = L10n.tr("No answers after \(f.string(from: since)). The transcript of the whole call is complete.")
+        return (L10n.tr("Call ended · answers were off for part of it"),
+                transcript + " " + (summaryWritten ? L10n.tr("The summary was written.") : L10n.tr("No summary could be written.")))
+    }
+
     private func handle(_ e: RunnerEvent) {
+        // The island shows a plain sentence for each of these; the words of the failure itself are only here.
         if case .status(let st, let m) = e { log("status \(st) \(m)") }
+        if case .issue(let code, let m, _) = e { log("issue \(code) \(m)") }
         if case .brain(let o) = e, o.type == "status" { log("brain status \(o[string: "state"] ?? "") \(o[string: "message"] ?? "")") }
         if case .metric(let o) = e, o[string: "stage"] == "session_t0" {
             log(String(format: "listening after %.1f s", Date().timeIntervalSince(runStartedAt)))
         }
         if case .metric(let o) = e, o[string: "stage"] == VerseRunner.answersOffStage, answersOff == nil {
-            answersOff = (Date(), o[string: "message"] ?? "")
+            answersOff = Date()
         }
         feedOverlay(e)
         prompter.meetingCard(overlay.state.card)

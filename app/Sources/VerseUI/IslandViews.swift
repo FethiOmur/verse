@@ -85,7 +85,7 @@ enum IslandKind {
     case card(OverlayCard)
 
     static func resolve(_ s: OverlayState, prompterOpen: Bool) -> IslandKind {
-        // A per-call error in a running session gives way to an answer card (review H6); everything else keeps its panel.
+        // In a running call a status never covers an answer card: the wing says it.
         if let st = s.status, s.statusPanelShowing { return .statusPanel(st) }
         if let p = s.meetingPrompt { return .prompt(p) }
         if let sim = s.sim { return .sim(sim) }
@@ -117,9 +117,9 @@ enum IslandWidth {
         case .capsule:
             // Listening (354): someone is talking, a tag names who the question is for, or a short status ("No connection") needs
             // its wing. Otherwise the quiet capsule (266). A wing text longer than the listening wing widens it (V10).
-            let listening = state.status != nil || state.timeCue != nil || (state.running && (state.addresseeTag != nil || state.remoteSpeaking))
+            let listening = state.wing != nil || state.timeCue != nil || (state.running && (state.addresseeTag != nil || state.remoteSpeaking))
             guard listening else { return metrics.capsuleWidth(wide: false) }
-            return listeningWidth(wingText: capsuleWingText(state), metrics: metrics)
+            return listeningWidth(wingText: capsuleWingText(state, metrics: metrics), metrics: metrics)
         case .statusPanel: return status
         case .prompt: return prompt
         case .startup: return startup
@@ -155,9 +155,20 @@ enum IslandWidth {
         (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .medium)]).width
     }
 
+    /// How far a wing text may shrink before it counts as too long. The wing itself goes down to 0.8, but cuts a text that needs
+    /// nearly all of that.
+    static let wingShrink: CGFloat = 0.85
+
+    /// The words of a wing on an island this wide: the short ones where the full text would be cut.
+    static func fitting(_ wing: IslandWing, width: CGFloat, metrics: NotchMetrics) -> String {
+        guard let short = wing.short else { return wing.text }
+        let room = (width - metrics.notchWidth) / 2 - VT.Radius.islandShoulder - IslandBand.wingInset(width: width)
+        return wingTextWidth(wing.text) * wingShrink <= room ? wing.text : short
+    }
+
     /// The bare capsule's right-wing text, in the order `IslandBand` picks it (nil: nothing there).
-    static func capsuleWingText(_ state: OverlayState) -> String? {
-        if let s = state.status { return s.shortTitle }
+    static func capsuleWingText(_ state: OverlayState, metrics: NotchMetrics = .macBookPro) -> String? {
+        if let w = state.wing { return fitting(w, width: maxListening, metrics: metrics) }
         switch state.timeCue {
         case .soon?: return L10n.tr("1 min left")
         case .now?: return L10n.tr("wrap up")
@@ -175,7 +186,6 @@ enum IslandWidth {
 struct IslandDot: View {
     enum Kind { case live, idle, waiting, amber, coral }
     var kind: Kind
-    @State private var breathe = false
 
     init(_ kind: Kind) { self.kind = kind }
 
@@ -191,15 +201,25 @@ struct IslandDot: View {
         Group {
             switch kind {
             case .live: Circle().fill(VT.mint)
-            case .waiting: Circle().fill(VT.mint).opacity(breathe ? 1.0 : 0.35)
+            case .waiting: Breathing()
             case .idle: Circle().strokeBorder(Color.white.opacity(0.5), lineWidth: 1.3)
             case .amber: Circle().fill(VT.amber)
             case .coral: Circle().fill(VT.coral)
             }
         }
         .frame(width: 7, height: 7)
-        .onAppear { breathe = true }
-        .animation(kind == .waiting ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true) : .default, value: breathe)
+    }
+
+    /// A view of its own, so the breathing starts each time the dot turns to waiting, not only when the island appears.
+    private struct Breathing: View {
+        @State private var breathe = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            Circle().fill(VT.mint).opacity(reduceMotion ? 0.6 : breathe ? 1.0 : 0.35)
+                .onAppear { breathe = true }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: breathe)
+        }
     }
 }
 
@@ -278,28 +298,20 @@ struct SayLine: View {
     var spokenWords = 0
     /// The words said, when they are not simply the first `spokenWords` (the reading jumped): wins over `spokenWords`.
     var struck: IndexSet?
-    var corrected = false
     @Environment(\.islandContrast) private var contrast
 
     var body: some View {
         let unspoken = contrast ? VT.Island.sayUnspokenContrast : VT.Island.sayUnspoken
         let spoken = contrast ? VT.Island.saySpokenContrast : VT.Island.saySpoken
         let runs = SaySplit.segments(text, struck: struck ?? (spokenWords > 0 ? IndexSet(integersIn: 0..<spokenWords) : IndexSet()))
-        VStack(alignment: .leading, spacing: 4) {
-            runs.reduce(Text(verbatim: "")) { $0 + Text(verbatim: $1.text).foregroundStyle($1.spoken ? spoken : unspoken) }
-                .font(VT.Font.prompterCurrent(scale))
-                .tracking(VT.Font.promptSayTracking)
-                .lineSpacing(2)
-                .fixedSize(horizontal: false, vertical: true)
-            if corrected {
-                Label { Text("Corrected by Sonnet", bundle: .module) } icon: { Image(systemName: "arrow.uturn.backward") }
-                    .font(VT.Font.meta)
-                    .foregroundStyle(VT.Island.tertiary)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(text)
-        .accessibilityIdentifier("verse.say")
+        runs.reduce(Text(verbatim: "")) { $0 + Text(verbatim: $1.text).foregroundStyle($1.spoken ? spoken : unspoken) }
+            .font(VT.Font.prompterCurrent(scale))
+            .tracking(VT.Font.promptSayTracking)
+            .lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
+            .accessibilityIdentifier("verse.say")
     }
 }
 
@@ -326,7 +338,7 @@ struct PointList: View {
     static let lineSpacing: CGFloat = 2
     var points: [String]
     var scale: CGFloat
-    /// The deep (Sonnet) points are a step quieter than the fast ones.
+    /// The deep points are a step quieter than the fast ones.
     var quiet = false
     var struck: Set<Int> = []
     /// Left inset: 0 under the prompter-style SAY (no bar to clear).
@@ -411,14 +423,10 @@ struct ChipRow: View {
     }
 }
 
-/// "Sonnet": a hairline between the fast points and the deep ones.
-struct SonnetDivider: View {
+/// A hairline between the fast points and the deep ones.
+struct DeepDivider: View {
     var body: some View {
-        HStack(spacing: 8) {
-            Rectangle().fill(.white.opacity(0.16)).frame(width: 14, height: 0.5)
-            Text("Sonnet", bundle: .module).font(VT.Font.caption).foregroundStyle(VT.Island.tertiary)
-            Rectangle().fill(.white.opacity(0.16)).frame(height: 0.5)
-        }
+        Rectangle().fill(.white.opacity(0.16)).frame(height: 0.5)
     }
 }
 
@@ -491,7 +499,7 @@ struct CardView: View {
                 } else {
                     CardLead(text: card.question.isEmpty ? L10n.tr("Listening to the question…") : "“\(card.question)”", scale: scale)
                 }
-                SayLine(text: say, scale: scale, spokenWords: spokenWords, struck: struck, corrected: card.sayCorrected)
+                SayLine(text: say, scale: scale, spokenWords: spokenWords, struck: struck)
                     .padding(.top, 8)
                 if !card.bullets.isEmpty || nudge != nil {
                     PointList(points: card.bullets, scale: scale, struck: card.struck, nudge: nudge?.pointText, onDismissNudge: onDismissNudge)
@@ -501,7 +509,7 @@ struct CardView: View {
                     ChipRow(chips: card.chips, scale: scale).padding(.top, 12)
                 }
                 if !deep.isEmpty {
-                    SonnetDivider().padding(.top, 12)
+                    DeepDivider().padding(.top, 12)
                     PointList(points: deep, scale: scale, quiet: true).padding(.top, 12)
                 }
             } else {
@@ -515,7 +523,7 @@ struct CardView: View {
                     ChipRow(chips: card.chips, scale: scale).padding(.top, 12)
                 }
                 if !deep.isEmpty {
-                    SonnetDivider().padding(.top, 12)
+                    DeepDivider().padding(.top, 12)
                     PointList(points: deep, scale: scale, quiet: true).padding(.top, 12)
                 }
             }
@@ -637,7 +645,7 @@ struct StatusPanelView: View {
 
     private var parts: (headline: String, line: String?) {
         switch status {
-        case .error(let m) where !m.isEmpty: return Self.split(m)
+        case .error(let m, _) where !m.isEmpty: return Self.split(m)
         case .creditExhausted(let m) where !m.isEmpty: return Self.split(m)
         default: return (status.title, status.detail)
         }

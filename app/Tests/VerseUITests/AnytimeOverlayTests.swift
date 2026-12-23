@@ -122,24 +122,29 @@ final class AnytimeOverlayTests: XCTestCase {
         XCTAssertNil(m.state.status)
     }
 
-    func testTheStopConfirmationOverlaysACardAndGivesItBack() {
+    func testTheStopQuestionIsInTheWingAndTheCardStays() {
         let m = started()
         m.apply(turn("r1", "What did you build?", addressee: "me"))
         for e in stream("F1", "r1", "F", "SAY: A reconciliation service.") { m.apply(e) }
         m.setStopConfirm(true)
-        guard case .statusPanel = IslandKind.resolve(m.state, prompterOpen: false) else { return XCTFail("the status overlays the card") }
-        XCTAssertEqual(m.state.card?.say, "A reconciliation service.", "the card is still there")
+        guard case .card = IslandKind.resolve(m.state, prompterOpen: false) else { return XCTFail("the card stays") }
+        XCTAssertEqual(m.state.card?.say, "A reconciliation service.")
+        XCTAssertEqual(m.state.wing?.text, "⌥⌘V again to stop")
         m.setStopConfirm(false)
-        guard case .card = IslandKind.resolve(m.state, prompterOpen: false) else { return XCTFail("the card is back") }
+        XCTAssertNil(m.state.wing)
     }
 
     func testTheStopConfirmationNeverHidesARealError() {
         let m = started()
         m.apply(status("credit_exhausted", "Credit is used up."))
+        let credit = m.state.status
+        XCTAssertNotNil(credit)
         m.setStopConfirm(true)
-        XCTAssertEqual(m.state.status, .creditExhausted("Credit is used up."))
+        XCTAssertEqual(m.state.status, credit)
+        XCTAssertEqual(m.state.wing?.text, "⌥⌘V again to stop", "the press is answered all the same")
         m.setStopConfirm(false)
-        XCTAssertEqual(m.state.status, .creditExhausted("Credit is used up."), "taking the confirmation down leaves other statuses")
+        XCTAssertEqual(m.state.wing?.text, "No credit")
+        XCTAssertEqual(m.state.status, credit, "taking the confirmation down leaves other statuses")
     }
 
     func testTheConfirmationHasNoButtonsAndTheProfileStatusOpensTheMePage() {

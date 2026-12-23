@@ -65,6 +65,16 @@ struct IslandBand: View {
     /// Inset of the wing content from the straight side: 12 on capsules, 22 on the wide surfaces.
     static func wingInset(width: CGFloat) -> CGFloat { width > 420 ? 22 : 12 }
 
+    /// The dot while a key's answer is on its way, or while something is limited or stopped; nil: the state's own dot.
+    private var noteDot: IslandDot.Kind? {
+        if state.keyNote?.isWaiting == true { return .waiting }
+        switch state.status?.wingTone {
+        case .limited?: return .amber
+        case .failed?: return .coral
+        default: return nil
+        }
+    }
+
     private var busyDot: IslandDot.Kind {
         switch state.activity {
         case .warming, .thinking: return .waiting
@@ -75,8 +85,8 @@ struct IslandBand: View {
     @ViewBuilder private var leftWing: some View {
         switch kind {
         case .capsule:
-            if state.status != nil {
-                IslandDot(activity: state.status == .offline ? .offline : state.activity)
+            if let noteDot {
+                IslandDot(noteDot)
             } else if state.remoteSpeaking {
                 IslandDot(.live)
                 LiveLevelBars(side: .remote, fallback: state.remoteBars)
@@ -97,20 +107,20 @@ struct IslandBand: View {
             }
             SimTimer(start: sim.startedAt)
         case .prompter:
-            IslandDot(prompter?.speaking == true ? .live : .idle)
+            IslandDot(noteDot ?? (prompter?.speaking == true ? .live : .idle))
             Text(prompter?.mode ?? "")
         case .startup(let p):
             switch p.phase {
-            case .starting: IslandDot(.waiting)
-            case .ready: IslandDot(.idle)
-            case .listening: IslandDot(.live)
+            case .starting: IslandDot(noteDot ?? .waiting)
+            case .ready: IslandDot(noteDot ?? .idle)
+            case .listening: IslandDot(noteDot ?? .live)
             }
         case .topics:
-            IslandDot(activity: state.activity)
+            if let noteDot { IslandDot(noteDot) } else { IslandDot(activity: state.activity) }
         case .nudge:
-            IslandDot(.amber)
+            IslandDot(noteDot ?? .amber)
         case .card(let c):
-            IslandDot(busyDot)
+            IslandDot(noteDot ?? busyDot)
             if c.say == nil {
                 LiveLevelBars(side: .remote, fallback: state.remoteBars)
             } else if c.following {
@@ -120,6 +130,33 @@ struct IslandBand: View {
     }
 
     @ViewBuilder private var rightWing: some View {
+        if let w = noteWing {
+            Text(verbatim: IslandWidth.fitting(w, width: width, metrics: metrics)).foregroundStyle(Self.color(w.tone))
+        } else {
+            stateWing
+        }
+    }
+
+    /// The words that come before the state's own: a key's answer over everything but a practice interview, a status over
+    /// everything but its own panel (and the Stop button under the pointer).
+    private var noteWing: IslandWing? {
+        switch kind {
+        case .sim, .statusPanel(.stopConfirm): return nil
+        case .statusPanel: return state.pressWing
+        case .capsule where hover && state.running && onStop != nil: return state.pressWing
+        default: return state.wing
+        }
+    }
+
+    static func color(_ tone: IslandWing.Tone) -> Color {
+        switch tone {
+        case .plain: return VT.Island.primary
+        case .limited: return VT.amber
+        case .failed: return VT.coral
+        }
+    }
+
+    @ViewBuilder private var stateWing: some View {
         switch kind {
         case .capsule where hover && state.running && onStop != nil:
             if let onBack, width >= metrics.listeningWidth {
@@ -127,9 +164,7 @@ struct IslandBand: View {
             }
             IslandStopButton(stopping: stopping, compact: true) { onStop?() }
         case .capsule:
-            if let s = state.status {
-                Text(s.shortTitle).foregroundStyle(VT.Island.secondary)
-            } else if let cue = state.timeCue {
+            if let cue = state.timeCue {
                 TimeCueText(cue: cue)
             } else if let tag = state.addresseeTag {
                 Text(tag).foregroundStyle(state.tagDimmed ? VT.Island.tertiary : VT.Island.secondary)

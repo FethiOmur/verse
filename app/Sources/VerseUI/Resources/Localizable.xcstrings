@@ -2022,6 +2022,22 @@
         }
       }
     },
+    "Answer failed": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risposta fallita"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıt alınamadı"
+          }
+        }
+      }
+    },
     "Answer keys": {
       "localizations": {
         "it": {
@@ -2102,6 +2118,70 @@
         }
       }
     },
+    "Answering…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rispondo…"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıtlanıyor…"
+          }
+        }
+      }
+    },
+    "Answers are off": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risposte spente"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıtlar kapalı"
+          }
+        }
+      }
+    },
+    "Answers are off for the rest of this call. The transcript goes on.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Niente più risposte per questa chiamata. La trascrizione continua."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu görüşmenin geri kalanında yanıt yok. Transkript sürüyor."
+          }
+        }
+      }
+    },
+    "Answers are starting again. The transcript goes on.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le risposte stanno ripartendo. La trascrizione continua."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıtlar yeniden başlatılıyor. Transkript sürüyor."
+          }
+        }
+      }
+    },
     "Answers come from the transcripts, summaries and prep of your past meetings, with sources you can tap.": {
       "localizations": {
         "it": {
@@ -2130,6 +2210,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Yanıtlar bu toplantının transkriptinden, özetinden ve hazırlığından gelir; zaman damgalarına tıklayabilirsin."
+          }
+        }
+      }
+    },
+    "Answers ready · starting speech recognition": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risposte pronte · avvio del riconoscimento vocale"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıtlar hazır · konuşma tanıma başlıyor"
           }
         }
       }
@@ -2598,22 +2694,6 @@
         }
       }
     },
-    "Brain ready · starting speech recognition": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cervello pronto · avvio del riconoscimento vocale"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Beyin hazır · konuşma tanıma başlıyor"
-          }
-        }
-      }
-    },
     "Brief": {
       "localizations": {
         "it": {
@@ -2822,6 +2902,22 @@
         }
       }
     },
+    "Call ended · answers were off for part of it": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chiamata finita · per una parte senza risposte"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Görüşme bitti · bir bölümünde yanıtlar kapalıydı"
+          }
+        }
+      }
+    },
     "Cannot import .%@ files. Use .md, .txt or .pptx.": {
       "localizations": {
         "it": {
@@ -2930,6 +3026,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Takvimi bağla…"
+          }
+        }
+      }
+    },
+    "Could not create a folder for this call. Check the free disk space, then try again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile creare la cartella per questa chiamata. Controlla lo spazio libero su disco, poi riprova."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu görüşme için klasör oluşturulamadı. Boş disk alanını kontrol et, sonra tekrar dene."
           }
         }
       }
@@ -3897,38 +4009,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Son dikteyi kopyala"
-          }
-        }
-      }
-    },
-    "Corrected by Sonnet": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Corretto da Sonnet"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sonnet tarafından düzeltildi"
-          }
-        }
-      }
-    },
-    "Could not create a session folder: %@": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Impossibile creare una cartella di sessione: %@"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Oturum klasörü oluşturulamadı: %@"
           }
         }
       }
@@ -5509,6 +5589,22 @@
         }
       }
     },
+    "If it does not come back, stop and start again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se non si riprende, ferma e riavvia."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Düzelmezse durdurup yeniden başlat."
+          }
+        }
+      }
+    },
     "Imported %@: %@, %@": {
       "localizations": {
         "en": {
@@ -5835,6 +5931,22 @@
         }
       }
     },
+    "Key rejected": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chiave rifiutata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anahtar reddedildi"
+          }
+        }
+      }
+    },
     "Keyboard Settings…": {
       "localizations": {
         "it": {
@@ -6155,6 +6267,22 @@
         }
       }
     },
+    "Loading speech recognition and answers": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparo riconoscimento vocale e risposte"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Konuşma tanıma ve yanıtlar hazırlanıyor"
+          }
+        }
+      }
+    },
     "Loading…": {
       "localizations": {
         "it": {
@@ -6315,6 +6443,22 @@
         }
       }
     },
+    "Mark removed": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Segno rimosso"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İşaret kaldırıldı"
+          }
+        }
+      }
+    },
     "Mark the answer bad": {
       "localizations": {
         "it": {
@@ -6375,6 +6519,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "İşaretli"
+          }
+        }
+      }
+    },
+    "Marked bad": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Segnata errata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kötü işaretlendi"
           }
         }
       }
@@ -6711,6 +6871,22 @@
         }
       }
     },
+    "Mic stopped": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Microfono fermo"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mikrofon durdu"
+          }
+        }
+      }
+    },
     "Microphone access needed": {
       "localizations": {
         "it": {
@@ -7011,6 +7187,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Kayıtlının yerine geçecek yeni %@ anahtarı"
+          }
+        }
+      }
+    },
+    "New answer…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuova risposta…"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yeni yanıt…"
           }
         }
       }
@@ -7319,6 +7511,86 @@
         }
       }
     },
+    "No answer": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna risposta"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıt yok"
+          }
+        }
+      }
+    },
+    "No answer on screen": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna risposta sullo schermo"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekranda yanıt yok"
+          }
+        }
+      }
+    },
+    "No answer · ⌥⌘↩ again": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna risposta · riprova ⌥⌘↩"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yanıt yok · tekrar ⌥⌘↩"
+          }
+        }
+      }
+    },
+    "No answers after %@. The transcript of the whole call is complete.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna risposta dopo le %@. La trascrizione dell’intera chiamata è completa."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saat %@ sonrasında yanıt verilmedi. Görüşmenin transkripti eksiksiz."
+          }
+        }
+      }
+    },
+    "No API key": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Senza chiave API"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API anahtarı yok"
+          }
+        }
+      }
+    },
     "No API key for this voice.": {
       "localizations": {
         "it": {
@@ -7347,6 +7619,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Anthropic API anahtarı yok. Ayarlar’dan ekle, sonra yeniden başlat."
+          }
+        }
+      }
+    },
+    "No audio": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun audio"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ses yok"
           }
         }
       }
@@ -7529,6 +7817,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Eşleşme yok"
+          }
+        }
+      }
+    },
+    "No meeting audio": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riunione muta"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toplantı sesi yok"
           }
         }
       }
@@ -7805,6 +8109,22 @@
         }
       }
     },
+    "No summary could be written.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non è stato possibile scrivere il riepilogo."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Özet yazılamadı."
+          }
+        }
+      }
+    },
     "No transcript was saved for this session.": {
       "localizations": {
         "it": {
@@ -8057,6 +8377,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Henüz özetlenecek net bir şey yok."
+          }
+        }
+      }
+    },
+    "Nothing heard yet": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ancora silenzio"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Henüz ses yok"
           }
         }
       }
@@ -10963,6 +11299,22 @@
         }
       }
     },
+    "Something went wrong. The details are in the log.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qualcosa è andato storto. I dettagli sono nel registro."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bir şeyler ters gitti. Ayrıntılar günlükte."
+          }
+        }
+      }
+    },
     "Something went wrong: %@": {
       "localizations": {
         "it": {
@@ -10975,22 +11327,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bir şeyler ters gitti: %@"
-          }
-        }
-      }
-    },
-    "Sonnet": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sonnet"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sonnet"
           }
         }
       }
@@ -11061,6 +11397,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Kaynaklar değişti"
+          }
+        }
+      }
+    },
+    "Speech recognition did not start. Try again, or choose another call language in Settings.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il riconoscimento vocale non è partito. Riprova o scegli un’altra lingua della chiamata in Impostazioni."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Konuşma tanıma başlamadı. Tekrar dene ya da Ayarlar’dan başka bir görüşme dili seç."
           }
         }
       }
@@ -11241,22 +11593,6 @@
         }
       }
     },
-    "Starting the brain and loading models": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Avvio del cervello e caricamento dei modelli"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Beyin başlatılıyor ve modeller yükleniyor"
-          }
-        }
-      }
-    },
     "Starting the interview…": {
       "localizations": {
         "it": {
@@ -11397,6 +11733,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Durdurulsun mu?"
+          }
+        }
+      }
+    },
+    "Stop? ⌥⌘V": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fermare? ⌥⌘V"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Durdur? ⌥⌘V"
           }
         }
       }
@@ -11657,6 +12009,22 @@
         }
       }
     },
+    "That answer failed. Verse keeps listening.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quella risposta non è riuscita. Verse continua ad ascoltare."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu yanıt alınamadı. Verse dinlemeye devam ediyor."
+          }
+        }
+      }
+    },
     "That does not look like an API key (letters, digits, - and _ only).": {
       "localizations": {
         "it": {
@@ -11833,22 +12201,6 @@
         }
       }
     },
-    "The brain stopped; restarting it.": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Il cervello si è fermato; lo riavvio."
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Beyin durdu; yeniden başlatılıyor."
-          }
-        }
-      }
-    },
     "The brief could not be made: %@": {
       "localizations": {
         "it": {
@@ -11945,6 +12297,22 @@
         }
       }
     },
+    "The files of this session cannot be read. Prepare it again, or start unprepared.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I file di questa sessione non sono leggibili. Preparala di nuovo o avvia senza preparazione."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu oturumun dosyaları okunamıyor. Yeniden hazırla ya da hazırlıksız başlat."
+          }
+        }
+      }
+    },
     "The folders file could not be read, so the folders start empty. The old file was kept next to it.": {
       "localizations": {
         "it": {
@@ -11957,6 +12325,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Klasörler dosyası okunamadı, bu yüzden klasörler boş başlıyor. Eski dosya yanında saklandı."
+          }
+        }
+      }
+    },
+    "The microphone did not open. Check the input device, then start again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il microfono non si è aperto. Controlla il dispositivo di ingresso, poi riavvia."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mikrofon açılmadı. Giriş aygıtını kontrol et, sonra yeniden başlat."
           }
         }
       }
@@ -12005,6 +12389,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Model kullanılabilir bir sonuç döndürmedi. Yeniden dene."
+          }
+        }
+      }
+    },
+    "The other side is no longer transcribed.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La voce degli altri non viene più trascritta."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Karşı tarafın sözleri artık yazıya dökülmüyor."
           }
         }
       }
@@ -12121,22 +12521,6 @@
         }
       }
     },
-    "The session ended with an error (code %d).": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La sessione è terminata con un errore (codice %d)."
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Oturum bir hatayla bitti (kod %d)."
-          }
-        }
-      }
-    },
     "The session ended with an error.": {
       "localizations": {
         "it": {
@@ -12153,22 +12537,6 @@
         }
       }
     },
-    "The session ended: %@": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La sessione è terminata: %@"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Oturum bitti: %@"
-          }
-        }
-      }
-    },
     "The session is ready: %@. Pick it in the menu when the meeting ends.": {
       "localizations": {
         "it": {
@@ -12181,6 +12549,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Oturum hazır: %@. Toplantı bitince menüden seç."
+          }
+        }
+      }
+    },
+    "The summary was written.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il riepilogo è stato scritto."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Özet yazıldı."
+          }
+        }
+      }
+    },
+    "The transcript stopped.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La trascrizione si è fermata."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transkript durdu."
           }
         }
       }
@@ -12549,6 +12949,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Transkript"
+          }
+        }
+      }
+    },
+    "Transcript stopped": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trascrizione ferma"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transkript durdu"
           }
         }
       }
@@ -13173,6 +13589,54 @@
         }
       }
     },
+    "Verse cannot hear the meeting.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse non sente la riunione."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse toplantıyı duyamıyor."
+          }
+        }
+      }
+    },
+    "Verse cannot hear your microphone.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse non sente il tuo microfono."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse mikrofonunu duyamıyor."
+          }
+        }
+      }
+    },
+    "Verse cannot reach the meeting app's audio. Open the call, then start again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse non riceve l’audio dell’app della riunione. Apri la chiamata, poi riavvia."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse toplantı uygulamasının sesine ulaşamıyor. Görüşmeyi aç, sonra yeniden başlat."
+          }
+        }
+      }
+    },
     "Verse could not find its brain: %@": {
       "localizations": {
         "it": {
@@ -13285,6 +13749,22 @@
         }
       }
     },
+    "Verse could not start listening. Try again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse non è riuscito ad avviare l’ascolto. Riprova."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse dinlemeye başlayamadı. Tekrar dene."
+          }
+        }
+      }
+    },
     "Verse does not learn from this session.": {
       "localizations": {
         "it": {
@@ -13361,6 +13841,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Verse, başka bir şey çalışmadığında bu görüşmeden öğrenecek."
+          }
+        }
+      }
+    },
+    "Verse lost the audio.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse ha perso l’audio."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse sesi kaybetti."
           }
         }
       }
@@ -14017,6 +14513,22 @@
         }
       }
     },
+    "Your Anthropic credit is used up. Add credit, then start again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il tuo credito Anthropic è esaurito. Aggiungi credito, poi riavvia."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anthropic kredin bitti. Kredi ekle, sonra yeniden başlat."
+          }
+        }
+      }
+    },
     "Your brief before this meeting": {
       "localizations": {
         "it": {
@@ -14169,6 +14681,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sorun: %@"
+          }
+        }
+      }
+    },
+    "Your side is no longer transcribed.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tua voce non viene più trascritta."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Senin sözlerin artık yazıya dökülmüyor."
           }
         }
       }
@@ -16399,6 +16927,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Replikler gerçek oturumdan, klasörünün bir kopyası üzerinde geçer. Bu pencereyi kapatmak provayı bitirir."
+          }
+        }
+      }
+    },
+    "⌥⌘V again to stop": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⌥⌘V di nuovo per fermare"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Durdurmak için tekrar ⌥⌘V"
           }
         }
       }

@@ -270,18 +270,7 @@ final class RunLifecycleTests: XCTestCase {
         for pid in fake.pids { XCTAssertTrue(processIsGone(pid), "brain \(pid) still running") }
     }
 
-    // MARK: 4. a brain given up on
-
-    func testTheEndNoteOfARunWithAnswersOff() {
-        let at = Date(timeIntervalSince1970: 1_800_000_000)   // 08:00 UTC
-        let n = RunEndNote.answersOff(since: at, summaryWritten: false, timeZone: TimeZone(identifier: "UTC")!)
-        XCTAssertEqual(n.title, "Call ended · answers were off for part of it")
-        XCTAssertTrue(n.detail.contains("08:00") && n.detail.contains("transcript of the whole call is complete"), n.detail)
-        XCTAssertTrue(n.detail.hasSuffix("No summary could be written."))
-        XCTAssertTrue(RunEndNote.answersOff(since: at, summaryWritten: true).detail.hasSuffix("The summary was written."))
-    }
-
-    // MARK: 5. a failed listen swap (review M6)
+    // MARK: 4. a failed listen swap (review M6)
 
     /// The new pipeline (French) cannot start: its capture source throws between prepare and start. The run used to end there.
     /// Now the previous configuration (English, meeting) is started again: the swap is reported as not applied, the call goes
