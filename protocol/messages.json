@@ -1,0 +1,478 @@
+{
+  "about": [
+    "The messages between the app and its answer engine (the brain) for the answer route `single`: one model call per turn that first decides whether he is being asked, then writes one short card. One JSON object per line, both ways.",
+    "The tests of both sides read this file. A field renamed on one side has to fail there. It fixes names, types and order of messages, never the words of an answer.",
+    "Everything in the examples is invented."
+  ],
+  "protocol": 1,
+  "how_to_read": {
+    "messages": "By `type`. `from` is the sender. `fields` lists every field; the ones with `required: true` are in every message of that type.",
+    "by": "The field whose value decides what else the message carries. `cases` has one entry per value: `needs` are required there too, `may` are allowed, every other optional field is absent. `values` narrows a field further, `empty` names lists that are empty.",
+    "types": "string, int, number, bool, strings (a list of strings), ints (a list of whole numbers), object (its keys in `fields`). `null: true`: the value may be null. `values`: the only allowed values. An optional field that has no value is left out, never sent as null, unless `null` is set.",
+    "unknown": "A receiver ignores fields, message types, control actions, status states and reasons it does not know. So a new one does not change the protocol number.",
+    "examples": "`steps` in the order they are sent, each as {sender: message}."
+  },
+  "unchanged": "These keep their form on both routes and are not described here: from the app partial, bank_hit, history; from the brain metric, notice, nudge, nudge_clear. With answer_route `single` the brain never sends delta, covered, follow or opener_status, and the app does not wait for the metric stages card_now_empty, regenerate_busy, regenerate_empty and regenerate_done: the card itself says how it ended. It ignores bank_hit.",
+  "rules": {
+    "whole_card": "Every `card` message is the whole card as it stands and replaces all that was known of that card_id. A lost message costs nothing.",
+    "card_id": "New for every new card. Unique in the whole call, also after the brain was restarted in it. 1 to 40 of the characters A-Z a-z 0-9 _ . : -",
+    "rev": "Starts at 1. It rises by one when another model request takes the card over before it has a SAY line: a newer piece of the same utterance, a retry, or a second request that won with another ASK. Messages of one request share it. The app ignores a rev lower than the highest it has seen for that card_id; with an equal rev the later message counts.",
+    "say_stays": "Once a card has a `say`, that line and `rev` no longer change, and only `partial` and `final` follow. If they go on after it and ask something new, that is a new card_id.",
+    "turn_id": "The newest piece of the utterance the card answers, so it can change when `rev` rises. For a key press it is the turn that is answered, never a made-up id. Empty when there was none.",
+    "always_ends": "The brain ends every card it has begun with final, nofact, hint or none, also when a key press, a newer question, another call type or another route replaces it. If the brain itself ends, the app closes a header without an answer and keeps a card that has one.",
+    "silence": "SKIP before a header sends nothing. So does a failure before a header in a work call, and every turn of a private call without a key press.",
+    "keys": "card_now and regenerate always end in final, nofact or none, never in hint and never in silence. One regenerate at a time: a second press while one runs gets no card of its own.",
+    "old_card": "waiting, hint and none never take another card off the screen: that happens when the new card has a `say`, or with nofact. hint and none close only the header of their own card_id.",
+    "text": "Lines are complete and clean: no source references, no labels, no markup. The brain keeps them to about 10 words (ask; 6 as a hint), 18 (say), 14 (a point), 5 (add). The app must survive longer ones.",
+    "status": "On this route a request that fails for one card is told by that card alone: no status names a turn or a card."
+  },
+  "decided_here": [
+    "Switching the route in a call is the control action `answer_route`, both ways, and the brain answers each one with a message of its own, `answer_route`, that names the route in force. The app changes its reducer on that answer, not on the click.",
+    "`start` carries an optional `answer_route`, because a brain restarted in the call has to know his choice. A brain whose new route is off stays on classic and says so.",
+    "`none` with reason `withdrawn` closes a header without a word. It also ends a NOFACT that nobody asked for in a work call, because its header may already be up.",
+    "A hint after a withdrawn ASK carries reason `withdrawn`; a hint from MAYBE carries none.",
+    "NOFACT without an ASK line counts as a malformed answer: there would be no header to show.",
+    "A card whose SAY line is missing at the end is a failure. `final` always has a `say`, points alone are never sent.",
+    "Three failures in a row, silent ones included, are counted by the brain: status `error` with reason `answers_failing`, once. The next request that works sends status `ready`. In between the app shows the lasting state and no single `No answer`.",
+    "`shown` gains the reasons `folded` and `reopened` for a card that folds away by itself and is brought back. The hint is not a `shown`: it never fills the island's body.",
+    "A card he asked for with a key carries the real turn id. The old route's `now-<n>` ids are not used."
+  ],
+  "messages": {
+    "start": {
+      "from": "app",
+      "doc": "The first message.",
+      "fields": {
+        "type": {"type": "string", "required": true, "values": ["start"]},
+        "protocol": {"type": "int", "required": true, "doc": "Another number than the brain's own ends the start with a status error."},
+        "session_dir": {"type": "string", "required": true},
+        "lang": {"type": "string", "required": true, "values": ["en", "it", "tr"]},
+        "follow": {"type": "bool", "required": true},
+        "run": {"type": "string", "doc": "The key of the recording. Only for a brain restarted in the call; the first one gets control `run`."},
+        "answer_route": {"type": "string", "values": ["single", "classic"], "doc": "His choice in this call. Absent: the brain's own default."},
+        "mode": {"type": "string", "values": ["prepared", "unprepared"]},
+        "route": {"type": "string", "values": ["meeting", "phone", "room"], "doc": "The audio route, not the answer route."},
+        "me": {"type": "object", "fields": {
+          "core": {"type": "string", "required": true},
+          "library": {"type": "string", "required": true},
+          "facts": {"type": "string", "required": true}
+        }},
+        "room_auto": {"type": "string", "values": ["questions", "off"]},
+        "lang_auto": {"type": "bool"},
+        "lang_hint": {"type": "string", "values": ["en", "it", "tr"]}
+      }
+    },
+    "turn": {
+      "from": "app",
+      "doc": "One finished turn. An utterance often comes in pieces: each piece is a turn that names the one before it.",
+      "fields": {
+        "type": {"type": "string", "required": true, "values": ["turn"]},
+        "turn_id": {"type": "string", "required": true},
+        "speaker": {"type": "string", "required": true, "values": ["remote", "me", "room"]},
+        "text": {"type": "string", "required": true},
+        "addressee": {"type": "string", "required": true, "values": ["me", "other", "unknown"]},
+        "t_audio_end": {"type": "number", "required": true, "doc": "Seconds since the run started."},
+        "kind": {"type": "string", "required": true, "values": ["question", "statement", "fragment"]},
+        "ack": {"type": "bool", "doc": "Only when true: nothing but an acknowledgement. No request is made for it."},
+        "continues": {"type": "string", "doc": "The turn_id of the piece before it."},
+        "closed_by": {"type": "string", "values": ["quiet", "gap", "me", "me_hold", "flush"]},
+        "lag_s": {"type": "number", "doc": "Age of the last word when it was sent. Too old a turn gets no card by itself."},
+        "lang": {"type": "string", "values": ["en", "it", "tr"]},
+        "cue_why": {"type": "string"},
+        "cue_strong": {"type": "bool"}
+      }
+    },
+    "control": {
+      "from": "app",
+      "doc": "What he does during the call, and what the app has to tell.",
+      "fields": {
+        "type": {"type": "string", "required": true, "values": ["control"]},
+        "action": {"type": "string", "required": true},
+        "answer_route": {"type": "string", "values": ["single", "classic"]},
+        "call_type": {"type": "string", "values": ["interview", "work", "private"]},
+        "turn": {"type": "string", "doc": "The turn_id of the card on screen."},
+        "question": {"type": "string", "doc": "Used only when the brain does not know the turn."},
+        "lang": {"type": "string", "values": ["en", "it", "tr"]},
+        "reset": {"type": "bool", "doc": "Only when true: the call's main language becomes `lang` too."},
+        "avoid": {"type": "string", "doc": "The SAY line on screen, which the new answer must not repeat. Used only when this brain wrote that card under the present call type."},
+        "on": {"type": "bool"},
+        "route": {"type": "string", "values": ["meeting", "phone", "room"]},
+        "room_auto": {"type": "string", "values": ["questions", "off"]},
+        "follow": {"type": "bool"},
+        "run": {"type": "string"}
+      },
+      "by": "action",
+      "cases": {
+        "answer_route": {"needs": ["answer_route"], "doc": "Switch the answer route from now on. The brain first ends its open card (`partial` becomes `final`, `waiting` becomes `none` withdrawn), then answers with the message `answer_route`. The question that was cut off is not asked again."},
+        "call_type": {"needs": ["call_type"], "doc": "What kind of call this is. When the old type read something the new one may not read: an answer without a SAY line is asked again under the new type (same card_id, higher rev), and one that has it ends as it is. Otherwise the answer goes on. A change to private ends an automatic answer without a SAY line as `none` withdrawn. The brain confirms with the metric stage call_type, as before."},
+        "card_now": {"doc": "Answer the latest turn of the other side now, also one that is still open. That turn gets no second card when it closes."},
+        "regenerate": {"needs": ["turn"], "may": ["question", "lang", "reset", "avoid"], "doc": "Answer the whole utterance of this turn again, on a new card."},
+        "lang": {"needs": ["lang"]},
+        "lang_auto": {"needs": ["on"]},
+        "route": {"needs": ["route"], "may": ["room_auto", "follow"], "doc": "The audio route."},
+        "run": {"needs": ["run"]},
+        "summarize": {},
+        "stop": {}
+      }
+    },
+    "card_mark": {
+      "from": "app",
+      "doc": "His mark on the card on screen. The brain only logs it.",
+      "fields": {
+        "type": {"type": "string", "required": true, "values": ["card_mark"]},
+        "card": {"type": "string", "required": true, "doc": "The card_id."},
+        "mark": {"type": "string", "required": true, "values": ["good", "bad", "cleared"], "doc": "Today's app sends bad and cleared."},
+        "turn": {"type": "string"},
+        "question": {"type": "string"}
+      }
+    },
+    "shown": {
+      "from": "app",
+      "doc": "What the island shows from now on. Numbers and short names, never text. The brain only logs it.",
+      "fields": {
+        "type": {"type": "string", "required": true, "values": ["shown"]},
+        "card_id": {"type": "string", "required": true, "doc": "Empty when no card was concerned."},
+        "turn_id": {"type": "string", "required": true},
+        "reason": {"type": "string", "required": true, "values": ["new", "released", "closed", "status", "folded", "reopened"], "doc": "A card or more of it; one that had been held back; it went away; a message took its place; it folded by itself; he brought it back."},
+        "words": {"type": "int", "required": true, "doc": "Of the SAY line and the points."},
+        "points": {"type": "int", "required": true},
+        "body_height": {"type": "number", "required": true, "doc": "0 when the body is closed."},
+        "me_active": {"type": "bool", "required": true, "doc": "He is talking."},
+        "say_words_said": {"type": "int", "required": true, "doc": "His reading of the card that was there until now."},
+        "ms_since_turn_end": {"type": "int"},
+        "ms_since_read": {"type": "int", "doc": "Absent: he had not read that card."},
+        "reading_line": {"type": "string", "values": ["say", "point1", "point2", "point3"]}
+      }
+    },
+    "status": {
+      "from": "brain",
+      "doc": "The state of the brain, not of one card.",
+      "fields": {
+        "type": {"type": "string", "required": true, "values": ["status"]},
+        "state": {"type": "string", "required": true},
+        "message": {"type": "string", "required": true, "doc": "For the log, never shown."},
+        "reason": {"type": "string", "doc": "A short name for why. With `ready` only beside `degraded`."},
+        "protocol": {"type": "int"},
+        "release": {"type": "string", "null": true, "doc": "The commit of the installed pair; null in a checkout."},
+        "capabilities": {"type": "strings", "doc": "Contains `card` when the new route can be used in this process, whichever route is in force now. The app offers the switch only then."},
+        "answer_route": {"type": "string", "values": ["single", "classic"], "doc": "The route in force. It chooses the reducer at the start and after a restart."},
+        "call_type": {"type": "string", "null": true, "values": ["interview", "work", "private"], "doc": "null: not chosen yet."},
+        "notes": {"type": "object", "null": true, "doc": "null: nothing prepared is read in this call.", "fields": {
+          "title": {"type": "string", "required": true, "doc": "Empty: the standing prep."},
+          "answers": {"type": "int", "required": true}
+        }},
+        "work_notes": {"type": "bool"},
+        "me": {"type": "object", "null": true, "fields": {
+          "tokens": {"type": "int", "required": true},
+          "built_at": {"type": "string", "required": true}
+        }},
+        "degraded": {"type": "bool", "doc": "Only when true: no request has worked yet."},
+        "api_route": {"type": "string", "values": ["direct", "proxy"], "doc": "Where live requests go. Absent: not known yet."},
+        "route_reason": {"type": "string", "values": ["by_choice", "proxy_auth", "proxy_failed"], "doc": "Only when a proxy is set up and live requests do not use it: by choice, it is signed out, it does not work. The app says the last two once."}
+      },
+      "by": "state",
+      "cases": {
+        "warming": {},
+        "ready": {
+          "needs": ["protocol", "release", "capabilities", "answer_route", "call_type", "notes", "work_notes", "me"],
+          "may": ["degraded", "reason", "api_route", "route_reason"],
+          "doc": "At the start, and again whenever answers work again. Always with all of its fields."
+        },
+        "offline": {"may": ["reason"]},
+        "rate_limited": {"may": ["reason"]},
+        "credit_exhausted": {"may": ["reason"]},
+        "refusal": {"may": ["reason"]},
+        "error": {"may": ["reason"], "doc": "Reason `answers_failing`: three answers in a row failed. The others (no_api_key, invalid_api_key, bad_session, protocol_mismatch, internal) are as before."}
+      }
+    },
+    "answer_route": {
+      "from": "brain",
+      "doc": "The answer to control `answer_route`: the route in force from the next message on, also when nothing changed or the wish cannot be met. If it is another one, the app closes the card on screen into the history and changes its reducer. Messages of the other route that come later are ignored.",
+      "fields": {
+        "type": {"type": "string", "required": true, "values": ["answer_route"]},
+        "answer_route": {"type": "string", "required": true, "values": ["single", "classic"]}
+      }
+    },
+    "card": {
+      "from": "brain",
+      "doc": "One card, whole. Only with answer_route `single`.",
+      "fields": {
+        "type": {"type": "string", "required": true, "values": ["card"]},
+        "card_id": {"type": "string", "required": true},
+        "turn_id": {"type": "string", "required": true},
+        "rev": {"type": "int", "required": true},
+        "origin": {"type": "string", "required": true, "values": ["auto", "now", "regenerate"]},
+        "state": {"type": "string", "required": true},
+        "reason": {"type": "string", "values": ["nothing_heard", "failed", "withdrawn"]},
+        "ask": {"type": "string", "doc": "The header: what they want from him. With `hint` what they may want. Absent when the model went straight to its answer."},
+        "say": {"type": "string"},
+        "points": {"type": "strings", "required": true, "max": 3, "doc": "At most 2, or 3 when he is asked to tell about something."},
+        "add": {"type": "string", "doc": "The detail only he can add. The app puts its own words before it."},
+        "covered": {"type": "ints", "required": true, "doc": "Indexes from 0 into `points`: what he has already said. It can grow after `final`; the card is then sent again."}
+      },
+      "by": "state",
+      "cases": {
+        "waiting": {"needs": ["ask"], "empty": ["points", "covered"], "doc": "The ASK line is complete, no answer yet."},
+        "partial": {"needs": ["say"], "may": ["ask", "add"], "doc": "Sent with each further complete line."},
+        "final": {"needs": ["say"], "may": ["ask", "add"], "doc": "Nothing more is written. Also how a stream that broke off after its SAY line ends."},
+        "nofact": {"needs": ["ask"], "empty": ["points", "covered"], "doc": "Not in his notes. Only in an interview or after a key press."},
+        "hint": {"needs": ["ask"], "may": ["reason"], "values": {"reason": ["withdrawn"], "origin": ["auto"]}, "empty": ["points", "covered"], "doc": "A line in the wing for a few seconds. Only in an interview."},
+        "none": {"needs": ["reason"], "empty": ["points", "covered"], "doc": "No answer comes. nothing_heard: only after a key press, there are no words to answer. failed: both tries failed; after a header, a key press, or on any turn of an interview. withdrawn: closes the header and says nothing."}
+      }
+    }
+  },
+  "examples": [
+    {
+      "name": "start on the new route, prepared interview",
+      "steps": [
+        {"app": {"type": "start", "protocol": 1, "session_dir": "/tmp/example/harbour-interview", "lang": "en", "follow": false, "mode": "prepared", "route": "meeting", "me": {"core": "/tmp/example/me.md", "library": "/tmp/example/me.library.jsonl", "facts": "/tmp/example/me.facts.jsonl"}}},
+        {"brain": {"type": "status", "state": "warming", "message": "pre-warming"}},
+        {"app": {"type": "control", "action": "run", "run": "1700000000.250"}},
+        {"brain": {"type": "status", "state": "ready", "message": "warm", "protocol": 1, "release": "0123abc", "capabilities": ["card"], "answer_route": "single", "call_type": "interview", "notes": {"title": "Harbour platform interview", "answers": 24}, "work_notes": false, "me": {"tokens": 1200, "built_at": "2030-01-01T09:00:00"}, "api_route": "direct"}}
+      ]
+    },
+    {
+      "name": "start while the new route is off, unprepared, first request failed, proxy signed out",
+      "steps": [
+        {"app": {"type": "start", "protocol": 1, "session_dir": "/tmp/example/adhoc", "lang": "en", "follow": true, "mode": "unprepared", "route": "room", "room_auto": "questions", "lang_auto": true, "lang_hint": "it", "answer_route": "single"}},
+        {"brain": {"type": "status", "state": "ready", "message": "pre-warm failed; starting anyway", "protocol": 1, "release": null, "capabilities": [], "answer_route": "classic", "call_type": null, "notes": null, "work_notes": false, "me": null, "degraded": true, "reason": "overloaded", "api_route": "direct", "route_reason": "proxy_auth"}}
+      ]
+    },
+    {
+      "name": "a question, streamed from header to final",
+      "steps": [
+        {"app": {"type": "turn", "turn_id": "r12", "speaker": "remote", "text": "So how did you move the ferry timetable to the new system?", "addressee": "me", "t_audio_end": 312.4, "kind": "question", "closed_by": "quiet", "lag_s": 0.7, "lang": "en", "cue_why": "how did you", "cue_strong": true}},
+        {"brain": {"type": "card", "card_id": "k1-7", "turn_id": "r12", "rev": 1, "origin": "auto", "state": "waiting", "ask": "How you moved the ferry timetable", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-7", "turn_id": "r12", "rev": 1, "origin": "auto", "state": "partial", "ask": "How you moved the ferry timetable", "say": "We moved one route at a time, and kept the old timetable running beside it.", "points": [], "covered": []}},
+        {"app": {"type": "shown", "card_id": "k1-7", "turn_id": "r12", "reason": "new", "words": 15, "points": 0, "body_height": 148, "me_active": false, "say_words_said": 0, "ms_since_turn_end": 1450}},
+        {"brain": {"type": "card", "card_id": "k1-7", "turn_id": "r12", "rev": 1, "origin": "auto", "state": "partial", "ask": "How you moved the ferry timetable", "say": "We moved one route at a time, and kept the old timetable running beside it.", "points": ["A nightly check compared both timetables."], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-7", "turn_id": "r12", "rev": 1, "origin": "auto", "state": "final", "ask": "How you moved the ferry timetable", "say": "We moved one route at a time, and kept the old timetable running beside it.", "points": ["A nightly check compared both timetables.", "The last route moved after two quiet weeks."], "covered": []}}
+      ]
+    },
+    {
+      "name": "he covers a point after the card is final",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-8", "turn_id": "r14", "rev": 1, "origin": "auto", "state": "final", "ask": "Tell them about the harbour project", "say": "I built the booking service for a small harbour.", "points": ["Boats book a berth from their phone.", "Two people ran it.", "It has been live for a year."], "covered": []}},
+        {"app": {"type": "turn", "turn_id": "m6", "speaker": "me", "text": "I built the booking service for a small harbour, so boats can book a berth from the phone.", "addressee": "other", "t_audio_end": 351.0, "kind": "statement"}},
+        {"brain": {"type": "card", "card_id": "k1-8", "turn_id": "r14", "rev": 1, "origin": "auto", "state": "final", "ask": "Tell them about the harbour project", "say": "I built the booking service for a small harbour.", "points": ["Boats book a berth from their phone.", "Two people ran it.", "It has been live for a year."], "covered": [0]}}
+      ]
+    },
+    {
+      "name": "an answer with a detail he has to add",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-9", "turn_id": "r16", "rev": 1, "origin": "auto", "state": "waiting", "ask": "When the ferry project started", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-9", "turn_id": "r16", "rev": 1, "origin": "auto", "state": "final", "ask": "When the ferry project started", "say": "It started in spring, right after the harbour project.", "points": [], "add": "the exact month", "covered": []}}
+      ]
+    },
+    {
+      "name": "an answer without a header: the model went straight to it",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-10", "turn_id": "r17", "rev": 1, "origin": "auto", "state": "partial", "say": "Yes, I can start with the search page.", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-10", "turn_id": "r17", "rev": 1, "origin": "auto", "state": "final", "say": "Yes, I can start with the search page.", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "the utterance goes on before there is an answer: same card, higher rev",
+      "steps": [
+        {"app": {"type": "turn", "turn_id": "r20", "speaker": "remote", "text": "And how did you test the timetable", "addressee": "me", "t_audio_end": 402.1, "kind": "question", "closed_by": "gap", "lag_s": 0.6}},
+        {"brain": {"type": "card", "card_id": "k1-11", "turn_id": "r20", "rev": 1, "origin": "auto", "state": "waiting", "ask": "How you tested the timetable", "points": [], "covered": []}},
+        {"app": {"type": "turn", "turn_id": "r21", "speaker": "remote", "text": "when the old one was still running?", "addressee": "me", "t_audio_end": 403.3, "kind": "fragment", "continues": "r20", "closed_by": "quiet", "lag_s": 0.7}},
+        {"brain": {"type": "card", "card_id": "k1-11", "turn_id": "r21", "rev": 2, "origin": "auto", "state": "waiting", "ask": "How you tested beside the old timetable", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-11", "turn_id": "r21", "rev": 2, "origin": "auto", "state": "final", "ask": "How you tested beside the old timetable", "say": "Both ran side by side, and a script compared every departure.", "points": ["We fixed the differences each morning."], "covered": []}}
+      ]
+    },
+    {
+      "name": "the utterance goes on after the answer: a new card",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-12", "turn_id": "r24", "rev": 1, "origin": "auto", "state": "final", "ask": "Which languages the app supports", "say": "It supports English and Portuguese.", "points": [], "covered": []}},
+        {"app": {"type": "turn", "turn_id": "r25", "speaker": "remote", "text": "and who did the translations?", "addressee": "me", "t_audio_end": 440.8, "kind": "question", "continues": "r24", "closed_by": "quiet"}},
+        {"brain": {"type": "card", "card_id": "k1-13", "turn_id": "r25", "rev": 1, "origin": "auto", "state": "waiting", "ask": "Who did the translations", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-13", "turn_id": "r25", "rev": 1, "origin": "auto", "state": "final", "ask": "Who did the translations", "say": "A translator did them, and I checked them in the app.", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "nobody asked: an acknowledgement and a skipped statement get no message",
+      "steps": [
+        {"app": {"type": "turn", "turn_id": "r26", "speaker": "remote", "text": "Right, okay.", "addressee": "unknown", "t_audio_end": 455.0, "kind": "fragment", "ack": true}},
+        {"app": {"type": "turn", "turn_id": "r27", "speaker": "remote", "text": "We opened a second office near the canal last summer.", "addressee": "unknown", "t_audio_end": 461.2, "kind": "statement"}}
+      ]
+    },
+    {
+      "name": "MAYBE in an interview: a hint",
+      "steps": [
+        {"app": {"type": "turn", "turn_id": "r30", "speaker": "remote", "text": "Our night boats are always a bit of a problem.", "addressee": "unknown", "t_audio_end": 502.9, "kind": "statement"}},
+        {"brain": {"type": "card", "card_id": "k1-14", "turn_id": "r30", "rev": 1, "origin": "auto", "state": "hint", "ask": "Your view on night boats", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "NOFACT in an interview",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-15", "turn_id": "r33", "rev": 1, "origin": "auto", "state": "waiting", "ask": "Whether you have a boat licence", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-15", "turn_id": "r33", "rev": 1, "origin": "auto", "state": "nofact", "ask": "Whether you have a boat licence", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "NOFACT in a work call that nobody asked for: the header closes without a word",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k2-1", "turn_id": "r4", "rev": 1, "origin": "auto", "state": "waiting", "ask": "When you are back from the island", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k2-1", "turn_id": "r4", "rev": 1, "origin": "auto", "state": "none", "reason": "withdrawn", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "an ASK taken back in an interview: the header becomes a hint",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-16", "turn_id": "r36", "rev": 1, "origin": "auto", "state": "waiting", "ask": "Why you chose a queue", "points": [], "covered": []}},
+        {"app": {"type": "turn", "turn_id": "r37", "speaker": "remote", "text": "no wait, that was in the other project.", "addressee": "unknown", "t_audio_end": 560.4, "kind": "statement", "continues": "r36", "closed_by": "quiet"}},
+        {"brain": {"type": "card", "card_id": "k1-16", "turn_id": "r37", "rev": 2, "origin": "auto", "state": "hint", "reason": "withdrawn", "ask": "Why you chose a queue", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "an ASK taken back in a work call",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k2-2", "turn_id": "r8", "rev": 1, "origin": "auto", "state": "waiting", "ask": "Whether the search page is ready", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k2-2", "turn_id": "r9", "rev": 2, "origin": "auto", "state": "none", "reason": "withdrawn", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "the first request stalls after the header and the second one wins with another header",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-17", "turn_id": "r40", "rev": 1, "origin": "auto", "state": "waiting", "ask": "Your role in the ferry team", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-17", "turn_id": "r40", "rev": 2, "origin": "auto", "state": "partial", "ask": "What you did in the ferry team", "say": "I owned the timetable service, from design to support.", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-17", "turn_id": "r40", "rev": 2, "origin": "auto", "state": "final", "ask": "What you did in the ferry team", "say": "I owned the timetable service, from design to support.", "points": ["Two others built the app for the crew."], "covered": []}}
+      ]
+    },
+    {
+      "name": "failed: the header was up and the retry failed too",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-18", "turn_id": "r43", "rev": 1, "origin": "auto", "state": "waiting", "ask": "How you handle late boats", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-18", "turn_id": "r43", "rev": 2, "origin": "auto", "state": "none", "reason": "failed", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "three failures in a row, then answers work again",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-19", "turn_id": "r45", "rev": 1, "origin": "auto", "state": "none", "reason": "failed", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-20", "turn_id": "r46", "rev": 1, "origin": "auto", "state": "none", "reason": "failed", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-21", "turn_id": "r47", "rev": 1, "origin": "auto", "state": "none", "reason": "failed", "points": [], "covered": []}},
+        {"brain": {"type": "status", "state": "error", "message": "three answers in a row failed", "reason": "answers_failing"}},
+        {"brain": {"type": "status", "state": "ready", "message": "answers work again", "protocol": 1, "release": "0123abc", "capabilities": ["card"], "answer_route": "single", "call_type": "interview", "notes": {"title": "Harbour platform interview", "answers": 24}, "work_notes": false, "me": {"tokens": 1200, "built_at": "2030-01-01T09:00:00"}, "api_route": "direct"}},
+        {"brain": {"type": "card", "card_id": "k1-22", "turn_id": "r49", "rev": 1, "origin": "auto", "state": "final", "ask": "How many boats use it", "say": "About forty boats use it every day.", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "card now in a private call",
+      "steps": [
+        {"app": {"type": "turn", "turn_id": "r3", "speaker": "remote", "text": "Shall we take the early ferry or the late one?", "addressee": "unknown", "t_audio_end": 41.5, "kind": "question"}},
+        {"app": {"type": "control", "action": "card_now"}},
+        {"brain": {"type": "card", "card_id": "k3-1", "turn_id": "r3", "rev": 1, "origin": "now", "state": "waiting", "ask": "Early or late ferry", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k3-1", "turn_id": "r3", "rev": 1, "origin": "now", "state": "final", "ask": "Early or late ferry", "say": "Let's take the early one, then we have the whole day.", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "card now, nothing heard yet",
+      "steps": [
+        {"app": {"type": "control", "action": "card_now"}},
+        {"brain": {"type": "card", "card_id": "k3-2", "turn_id": "", "rev": 1, "origin": "now", "state": "none", "reason": "nothing_heard", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "card now takes over from an automatic card that has no answer yet",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-23", "turn_id": "r52", "rev": 1, "origin": "auto", "state": "waiting", "ask": "How the crew logs in", "points": [], "covered": []}},
+        {"app": {"type": "control", "action": "card_now"}},
+        {"brain": {"type": "card", "card_id": "k1-23", "turn_id": "r52", "rev": 1, "origin": "auto", "state": "none", "reason": "withdrawn", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-24", "turn_id": "r52", "rev": 1, "origin": "now", "state": "waiting", "ask": "How the crew logs in", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-24", "turn_id": "r52", "rev": 1, "origin": "now", "state": "final", "ask": "How the crew logs in", "say": "They use the same badge they use on board.", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "card now and a personal fact that is in no note, in a work call",
+      "steps": [
+        {"app": {"type": "control", "action": "card_now"}},
+        {"brain": {"type": "card", "card_id": "k2-3", "turn_id": "r11", "rev": 1, "origin": "now", "state": "nofact", "ask": "Which day you travel", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "a new answer to the card on screen, in another language",
+      "steps": [
+        {"app": {"type": "control", "action": "regenerate", "turn": "r12", "question": "So how did you move the ferry timetable to the new system?", "lang": "it", "reset": true, "avoid": "We moved one route at a time, and kept the old timetable running beside it."}},
+        {"brain": {"type": "card", "card_id": "k1-25", "turn_id": "r12", "rev": 1, "origin": "regenerate", "state": "waiting", "ask": "Come hai spostato gli orari", "points": [], "covered": []}},
+        {"brain": {"type": "card", "card_id": "k1-25", "turn_id": "r12", "rev": 1, "origin": "regenerate", "state": "final", "ask": "Come hai spostato gli orari", "say": "Abbiamo spostato una linea alla volta, senza fermare i traghetti.", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "a new answer that fails",
+      "steps": [
+        {"app": {"type": "control", "action": "regenerate", "turn": "r12"}},
+        {"brain": {"type": "card", "card_id": "k1-26", "turn_id": "r12", "rev": 1, "origin": "regenerate", "state": "none", "reason": "failed", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "the call becomes private while an answer is on its way: the card is withdrawn",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-27", "turn_id": "r55", "rev": 1, "origin": "auto", "state": "waiting", "ask": "What you want to do next", "points": [], "covered": []}},
+        {"app": {"type": "control", "action": "call_type", "call_type": "private"}},
+        {"brain": {"type": "card", "card_id": "k1-27", "turn_id": "r55", "rev": 1, "origin": "auto", "state": "none", "reason": "withdrawn", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "the interview becomes a work call: asked again, and now it is not for him",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-28", "turn_id": "r57", "rev": 1, "origin": "auto", "state": "waiting", "ask": "Your experience with maps", "points": [], "covered": []}},
+        {"app": {"type": "control", "action": "call_type", "call_type": "work"}},
+        {"brain": {"type": "card", "card_id": "k1-28", "turn_id": "r57", "rev": 2, "origin": "auto", "state": "none", "reason": "withdrawn", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "the call type changes in the middle of an answer he can already read: it ends as it is",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-29", "turn_id": "r59", "rev": 1, "origin": "auto", "state": "partial", "ask": "How you plan a release", "say": "Small steps, one release every week.", "points": [], "covered": []}},
+        {"app": {"type": "control", "action": "call_type", "call_type": "work"}},
+        {"brain": {"type": "card", "card_id": "k1-29", "turn_id": "r59", "rev": 1, "origin": "auto", "state": "final", "ask": "How you plan a release", "say": "Small steps, one release every week.", "points": [], "covered": []}}
+      ]
+    },
+    {
+      "name": "classic answers in the middle of a call, and back",
+      "steps": [
+        {"brain": {"type": "card", "card_id": "k1-30", "turn_id": "r61", "rev": 1, "origin": "auto", "state": "waiting", "ask": "Why the crew app is offline first", "points": [], "covered": []}},
+        {"app": {"type": "control", "action": "answer_route", "answer_route": "classic"}},
+        {"brain": {"type": "card", "card_id": "k1-30", "turn_id": "r61", "rev": 1, "origin": "auto", "state": "none", "reason": "withdrawn", "points": [], "covered": []}},
+        {"brain": {"type": "answer_route", "answer_route": "classic"}},
+        {"app": {"type": "control", "action": "answer_route", "answer_route": "single"}},
+        {"brain": {"type": "answer_route", "answer_route": "single"}}
+      ]
+    },
+    {
+      "name": "the brain is restarted in a call that he had switched to classic",
+      "steps": [
+        {"app": {"type": "start", "protocol": 1, "session_dir": "/tmp/example/harbour-interview", "lang": "en", "follow": false, "run": "1700000000.250", "answer_route": "classic"}},
+        {"brain": {"type": "status", "state": "ready", "message": "warm", "protocol": 1, "release": "0123abc", "capabilities": ["card"], "answer_route": "classic", "call_type": "interview", "notes": {"title": "", "answers": 12}, "work_notes": false, "me": null, "api_route": "proxy"}}
+      ]
+    },
+    {
+      "name": "his mark on a card, and taken back",
+      "steps": [
+        {"app": {"type": "card_mark", "card": "k1-7", "mark": "bad", "turn": "r12", "question": "How you moved the ferry timetable"}},
+        {"app": {"type": "card_mark", "card": "k1-7", "mark": "cleared"}}
+      ]
+    },
+    {
+      "name": "what the island showed: a newer card over one he was reading, folded, brought back, closed",
+      "steps": [
+        {"app": {"type": "shown", "card_id": "k1-13", "turn_id": "r25", "reason": "released", "words": 11, "points": 0, "body_height": 110.5, "me_active": true, "say_words_said": 4, "ms_since_turn_end": 2100, "ms_since_read": 1300, "reading_line": "say"}},
+        {"app": {"type": "shown", "card_id": "k1-13", "turn_id": "r25", "reason": "folded", "words": 0, "points": 0, "body_height": 0, "me_active": false, "say_words_said": 11, "ms_since_turn_end": 64000, "ms_since_read": 41000, "reading_line": "say"}},
+        {"app": {"type": "shown", "card_id": "k1-13", "turn_id": "r25", "reason": "reopened", "words": 11, "points": 0, "body_height": 110.5, "me_active": false, "say_words_said": 0, "ms_since_turn_end": 70000}},
+        {"app": {"type": "shown", "card_id": "k1-13", "turn_id": "r25", "reason": "closed", "words": 0, "points": 0, "body_height": 0, "me_active": false, "say_words_said": 0}}
+      ]
+    },
+    {
+      "name": "the other controls",
+      "steps": [
+        {"app": {"type": "control", "action": "lang", "lang": "tr"}},
+        {"app": {"type": "control", "action": "lang_auto", "on": false}},
+        {"app": {"type": "control", "action": "route", "route": "room", "room_auto": "off", "follow": false}},
+        {"app": {"type": "control", "action": "summarize"}},
+        {"app": {"type": "control", "action": "stop"}}
+      ]
+    }
+  ]
+}
