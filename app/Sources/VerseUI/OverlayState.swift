@@ -1721,13 +1721,14 @@ public struct OverlayReducer: Sendable {
     }
 
     private mutating func applyCard(_ m: CardMessage, now: TimeInterval) {
+        let again = live.hasEnded(m.id)       // sent again with a point he has said: it answers no press that came after it
         let effect = live.apply(m, now: now)
         if m.say != nil {
             answersProven()
             clearPerCallStatus()
         }
         // The answer to a press is a card of its own, but any answer he can read ends the waiting.
-        if effect == .answered || (m.origin != .auto && m.say != nil) { clearKeyNotes() }
+        if effect == .answered || (m.origin != .auto && m.say != nil && !again) { clearKeyNotes() }
         switch effect {
         case .none, .answered: break
         case .nothingInNotes:
@@ -1743,7 +1744,7 @@ public struct OverlayReducer: Sendable {
             clearKeyNotes()
             if !answersStopped { keyFlashed(.noAnswer, now: now) }
         }
-        if m.origin == .regenerate, ![.waiting, .partial].contains(m.state) { state.regenerating = false }
+        if m.origin == .regenerate, !again, ![.waiting, .partial].contains(m.state) { state.regenerating = false }
         showLive(now: now)
     }
 

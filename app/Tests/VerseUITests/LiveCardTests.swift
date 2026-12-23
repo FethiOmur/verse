@@ -172,6 +172,58 @@ final class LiveCardTests: XCTestCase {
         XCTAssertEqual(i.model.history.entries.first?.card.struck, [0])
     }
 
+    /// The brain sends a card again when he has said one of its points, also long after the island let go of it.
+    func testAnAnswerThatLeftTheIslandDoesNotComeBackByItself() {
+        let gone = island()
+        gone.card("k1", "final", ask: "One", say: "First.", points: ["A."])
+        gone.card("k2", "nofact", turn: "r2", ask: "Two")
+        gone.card("k1", "final", ask: "One", say: "First.", points: ["A."], covered: [0])
+        XCTAssertEqual(gone.phase, .nothingInNotes)
+        gone.after(6)
+        XCTAssertNil(gone.model.state.card)
+        gone.card("k3", "hint", turn: "r3", ask: "Three")
+        gone.card("k1", "final", ask: "One", say: "First.", points: ["A.", "B."], covered: [0])
+        XCTAssertNil(gone.model.state.card)
+        XCTAssertEqual(gone.note, .hint("Three"), "and it takes no message away")
+        XCTAssertEqual(gone.model.history.entries.map(\.card.struck), [[0]], "Back finds it as it is now")
+        gone.card("k4", "final", turn: "r4", ask: "Four", say: "Fourth.")
+        XCTAssertEqual(gone.say, "Fourth.")
+
+        let closed = island()
+        closed.card("k1", "partial", ask: "One", say: "First.")
+        closed.card("k2", "final", turn: "r2", ask: "Two", say: "Second.")
+        closed.model.collapse()
+        closed.card("k1", "final", ask: "One", say: "First.", points: ["A."])
+        XCTAssertNil(closed.model.state.card, "he closed the newer one; the older one does not take its place")
+        XCTAssertEqual(closed.model.history.entries.first?.card.bullets, ["A."])
+    }
+
+    /// The first line of an answer is news however late it comes: it was never on the island.
+    func testALateFirstLineStillShowsAfterNotInYourNotes() {
+        let i = island()
+        i.card("k1", "waiting", ask: "One")
+        i.card("k2", "nofact", turn: "r2", ask: "Two")
+        i.after(6)
+        i.card("k1", "partial", ask: "One", say: "First.")
+        XCTAssertEqual(i.say, "First.")
+    }
+
+    func testACardSentAgainDoesNotEndANewPress() {
+        for origin in ["now", "regenerate"] {
+            let i = island()
+            i.model.regenerateActions = { _ in true }
+            i.turn("r1", "remote", "So how did you move the timetable?")
+            i.card("k1", "final", ask: "One", say: "First.", points: ["A."], origin: origin)
+            if origin == "now" { i.model.cardNowAsked() } else { i.model.regenerate() }
+            i.card("k1", "final", ask: "One", say: "First.", points: ["A."], covered: [0], origin: origin)
+            XCTAssertEqual(i.model.state.card?.struck, [0])
+            if origin == "now" { XCTAssertEqual(i.note, .answering) } else { XCTAssertFalse(i.model.canRegenerate) }
+            i.card("k2", "final", ask: "One", say: "Second.", origin: origin)
+            XCTAssertNil(i.note)
+            XCTAssertTrue(i.model.canRegenerate)
+        }
+    }
+
     func testACardHeClosedStaysClosed() {
         let i = island()
         i.card("k1", "waiting", ask: "One")

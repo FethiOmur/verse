@@ -68,7 +68,7 @@ struct CardMessage: Equatable, Sendable {
 /// only what stays on screen. Pure value with the time passed in; `OverlayReducer` owns it while the route is `single`.
 ///
 /// An answer leaves the island only for a newer answer, for "not in your notes", by folding (`CardFold`), or by his click. A header without
-/// an answer never takes its place.
+/// an answer never takes its place. An answer that has left stays away until he asks for it: what comes for it later is for the history.
 struct LiveCards: Sendable {
     /// How long "not in your notes" keeps its header.
     static let nothingDuration: TimeInterval = 6
@@ -92,8 +92,8 @@ struct LiveCards: Sendable {
     private(set) var folded: CardMessage?
     private var fold = CardFold(now: 0)
     private var nothingUntil: TimeInterval = 0
-    /// Every card of the call: its place in the order they came, its newest `rev`, whether it has a SAY line, and whether he closed it.
-    private struct Known { var order: Int; var rev: Int; var answered = false; var closed = false }
+    /// Every card of the call: its place in the order they came, its newest `rev`, whether it has a SAY line, whether it has ended, and whether he closed it.
+    private struct Known { var order: Int; var rev: Int; var answered = false; var ended = false; var closed = false }
     private var known: [String: Known] = [:]
     /// Cards that changed while they were not on the island, for the history.
     private var offScreen: [CardMessage] = []
@@ -105,12 +105,17 @@ struct LiveCards: Sendable {
 
     // MARK: the brain
 
+    /// The card has ended. It can still come again, with a point he has said by now.
+    func hasEnded(_ id: String) -> Bool { known[id]?.ended == true }
+
     mutating func apply(_ m: CardMessage, now: TimeInterval) -> Effect {
         var k = known[m.id] ?? Known(order: known.count, rev: m.rev)
         // A late message; and after the SAY line only more of the same answer follows.
         guard m.rev >= k.rev, !k.answered || m.say != nil else { return .none }
+        let firstLine = !k.answered && m.say != nil
         k.rev = m.rev
         k.answered = m.say != nil
+        k.ended = ![.waiting, .partial].contains(m.state)
         known[m.id] = k
         if header?.id == m.id { header = nil }
         switch m.state {
@@ -118,7 +123,7 @@ struct LiveCards: Sendable {
             if !k.closed, k.order >= order(of: header) { header = m }
             return .none
         case .partial, .final:
-            return place(m, k, now: now)
+            return place(m, k, firstLine: firstLine, now: now)
         case .nofact:
             guard !k.closed, k.order >= order(of: front) else { return .none }
             front = m
@@ -137,7 +142,7 @@ struct LiveCards: Sendable {
 
     private func order(of card: CardMessage?) -> Int { card.flatMap { known[$0.id]?.order } ?? -1 }
 
-    private mutating func place(_ m: CardMessage, _ k: Known, now: TimeInterval) -> Effect {
+    private mutating func place(_ m: CardMessage, _ k: Known, firstLine: Bool, now: TimeInterval) -> Effect {
         if let old = front, old.id == m.id {
             front = m
             guard old.say != m.say || old.points != m.points || old.add != m.add else { return .none }
@@ -145,7 +150,7 @@ struct LiveCards: Sendable {
             return .answered
         }
         if folded?.id == m.id { folded = m }
-        guard folded?.id != m.id, !k.closed, k.order > order(of: front) else {
+        guard firstLine, !k.closed, k.order > order(of: front) else {
             offScreen.append(m)
             return .none
         }
