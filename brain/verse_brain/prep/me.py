@@ -16,6 +16,9 @@ Build: one Sonnet call (the prep tuple) over the core sources. Every line carrie
 number in a line: it has to be in the quote. Refresh: rebuilds only when a source changed, keeps every line he edited
 (its hash differs from the generated one) or added, and never brings back a line he deleted.
 
+The identity card (`Languages: ...`, `Current job: ...`; labels in runtime/me.py) stands first in WHO I AM. Only he writes it: no build,
+full or refresh, removes or invents one of its lines, and a missing required one is a warning.
+
 The vault is read with plain file reads, never through the vault's retrieval script, and only the folders this module names. Keys come from
 the Keychain as everywhere in prep; nothing here prints or logs them.
 """
@@ -35,7 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from ..runtime.me import write_emb
+from ..runtime.me import IDENTITY_LABELS, identity_entry, missing_identity, write_emb
 from .ground import _value_supported
 from .keychain import KeychainError, read_api_key, redact
 from .model import MAX_OUTPUT_TOKENS, PRICES, PrepError, PrepModel, Usage, spend_usd
@@ -349,13 +352,21 @@ def id_number(i: str | None) -> int:
     return int(i[1:]) if i else 10 ** 6
 
 
+def is_identity(l: MLine) -> bool:
+    return l.section == WHO and identity_entry(l.text) is not None
+
+
+def _file_order(l: MLine) -> tuple[int, int]:
+    """The identity card first, in its own order; then by id, the lines without one last."""
+    e = identity_entry(l.text) if l.section == WHO else None
+    return (IDENTITY_LABELS.index(e[0]) if e else len(IDENTITY_LABELS), id_number(l.id))
+
+
 def render_md(sections: dict[str, list[MLine]]) -> str:
     out: list[str] = []
     for name in SECTIONS:
         out.append(f"## {name}")
-        lines = sorted((l for l in sections.get(name, []) if l.id), key=lambda l: id_number(l.id))
-        lines += [l for l in sections.get(name, []) if not l.id]
-        out += [l.text for l in lines]
+        out += [l.text for l in sorted(sections.get(name, []), key=_file_order)]
         out.append("")
     return "\n".join(out)
 
@@ -412,7 +423,9 @@ opinions of yours, no advice.
 another company or person are not his: leave them out.
 - Never invent anything. A number is written as the source gives it. The value in NUMBERS is the bare value: digits \
 only for a number (38000), YYYY-MM-DD for a date, the name itself for a name.
-- LOOKING FOR holds only what the sources state about what he wants next; write no line if they say nothing.
+- LOOKING FOR holds only what the sources state about what he wants next; write no line if they say nothing. What he earns, \
+charges or asks for, and the price of his products, go there and in no other section.
+- He writes his identity card himself: start no WHO I AM line with """ + ", ".join(f"\"{x}:\"" for x in IDENTITY_LABELS) + """.
 - Keep to these maximum item counts: WHO I AM 5, EXPERIENCE 8, PROJECTS 10, SKILLS 20, NUMBERS 40, STORIES 8, \
 LOOKING FOR 5. The whole answer stays under 3,000 tokens: pick what a person on a call is most likely to be asked.
 - Ids are m001 and up in WHO I AM, m101 in EXPERIENCE, m201 in PROJECTS, m301 in SKILLS, m401 in NUMBERS, m501 in \
@@ -602,9 +615,11 @@ def merge(prev_md: str | None, meta: dict, generated: list[MLine], notes: list[s
     for s, ls in prev.items():
         for l in ls:
             g = gen_meta.get(l.id) if l.id else None
-            if s == NOTES or g is None or g.get("sha") != l.sha:
+            if s == NOTES or is_identity(l) or g is None or g.get("sha") != l.sha:
                 kept[s].append(l)
     kept_ids = {l.id for ls in kept.values() for l in ls if l.id}
+    # an identity line may stand on any id; a generated line with the same id is a different one and gets a new id
+    edited_ids = {l.id for ls in kept.values() for l in ls if l.id and not is_identity(l)}
     kept_keys = {(s, l.key) for s, ls in kept.items() for l in ls}
     deleted_keys = {k for k in deleted.values() if k}
     used = set(kept_ids) | set(deleted) | set(meta.get("notes_issued", []))   # an id once given to a note is never reused
@@ -626,7 +641,10 @@ def merge(prev_md: str | None, meta: dict, generated: list[MLine], notes: list[s
     for g in generated:
         if (g.section, g.key) in accepted:
             continue
-        if (g.section, g.key) in kept_keys or g.id in kept_ids:
+        if is_identity(g):          # from his notes, say: the card holds only what he typed into it
+            m.dropped["identity_line"] = m.dropped.get("identity_line", 0) + 1
+            continue
+        if (g.section, g.key) in kept_keys or g.id in edited_ids:
             m.skipped_kept += 1
             continue
         if g.key in deleted_keys or (g.id in deleted and not deleted[g.id]):
@@ -838,6 +856,8 @@ async def build_profile(profile_dir: Path, *, model: PrepModel, refresh: bool = 
     if not any(d.core for d in docs):
         raise MeError("no readable source: add one to me.sources.json or the Me page")
     prev_md = paths.md.read_text(encoding="utf-8") if paths.md.is_file() else None
+    if missing := missing_identity(prev_md or ""):
+        warnings.append(f"identity card: no {', '.join(missing)}. Type it on the Me page; it is never guessed")
     meta: dict = {}
     if paths.meta.is_file():
         try:
@@ -847,11 +867,11 @@ async def build_profile(profile_dir: Path, *, model: PrepModel, refresh: bool = 
     if refresh and prev_md is not None and not stale_sources(paths, docs):
         return BuildResult(paths.dir, int(meta.get("tokens", 0)), Usage(), 0.0, meta.get("counts", {}), {}, {}, warnings,
                            unchanged=True)
-    if not refresh:     # a full build: what he edited is moved to me.md.bak, his notes and deletions are not carried over
+    if not refresh:     # a full build: what he edited is moved to me.md.bak; only the identity card is carried over
         meta = {}
         if prev_md is not None:
             warnings.append(f"me.md existed: moved to {_backup(paths.md).name}; `refresh` would have kept your edits")  # type: ignore[union-attr]
-            prev_md = None
+            prev_md = render_md({WHO: [l for l in parse_md(prev_md)[WHO] if is_identity(l)]})
 
     by_handle = {d.handle: d for d in docs}
     book = SourceBook(prep_lines=[])
@@ -890,6 +910,7 @@ async def build_profile(profile_dir: Path, *, model: PrepModel, refresh: bool = 
                       + (f" (spent ${spend_failed:.4f})" if model.model in PRICES else ""))
     notes = notes_lines(paths.notes.read_text(encoding="utf-8")) if paths.notes.is_file() else []
     merged = merge(prev_md, meta, generated, notes)
+    dropped.update(merged.dropped)
 
     async def count(t: str) -> int:
         return await model.count_tokens(t)
@@ -961,7 +982,8 @@ def show(profile_dir: Path, vault: Path = DEFAULT_VAULT) -> str:
         meta = json.loads(paths.meta.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         pass
-    sections = parse_md(paths.md.read_text(encoding="utf-8"))
+    md = paths.md.read_text(encoding="utf-8")
+    sections = parse_md(md)
     docs, _ = read_sources(paths, load_sources(paths), vault)
     stale = stale_sources(paths, docs)
     out = [f"profile: {paths.dir}",
@@ -969,6 +991,7 @@ def show(profile_dir: Path, vault: Path = DEFAULT_VAULT) -> str:
            f"| spend ${meta.get('spend_usd_total', 0):.4f} total",
            "sections: " + " | ".join(f"{s} {len(sections[s])}" for s in SECTIONS), "sources:"]
     out += [f"  {d.handle} {d.kind:8} {d.label}" + (" (changed)" if d.label in stale else "") + ("" if d.core else " (library only)") for d in docs]
+    out.append("identity card: " + (f"missing {', '.join(missing)}" if (missing := missing_identity(md)) else "complete"))
     out.append("stale sources: " + (", ".join(stale) if stale else "none"))
     return "\n".join(out)
 

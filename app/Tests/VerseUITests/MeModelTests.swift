@@ -197,6 +197,79 @@ final class MeModelTests: XCTestCase {
         XCTAssertEqual(m.addNote("hello").failure, .noProfile)
     }
 
+    // MARK: identity card
+
+    func testTheRequiredFieldsAreMissingUntilHeTypesThem() throws {
+        let dir = try profile()
+        let m = model(dir)
+        XCTAssertEqual(m.missingIdentity, [.residence, .languages, .job, .studies, .experience], "an older profile loads and says what is missing")
+        XCTAssertNil(m.setIdentity(.languages, to: "Portuguese native,  English C1").failure)
+        XCTAssertNil(m.setIdentity(.name, to: "Dana").failure)
+        XCTAssertNil(m.setIdentity(.job, to: "unknown").failure)
+        XCTAssertEqual(m.missingIdentity, [.residence, .job, .studies, .experience], "unknown is not a value")
+        XCTAssertEqual(m.identity(.languages)?.value, "Portuguese native, English C1")
+        let text = try String(contentsOf: dir.appendingPathComponent("me.md"), encoding: .utf8)
+        let head = "## WHO I AM\n[m081] Name: Dana | owner 2026-10-17\n[m084] Languages: Portuguese native, English C1 | owner 2026-10-17\n"
+            + "[m085] Current job: unknown | owner 2026-10-17\n[m001] "
+        XCTAssertTrue(text.hasPrefix(head), "first in the file, in the card's order")
+        XCTAssertEqual(text.replacingOccurrences(of: head, with: "## WHO I AM\n[m001] "), Self.meMD, "nothing else changes")
+        XCTAssertNil(m.setIdentity(.languages, to: " ").failure)
+        XCTAssertNil(m.identity(.languages), "an empty text clears the field")
+    }
+
+    func testOnlyLinesHeWroteFillTheCard() throws {
+        let md = Self.meMD.replacingOccurrences(of: "\n\n## EXPERIENCE", with: """
+
+        [m003] Studies: a generated line | file:dana_profile.md#L4
+        [m084] An old line on this id | file:dana_profile.md#L5
+        home city: Lisbon
+
+        ## EXPERIENCE
+        """)
+        let m = model(try profile(md: md))
+        XCTAssertNil(m.identity(.studies))
+        XCTAssertEqual(m.identity(.residence), IdentityEntry(value: "Lisbon", confirmed: nil), "typed into the file by hand")
+        XCTAssertNil(m.setIdentity(.languages, to: "English C1").failure)
+        XCTAssertEqual(m.line(id: "m084")?.text, "An old line on this id", "a taken id is not reused")
+        XCTAssertNil(m.setIdentity(.residence, to: "Porto | Portugal").failure)
+        XCTAssertEqual(m.lines(.who).compactMap { $0.identity?.value }, ["Porto / Portugal", "English C1"], "the line typed by hand is replaced")
+    }
+
+    func testTheCardIsAskedAboutAgainAfterThirtyDays() throws {
+        let dir = try profile()
+        let first = model(dir)
+        XCTAssertFalse(first.identityCheckDue, "an empty card is missing, not old")
+        XCTAssertNil(first.setIdentity(.job, to: "Engineer at Larkspur Health").failure)
+        XCTAssertFalse(first.identityCheckDue)
+        let later = model(dir, now: ISO8601DateFormatter().date(from: "2026-11-20T09:00:00Z")!)
+        XCTAssertTrue(later.identityCheckDue)
+        XCTAssertNil(later.confirmIdentity().failure)
+        XCTAssertFalse(later.identityCheckDue)
+        XCTAssertEqual(later.identity(.job)?.value, "Engineer at Larkspur Health")
+        XCTAssertTrue(try String(contentsOf: dir.appendingPathComponent("me.md"), encoding: .utf8).contains("| owner 2026-11-20\n"))
+    }
+
+    func testALineUnderLookingForIsHisOwn() throws {
+        let m = model(try profile())
+        let id = try m.addLine("Pay: 100 per day", to: .looking).get()
+        XCTAssertEqual(m.line(id: id)?.section, .looking)
+        XCTAssertEqual(m.line(id: id)?.source, "owner")
+        XCTAssertTrue(id.hasPrefix("m6"))
+    }
+
+    /// The brain reads the card by its labels (`IDENTITY_LABELS`, `REQUIRED_IDENTITY`): the two lists must be the same.
+    func testTheLabelsAreTheBrains() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../brain/verse_brain/runtime/me.py")
+        let source = try String(contentsOf: file.standardizedFileURL, encoding: .utf8)
+        func labels(_ name: String) throws -> [String] {
+            let start = try XCTUnwrap(source.range(of: "\n\(name) = ("))
+            let end = try XCTUnwrap(source.range(of: ")", range: start.upperBound..<source.endIndex))
+            return source[start.upperBound..<end.lowerBound].components(separatedBy: "\"").enumerated().filter { $0.offset % 2 == 1 }.map(\.element)
+        }
+        XCTAssertEqual(IdentityField.allCases.map(\.rawValue), try labels("IDENTITY_LABELS"))
+        XCTAssertEqual(IdentityField.allCases.filter(\.isRequired).map(\.rawValue), try labels("REQUIRED_IDENTITY"))
+    }
+
     // MARK: sources
 
     func testSourcesToggleAddAndRemove() throws {

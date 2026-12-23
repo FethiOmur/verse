@@ -19,8 +19,9 @@ from test_runtime_helpers import FIX, exchange, rolling_calls, run, settle, turn
 from verse_brain.runtime.embed import PREFIX
 from verse_brain.runtime.engine import Brain
 from verse_brain.runtime.fake import FakeTransport, default_responder
-from verse_brain.runtime.me import Chunk, Hit, conflicts, load_me, model_sha, select_hits, write_emb
-from verse_brain.runtime.prompt import NO_PACK_LINE, render_about_block
+from verse_brain.runtime.me import (IDENTITY_HEADING, IDENTITY_LABELS, REQUIRED_IDENTITY, Chunk, Hit, conflicts, load_me, missing_identity,
+                                    model_sha, priorities_first, select_hits, write_emb)
+from verse_brain.runtime.prompt import NO_PACK_LINE, PRIORITIES_HEADING, render_about_block
 from verse_brain.runtime.protocol import ListEmitter
 from verse_brain.runtime.settings import Config
 
@@ -232,6 +233,30 @@ def test_style_guide_goes_into_the_block_only_when_the_pack_has_none(tmp_path):
 
     req = run(go())
     assert "## STYLE GUIDE" in req["system"][1]["text"]
+
+
+def test_the_identity_card_leads_the_about_block_even_before_his_notes(tmp_path):
+    d = profile_copy(tmp_path)
+    core = (d / "me.md").read_text(encoding="utf-8").replace(
+        "## WHO I AM\n", "## WHO I AM\n[m085] Current job: Engineer at Larkspur Health | alex-rivera 2026-10-16\n"
+        "[m092] Countries visited: unknown | alex-rivera\n[m001] Languages: a generated line | file:dana_profile.md#L3\n").rstrip()
+    core = core.replace("## EXPERIENCE\n", "Languages: Portuguese native, English C1\n## EXPERIENCE\n", 1)   # typed by hand, without an id
+    (d / "me.md").write_text(core + "\n[m701] Lead with Harbor Ledger. | alex-rivera\n", encoding="utf-8")
+    body = load_me(me_spec(d)).about_block("").split("\n\n", 1)[1].splitlines()
+    assert body[:3] == [IDENTITY_HEADING, "Languages: Portuguese native, English C1",
+                        "[m085] Current job: Engineer at Larkspur Health | alex-rivera 2026-10-16"]
+    assert body[4] == PRIORITIES_HEADING and "Lead with Harbor Ledger" in body[5] and body[7] == "## WHO I AM"
+    text = "\n".join(body)
+    assert text.count("Portuguese native") == text.count("Larkspur Health | alex-rivera") == 1
+    assert "Countries visited" not in text                   # an unknown value is not told to the model
+    assert "a generated line" in text[text.index("## WHO I AM"):]
+
+
+def test_a_profile_without_a_card_loads_as_before_and_names_what_is_missing():
+    core = (PROFILE / "me.md").read_text(encoding="utf-8")
+    assert priorities_first(core) == core and missing_identity(core) == list(REQUIRED_IDENTITY)
+    # the card goes into every call, so it has no place for pay or prices
+    assert set(REQUIRED_IDENTITY) <= set(IDENTITY_LABELS) and not any(w in " ".join(IDENTITY_LABELS).lower() for w in ("pay", "price", "salary", "rate"))
 
 
 def test_empty_pack_is_the_fixed_line_and_still_three_breakpoints(tmp_path):

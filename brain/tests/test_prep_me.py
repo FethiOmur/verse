@@ -287,6 +287,55 @@ def test_a_full_build_moves_the_old_file_aside(tmp_path):
     assert (prof / "me.md.bak").is_file() and any("moved to me.md.bak" in w for w in r.warnings)
 
 
+# ---------------------------------------------------------------- the identity card
+CARD = ["[m084] Languages: Portuguese native, English C1 | alex-rivera 2026-10-16", "[m085] Current job: Engineer at Larkspur Health | alex-rivera 2026-10-16",
+        "[m001] Home city: Lisbon | alex-rivera"]           # typed by hand on an id the model uses too
+
+
+def add_card(prof: Path, lines: list[str]) -> None:
+    edit_md(prof, lambda md: md.replace("## WHO I AM\n", "## WHO I AM\n" + "".join(l + "\n" for l in lines)))
+
+
+def who(prof: Path) -> list[str]:
+    return [l.text for l in M.parse_md((prof / "me.md").read_text(encoding="utf-8"))[M.WHO]]
+
+
+@pytest.mark.parametrize("refresh", [True, False])
+def test_no_rebuild_removes_a_line_of_the_identity_card(tmp_path, refresh):
+    prof, vault = setup(tmp_path)
+    build(prof, vault, ScriptedModel(OUTPUT))
+    generated = who(prof)
+    add_card(prof, CARD)
+    (tmp_path / "src" / "dana_profile.md").open("a", encoding="utf-8").write("\nA new line.\n")       # so that a refresh rebuilds
+    for _ in range(2):                                      # and again, over what the first rebuild wrote
+        build(prof, vault, ScriptedModel(OUTPUT), refresh=refresh)
+        # first in the file, in the card's order; the generated line whose id he took is still there under another id
+        assert who(prof)[:3] == [CARD[2], CARD[0], CARD[1]]
+        assert [l.split("] ")[1] for l in who(prof)[3:]] == [l.split("] ")[1] for l in generated]
+        assert len(lines_of(prof)) == len([l for l in (prof / "me.md").read_text(encoding="utf-8").splitlines() if l.startswith("[")])
+
+
+def test_a_missing_required_identity_line_is_a_warning_and_never_filled_in(tmp_path, capsys):
+    prof, vault = setup(tmp_path)
+    r = build(prof, vault, ScriptedModel(OUTPUT))
+    assert any("identity card: no Home city, Languages, Current job, Studies, Experience" in w for w in r.warnings)
+    add_card(prof, [*CARD, "[m089] Studies: BSc, finished | alex-rivera", "[m090] Experience: unknown | alex-rivera"])
+    r = build(prof, vault, ScriptedModel(OUTPUT), refresh=True)          # nothing changed: the warning is still given
+    assert r.unchanged and any("identity card: no Experience." in w for w in r.warnings)
+    assert M.me_main(["show", "--profile-dir", str(prof)]) == 0
+    assert "identity card: missing Experience" in capsys.readouterr().out
+    edit_md(prof, lambda md: md.replace("Experience: unknown", "Experience: about six years"))
+    assert not any("identity card" in w for w in build(prof, vault, ScriptedModel(OUTPUT), refresh=True).warnings)
+
+
+def test_a_generated_line_never_becomes_part_of_the_card(tmp_path):
+    prof, vault = setup(tmp_path)
+    (prof / "me.notes.md").write_text("Languages: Portuguese and a little German\n", encoding="utf-8")
+    line = '[m003] Languages: Portuguese and a little German | SRC: S5 "Languages: Portuguese and a little German"'
+    r = build(prof, vault, ScriptedModel(OUTPUT.replace("## EXPERIENCE\n", line + "\n## EXPERIENCE\n", 1)))
+    assert r.dropped["identity_line"] == 1 and not any("Languages:" in l for l in who(prof))
+
+
 # ---------------------------------------------------------------- sources and the vault
 def test_default_sources_follow_the_spec_and_skip_private_folders(tmp_path):
     vault = tmp_path / "vault"

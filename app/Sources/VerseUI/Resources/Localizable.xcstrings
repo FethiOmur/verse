@@ -1686,6 +1686,54 @@
         }
       }
     },
+    "Add a line": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiungi una riga"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Satır ekle"
+          }
+        }
+      }
+    },
+    "Add details": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiungi dettagli"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ayrıntı ekle"
+          }
+        }
+      }
+    },
+    "Add: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiungi: %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekle: %@"
+          }
+        }
+      }
+    },
     "After the text is pasted, Return is pressed too, so a chat message is sent. Not after “Paste last dictation”, and not in a terminal, where it would run the text as a command.": {
       "localizations": {
         "it": {
@@ -2950,6 +2998,54 @@
         }
       }
     },
+    "Citizenship": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cittadinanza"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vatandaşlık"
+          }
+        }
+      }
+    },
+    "Citizenship, and permit if you need one": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cittadinanza, e permesso se ti serve"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vatandaşlık, gerekiyorsa oturum ya da çalışma izni"
+          }
+        }
+      }
+    },
+    "City and country": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Città e paese"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Şehir ve ülke"
+          }
+        }
+      }
+    },
     "Classic mode: listening could not start.": {
       "localizations": {
         "it": {
@@ -3046,6 +3142,22 @@
         }
       }
     },
+    "Contract": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contratto"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sözleşme"
+          }
+        }
+      }
+    },
     "Could not create a folder for this call. Check the free disk space, then try again.": {
       "localizations": {
         "it": {
@@ -3126,6 +3238,38 @@
         }
       }
     },
+    "Countries visited": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paesi visitati"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gidilen ülkeler"
+          }
+        }
+      }
+    },
+    "Countries you have been to": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I paesi in cui sei stato"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gittiğin ülkeler"
+          }
+        }
+      }
+    },
     "CUE": {
       "localizations": {
         "it": {
@@ -3138,6 +3282,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "İPUCU"
+          }
+        }
+      }
+    },
+    "Current job": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lavoro attuale"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Şu anki iş"
           }
         }
       }
@@ -4303,6 +4463,22 @@
         }
       }
     },
+    "Degree, school, finished or not": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Titolo, università, concluso o no"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bölüm, okul, bitti mi bitmedi mi"
+          }
+        }
+      }
+    },
     "Delete": {
       "localizations": {
         "it": {
@@ -4703,6 +4879,22 @@
         }
       }
     },
+    "Each with its level: Italian native, English C1": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ognuna con il livello: italiano madrelingua, inglese C1"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Her biri seviyesiyle: İtalyanca ana dil, İngilizce C1"
+          }
+        }
+      }
+    },
     "Earlier answer": {
       "localizations": {
         "it": {
@@ -4767,6 +4959,22 @@
         }
       }
     },
+    "Edit: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modifica: %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Düzenle: %@"
+          }
+        }
+      }
+    },
     "ElevenLabs and OpenAI voices need your own key (Settings › Practice interview).": {
       "localizations": {
         "it": {
@@ -4811,6 +5019,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "ElevenLabs sesi"
+          }
+        }
+      }
+    },
+    "Employee or contractor, permanent or until when": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dipendente o a contratto, indeterminato o fino a quando"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çalışan mı, sözleşmeli mi; süresiz mi, ne zamana kadar"
           }
         }
       }
@@ -4907,6 +5131,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Esc devam eden bir dikteyi iptal eder, hiçbir şey yazılmaz. %@ gibi Erişilebilirlik izni gerektirir."
+          }
+        }
+      }
+    },
+    "Every call starts with these lines, and only you write them: Refresh never changes or removes one. Pay and prices belong under Looking for.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ogni chiamata parte da queste righe e le scrivi solo tu: l’aggiornamento non ne cambia né rimuove nessuna. Compenso e prezzi vanno in Cosa cerco."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Her görüşme bu satırlarla başlar ve onları yalnızca sen yazarsın: yenileme hiçbirini değiştirmez ya da silmez. Ücret ve fiyatlar Aradığım bölümüne yazılır."
           }
         }
       }
@@ -5605,6 +5845,22 @@
         }
       }
     },
+    "Home city": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Città"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yaşadığın şehir"
+          }
+        }
+      }
+    },
     "How does %@ like to work?": {
       "localizations": {
         "it": {
@@ -5617,6 +5873,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ nasıl çalışmayı sever?"
+          }
+        }
+      }
+    },
+    "Identity card": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Carta d’identità"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kimlik kartı"
           }
         }
       }
@@ -5707,6 +5979,22 @@
         }
       }
     },
+    "In this job since": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In questo lavoro dal"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu işe başlangıç"
+          }
+        }
+      }
+    },
     "In this session": {
       "localizations": {
         "it": {
@@ -5783,6 +6071,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mülakatçı sesi"
+          }
+        }
+      }
+    },
+    "Is this still right?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "È ancora tutto giusto?"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bunlar hâlâ doğru mu?"
           }
         }
       }
@@ -6007,6 +6311,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Dil"
+          }
+        }
+      }
+    },
+    "Languages": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lingue"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diller"
           }
         }
       }
@@ -6983,6 +7303,22 @@
         }
       }
     },
+    "Missing. Verse will not guess it.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manca. Verse non tira a indovinare."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eksik. Verse tahmin etmez."
+          }
+        }
+      }
+    },
     "Missing: dictated text goes to the clipboard instead of being typed, and %@ does not work (%@ does).": {
       "localizations": {
         "it": {
@@ -7047,6 +7383,22 @@
         }
       }
     },
+    "Month and year": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mese e anno"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ay ve yıl"
+          }
+        }
+      }
+    },
     "More": {
       "localizations": {
         "it": {
@@ -7059,6 +7411,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Diğer"
+          }
+        }
+      }
+    },
+    "More about you": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Altro su di te"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hakkında daha fazlası"
           }
         }
       }
@@ -8301,6 +8669,22 @@
         }
       }
     },
+    "Not set": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non impostato"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Girilmedi"
+          }
+        }
+      }
+    },
     "Not this": {
       "localizations": {
         "it": {
@@ -8505,6 +8889,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bu oturumda söylediklerinizden hiçbiri kaydedilmedi."
+          }
+        }
+      }
+    },
+    "Number of people, and who does what": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quante persone, e chi fa cosa"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kaç kişi, kim ne yapıyor"
           }
         }
       }
@@ -10477,6 +10877,38 @@
         }
       }
     },
+    "Role, employer and product": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ruolo, azienda e prodotto"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rol, işveren ve ürün"
+          }
+        }
+      }
+    },
+    "Role, place, pay range, the price of your app": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ruolo, luogo, compenso, prezzo della tua app"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rol, yer, ücret aralığı, uygulamanın fiyatı"
+          }
+        }
+      }
+    },
     "Room": {
       "localizations": {
         "it": {
@@ -11705,6 +12137,22 @@
         }
       }
     },
+    "Still right": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "È ancora giusto"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hâlâ doğru"
+          }
+        }
+      }
+    },
     "Stop": {
       "localizations": {
         "it": {
@@ -11865,6 +12313,22 @@
         }
       }
     },
+    "Studies": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Studi"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eğitim"
+          }
+        }
+      }
+    },
     "Summary": {
       "localizations": {
         "it": {
@@ -11957,6 +12421,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "Konuşma"
+          }
+        }
+      }
+    },
+    "Team": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Team"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekip"
+          }
+        }
+      }
+    },
+    "Team name and what it owns": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nome del team e di cosa si occupa"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekibin adı ve neden sorumlu olduğu"
+          }
+        }
+      }
+    },
+    "Team size": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dimensione del team"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekip büyüklüğü"
           }
         }
       }
@@ -12421,6 +12933,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Model kullanılabilir bir sonuç döndürmedi. Yeniden dene."
+          }
+        }
+      }
+    },
+    "The name you go by at work": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il nome che usi al lavoro"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İşte kullandığın ad"
           }
         }
       }
@@ -14459,6 +14987,22 @@
         }
       }
     },
+    "Years, in the words you use for it": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anni, con le parole che usi tu"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kaç yıl, kendi kullandığın ifadeyle"
+          }
+        }
+      }
+    },
     "Yesterday": {
       "localizations": {
         "it": {
@@ -14487,6 +15031,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sen"
+          }
+        }
+      }
+    },
+    "You last confirmed it on %@.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’ultima conferma è del %@."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Son onayın: %@."
           }
         }
       }

@@ -67,6 +67,70 @@ public enum MeSection: CaseIterable, Sendable, RawRepresentable {
     var idBase: Int { (Self.allCases.firstIndex(of: self) ?? 0) * 100 }
 }
 
+/// The identity card: the basics about him that every call gets first (brain: `IDENTITY_LABELS` in runtime/me.py, the same labels in
+/// the same order). Only he writes them, as `[m084] Languages: … | <owner tag> 2026-10-16` lines at the top of WHO I AM, so no rebuild
+/// removes or invents one. Pay and prices are not fields: the card also goes into calls with his employer.
+public enum IdentityField: String, CaseIterable, Sendable {
+    // The raw value is the label in `me.md`.
+    case name = "Name", residence = "Home city", citizenship = "Citizenship", languages = "Languages", job = "Current job", team = "Team",
+         teamSize = "Team size", since = "In this job since", studies = "Studies", experience = "Experience", contract = "Contract",
+         countries = "Countries visited"
+
+    /// A call can go wrong without these: the page says when one is missing.
+    public var isRequired: Bool {
+        switch self {
+        case .residence, .languages, .job, .studies, .experience: true
+        default: false
+        }
+    }
+
+    /// What the page calls it.
+    public var title: String {
+        switch self {
+        case .name: L10n.tr("Name")
+        case .residence: L10n.tr("Home city")
+        case .citizenship: L10n.tr("Citizenship")
+        case .languages: L10n.tr("Languages")
+        case .job: L10n.tr("Current job")
+        case .team: L10n.tr("Team")
+        case .teamSize: L10n.tr("Team size")
+        case .since: L10n.tr("In this job since")
+        case .studies: L10n.tr("Studies")
+        case .experience: L10n.tr("Experience")
+        case .contract: L10n.tr("Contract")
+        case .countries: L10n.tr("Countries visited")
+        }
+    }
+
+    /// The hint in an empty field: what a useful answer looks like.
+    public var example: String {
+        switch self {
+        case .name: L10n.tr("The name you go by at work")
+        case .residence: L10n.tr("City and country")
+        case .citizenship: L10n.tr("Citizenship, and permit if you need one")
+        case .languages: L10n.tr("Each with its level: Italian native, English C1")
+        case .job: L10n.tr("Role, employer and product")
+        case .team: L10n.tr("Team name and what it owns")
+        case .teamSize: L10n.tr("Number of people, and who does what")
+        case .since: L10n.tr("Month and year")
+        case .studies: L10n.tr("Degree, school, finished or not")
+        case .experience: L10n.tr("Years, in the words you use for it")
+        case .contract: L10n.tr("Employee or contractor, permanent or until when")
+        case .countries: L10n.tr("Countries you have been to")
+        }
+    }
+
+    /// Where a new line of the card goes: high in WHO I AM's hundred, clear of the ids prep gives its own lines.
+    var lineID: String { String(format: "m%03d", 81 + (Self.allCases.firstIndex(of: self) ?? 0)) }
+}
+
+/// One filled field of the identity card.
+public struct IdentityEntry: Equatable, Sendable {
+    public var value: String
+    /// The day he typed or confirmed it; nil for a line typed into the file without a date.
+    public var confirmed: Date?
+}
+
 /// One line of `me.md`: `[m101] field | field | ... | src`.
 public struct MeLine: Identifiable, Equatable, Sendable {
     /// `m101`; a line typed by hand without an id gets a placeholder (`line-<section>-<n>`).
@@ -88,6 +152,19 @@ public struct MeLine: Identifiable, Equatable, Sendable {
     }
     /// What the editor shows: the fields with the file's separator.
     public var editable: String { fields.joined(separator: " | ") }
+
+    /// The identity field this line fills (the brain's `identity_entry`): a line he wrote under WHO I AM that starts with one of the
+    /// labels. A generated line never counts. A value that says it is not known is "".
+    var identity: (field: IdentityField, value: String)? {
+        let author = source.split(separator: " ").first.map(String.init) ?? ""
+        guard section == .who, author.isEmpty || author == OwnerProfile.current.sourceTag else { return nil }
+        let body = fields.joined(separator: " | ")
+        guard let colon = body.firstIndex(of: ":") else { return nil }
+        let label = body[..<colon].trimmingCharacters(in: .whitespaces)
+        guard let field = IdentityField.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(label) == .orderedSame }) else { return nil }
+        let value = body[body.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        return (field, ["", "-", "?", "unknown", "tbd"].contains(value.lowercased()) ? "" : value)
+    }
 }
 
 public enum MeFile {
@@ -133,14 +210,22 @@ public enum MeFile {
 
     static func idNumber(_ id: String) -> Int { Int(id.dropFirst()) ?? 1_000_000 }
 
-    /// The file text (prep's `render_md`): sections in order, lines with an id by number, then the ones without.
+    /// Prep's `_file_order`: the identity card first, in its own order; then by id, the lines without one last.
+    static func ordered(_ lines: [MeLine]) -> [MeLine] {
+        let fields = IdentityField.allCases
+        func key(_ l: MeLine, _ offset: Int) -> (Int, Int, Int) {
+            (l.identity.flatMap { fields.firstIndex(of: $0.field) } ?? fields.count, l.hasID ? idNumber(l.id) : 1_000_000, offset)
+        }
+        // The offset keeps lines with equal keys as they stand in the file (Swift's sort is not documented as stable).
+        return lines.enumerated().sorted { key($0.element, $0.offset) < key($1.element, $1.offset) }.map(\.element)
+    }
+
+    /// The file text (prep's `render_md`): sections in order, each in `ordered`.
     public static func render(_ sections: [MeSection: [MeLine]]) -> String {
         var out: [String] = []
         for s in MeSection.allCases {
             out.append("## \(s.rawValue)")
-            let lines = sections[s] ?? []
-            out += lines.filter(\.hasID).sorted { idNumber($0.id) < idNumber($1.id) }.map(\.raw)
-            out += lines.filter { !$0.hasID }.map(\.raw)
+            out += ordered(sections[s] ?? []).map(\.raw)
             out.append("")
         }
         return out.joined(separator: "\n")
@@ -454,9 +539,7 @@ public final class MeModel: ObservableObject {
     public var isRunning: Bool { if case .running = phase { return true }; return false }
 
     public func lines(_ section: MeSection) -> [MeLine] {
-        (sections[section] ?? []).sorted { a, b in
-            a.hasID != b.hasID ? a.hasID : MeFile.idNumber(a.id) < MeFile.idNumber(b.id)
-        }
+        MeFile.ordered(sections[section] ?? [])
     }
 
     public func line(id: String) -> MeLine? {
@@ -502,6 +585,69 @@ public final class MeModel: ObservableObject {
 
     /// Where an edit may not happen: while prep writes the same files.
     public var canEdit: Bool { hasProfile && !isRunning }
+
+    // MARK: identity card
+
+    /// The card may be out of date after this long: the page asks once whether it is still right.
+    public static let identityCheckAfter: TimeInterval = 30 * 24 * 3600
+
+    /// What he gave for a field; nil when there is nothing, or only "unknown".
+    public func identity(_ field: IdentityField) -> IdentityEntry? {
+        for line in sections[.who] ?? [] {
+            guard let i = line.identity, i.field == field, !i.value.isEmpty else { continue }
+            return IdentityEntry(value: i.value, confirmed: line.source.split(separator: " ").dropFirst().first.flatMap { Self.day.date(from: String($0)) })
+        }
+        return nil
+    }
+
+    /// The required fields without a value.
+    public var missingIdentity: [IdentityField] { IdentityField.allCases.filter { $0.isRequired && identity($0) == nil } }
+
+    /// The day the oldest line of the card was confirmed.
+    public var identityConfirmed: Date? { IdentityField.allCases.compactMap { identity($0)?.confirmed }.min() }
+
+    /// True when that is long enough ago to ask again.
+    public var identityCheckDue: Bool { identityConfirmed.map { now().timeIntervalSince($0) > Self.identityCheckAfter } ?? false }
+
+    /// Writes one field of the card, dated today. An empty text clears it.
+    @discardableResult
+    public func setIdentity(_ field: IdentityField, to text: String) -> Result<Void, EditError> {
+        writeIdentity([(field, text)])
+    }
+
+    /// "Still right": every filled field gets today's date.
+    @discardableResult
+    public func confirmIdentity() -> Result<Void, EditError> {
+        writeIdentity(IdentityField.allCases.compactMap { f in identity(f).map { (f, $0.value) } })
+    }
+
+    private func writeIdentity(_ values: [(IdentityField, String)]) -> Result<Void, EditError> {
+        guard !isRunning else { return .failure(.busy) }
+        guard hasProfile else { return .failure(.noProfile) }
+        let source = "\(OwnerProfile.current.sourceTag) \(Self.day.string(from: now()))"
+        var all = sections
+        for (field, text) in values {
+            let clean = MeFile.oneLine(text).replacingOccurrences(of: " | ", with: " / ")
+            all[.who]?.removeAll { $0.identity?.field == field }
+            guard !clean.isEmpty else { continue }
+            let used = Set(all.values.joined().filter(\.hasID).map(\.id))
+            guard let id = used.contains(field.lineID) ? MeFile.allocate(.who, used: used.union(meta?.usedIDs ?? [])) : field.lineID else {
+                return .failure(.noRoom)
+            }
+            let fields = ["\(field.rawValue): \(clean)"]
+            all[.who, default: []].append(MeLine(id: id, hasID: true, section: .who, fields: fields, source: source,
+                                                 raw: MeFile.compose(id: id, fields: fields, source: source)))
+        }
+        return write(all, touchesNumbers: false)
+    }
+
+    /// `2026-10-16`, his calendar day.
+    private static let day: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
 
     // MARK: edits
 
@@ -555,17 +701,21 @@ public final class MeModel: ObservableObject {
 
     /// Adds a line of his own under "My notes", with the next free id. It is read as it stands, never regenerated.
     @discardableResult
-    public func addNote(_ text: String) -> Result<String, EditError> {
+    public func addNote(_ text: String) -> Result<String, EditError> { addLine(text, to: .notes) }
+
+    /// Adds a line of his own to a section whose lines are one sentence (My notes, Looking for).
+    @discardableResult
+    public func addLine(_ text: String, to section: MeSection) -> Result<String, EditError> {
         guard !isRunning else { return .failure(.busy) }
         guard hasProfile else { return .failure(.noProfile) }
         let clean = MeFile.oneLine(text).replacingOccurrences(of: " | ", with: " / ")
         guard !clean.isEmpty else { return .failure(.empty) }
         var used = Set(sections.values.flatMap { $0 }.filter(\.hasID).map(\.id))
         used.formUnion(meta?.usedIDs ?? [])
-        guard let id = MeFile.allocate(.notes, used: used) else { return .failure(.noRoom) }
+        guard let id = MeFile.allocate(section, used: used) else { return .failure(.noRoom) }
         let raw = MeFile.compose(id: id, fields: [clean], source: OwnerProfile.current.sourceTag)
         var all = sections
-        all[.notes, default: []].append(MeLine(id: id, hasID: true, section: .notes, fields: [clean], source: OwnerProfile.current.sourceTag, raw: raw))
+        all[section, default: []].append(MeLine(id: id, hasID: true, section: section, fields: [clean], source: OwnerProfile.current.sourceTag, raw: raw))
         switch write(all, touchesNumbers: false) {
         case .success: return .success(id)
         case .failure(let e): return .failure(e)

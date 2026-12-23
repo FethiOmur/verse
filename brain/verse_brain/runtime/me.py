@@ -6,6 +6,8 @@
   model, their vectors. `None` when `me.md` is missing (the session then runs without the layer, with a `me_missing` notice).
 - `MeLayer.about_block(pack)`: the ABOUT <OWNER> system block. A pure function of the files and of whether the pack has a
   style guide of its own, so every request of a session, and every session started with the same files, shares its bytes.
+- the identity card: the basics about him (languages, home city, job, ...) that only he writes, as `Label: value` lines in WHO I AM.
+  They lead the ABOUT block; `missing_identity(core)` names the required ones he has not given.
 - `conflicts(me_facts, pack)`: me NUMBERS that disagree with the pack's FACTS (the pack wins; this only reports).
 - `LibraryPath`: retrieval of the top chunks for a remote turn on the brain's embedding thread. It never blocks the loop
   and never delays F; D may wait a few ms for the result on the final text.
@@ -65,7 +67,7 @@ class MeLayer:
     emb_path: Path | None = None
 
     def about_block(self, pack: str) -> str:
-        """ABOUT <OWNER>. His notes (<OWNER>'S NOTES) lead the block under PRIORITIES; without notes the core is used as it is. The
+        """ABOUT <OWNER>: the identity card, then his notes (<OWNER>'S NOTES) under PRIORITIES, then the rest of the core. The
         STYLE GUIDE (voice.md) goes in only when the pack has none."""
         return render_about_block(priorities_first(self.core), None if pack_has_style_guide(pack) else self.voice)
 
@@ -74,29 +76,85 @@ class MeLayer:
 
 
 _NOTES_HEADING = OWNER.notes_heading.casefold()
+_WHO_HEADING = "who i am"
+
+# The identity card, in the order it is shown (Swift: `IdentityField` in MeModel.swift, the same labels in the same order). Pay and
+# prices are not in it on purpose: the card goes into every call, also one with his employer. They belong in LOOKING FOR.
+IDENTITY_LABELS = ("Name", "Home city", "Citizenship", "Languages", "Current job", "Team", "Team size", "In this job since", "Studies",
+                   "Experience", "Contract", "Countries visited")
+REQUIRED_IDENTITY = ("Home city", "Languages", "Current job", "Studies", "Experience")
+IDENTITY_HEADING = "IDENTITY (he confirmed these himself; when another line of this profile differs, these are right)"
+_UNKNOWN = frozenset({"", "-", "?", "unknown", "tbd"})
+_LINE_ID = re.compile(r"^\[m\d{3}\]\s*")
 
 
-def priorities_first(core: str) -> str:
-    """`me.md` with the lines of its `## <OWNER>'S NOTES` section moved to the front, under the PRIORITIES heading, and the
-    section itself taken out (each note appears once). A pure function of `core`: the same text gives the same bytes. A core
-    whose notes section is missing or empty comes back untouched, so a profile without notes renders exactly as before."""
-    notes: list[str] = []
-    rest: list[str] = []
-    in_notes = False
+def identity_entry(line: str) -> tuple[str, str] | None:
+    """(label, value) of an identity line, `[m084] Languages: ... | <owner tag> 2026-10-16`; None for any other line of WHO I AM. Only a
+    line he wrote counts (his source tag, or no source at all), so a generated line never passes for one he confirmed. A value
+    that says it is not known is ""."""
+    body, bar, src = _LINE_ID.sub("", line.strip()).rpartition(" | ")
+    if not bar:
+        body = src
+    elif src.strip().split(" ")[0] != OWNER.source_tag:
+        return None
+    label, colon, value = body.partition(":")
+    name = next((x for x in IDENTITY_LABELS if x.casefold() == label.strip().casefold()), None)
+    if not colon or name is None:
+        return None
+    value = value.strip()
+    return name, "" if value.casefold() in _UNKNOWN else value
+
+
+def _who_lines(core: str) -> list[str]:
+    out, in_who = [], False
     for ln in core.splitlines():
         s = ln.strip()
         if s.startswith("## "):
-            in_notes = s[3:].strip().casefold() == _NOTES_HEADING
-            if in_notes:
+            in_who = s[3:].strip().casefold() == _WHO_HEADING
+        elif in_who and s:
+            out.append(s)
+    return out
+
+
+def missing_identity(core: str) -> list[str]:
+    """The required identity labels `me.md` has no value for. They are reported, never guessed."""
+    have = {e[0] for e in map(identity_entry, _who_lines(core)) if e and e[1]}
+    return [x for x in REQUIRED_IDENTITY if x not in have]
+
+
+def priorities_first(core: str) -> str:
+    """`me.md` in the order a call reads it: the identity card, then the lines of `## <OWNER>'S NOTES` under the PRIORITIES heading,
+    then the rest (each line appears once; an identity line without a value is left out). A pure function of `core`: the same
+    text gives the same bytes. A core with neither comes back untouched."""
+    identity: list[tuple[int, str]] = []
+    notes: list[str] = []
+    rest: list[str] = []
+    found = False
+    section = ""
+    for ln in core.splitlines():
+        s = ln.strip()
+        if s.startswith("## "):
+            section = s[3:].strip().casefold()
+            if section == _NOTES_HEADING:
                 continue
-        if in_notes:
+        elif section == _NOTES_HEADING:
             if s:
                 notes.append(s)
             continue
+        elif section == _WHO_HEADING and (e := identity_entry(s)) is not None:
+            found = True
+            if e[1]:
+                identity.append((IDENTITY_LABELS.index(e[0]), s))
+            continue
         rest.append(ln)
-    if not notes:
+    if not notes and not found:
         return core
-    return PRIORITIES_HEADING + "\n" + "\n".join(notes) + "\n\n" + "\n".join(rest).strip() + "\n"
+    parts = []
+    if identity:
+        parts.append(IDENTITY_HEADING + "\n" + "\n".join(s for _, s in sorted(identity, key=lambda x: x[0])))
+    if notes:
+        parts.append(PRIORITIES_HEADING + "\n" + "\n".join(notes))
+    return "\n\n".join([*parts, "\n".join(rest).strip()]) + "\n"
 
 
 def _read_jsonl(p: Path | None) -> list[dict]:

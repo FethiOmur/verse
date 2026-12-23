@@ -22,6 +22,11 @@ struct MePage: View {
     @State private var sourceNoteOpen = false
     @State private var editing: String?
     @State private var draft = ""
+    @State private var lookingDraft = ""
+    @State private var editingIdentity: IdentityField?
+    @State private var identityDraft = ""
+    @State private var identityError: String?
+    @State private var showAllIdentity = false
     @State private var pendingDelete: MeLine?
     @State private var editError: String?
     @FocusState private var editFocused: Bool
@@ -37,6 +42,11 @@ struct MePage: View {
             }
 
             runStatus
+
+            if model.hasProfile {
+                HomeSectionHeader("Identity card")
+                identityGroup
+            }
 
             HomeSectionHeader("General prep")
             HomeGroup {
@@ -64,8 +74,8 @@ struct MePage: View {
                 // A line being edited shows its own error under its field (it may be far down the page).
                 if let editError, editing == nil { HomeNote(verbatim: editError, isError: true).padding(.top, 8) }
                 ForEach(MeSection.allCases, id: \.self) { section in
-                    let lines = model.lines(section)
-                    if !lines.isEmpty || section == .notes {
+                    let lines = model.lines(section).filter { $0.identity == nil }
+                    if !lines.isEmpty || section == .notes || section == .looking {
                         HomeSectionHeader(verbatim: section.title)
                         sectionGroup(section, lines)
                     }
@@ -114,6 +124,112 @@ struct MePage: View {
         case .idle:
             if let m = model.message { HomeNote(verbatim: m).padding(.top, 14) }
         }
+    }
+
+    // MARK: identity card
+
+    /// The filled and the required fields, then one row that opens the rest: an empty card must not be a wall of "Add" buttons.
+    private var identityGroup: some View {
+        let hidden = showAllIdentity ? [] : IdentityField.allCases.filter { !$0.isRequired && model.identity($0) == nil && $0 != editingIdentity }
+        let shown = IdentityField.allCases.filter { !hidden.contains($0) }
+        return VStack(alignment: .leading, spacing: 0) {
+            HomeGroup {
+                if model.identityCheckDue {
+                    HomeRow("Is this still right?", verbatimDetail: identityConfirmedText) {
+                        HomeSecondaryButton("Still right") { applyIdentity(model.confirmIdentity()) }.disabled(!model.canEdit)
+                    }
+                    HomeRowDivider()
+                }
+                ForEach(Array(shown.enumerated()), id: \.element) { i, field in
+                    if i > 0 { HomeRowDivider() }
+                    identityRow(field)
+                }
+                if !hidden.isEmpty {
+                    HomeRowDivider()
+                    HomeRow("More about you", verbatimDetail: hidden.map(\.title).joined(separator: ", ")) {
+                        HomeSecondaryButton("Add details") { showAllIdentity = true }.disabled(!model.canEdit)
+                    }
+                }
+            }
+            if let identityError, editingIdentity == nil { HomeNote(verbatim: identityError, isError: true).padding(.top, 8) }
+            HomeFootnote(verbatim: [L10n.tr("Every call starts with these lines, and only you write them: Refresh never changes or removes one. Pay and prices belong under Looking for."),
+                                    model.identityCheckDue ? nil : identityConfirmedText].compactMap { $0 }.joined(separator: " "))
+        }
+    }
+
+    private var identityConfirmedText: String? {
+        model.identityConfirmed.map { L10n.tr("You last confirmed it on \($0.formatted(Date.FormatStyle().locale(HomeFormat.locale).day().month(.abbreviated).year())).") }
+    }
+
+    private func identityRow(_ field: IdentityField) -> some View {
+        let entry = model.identity(field)
+        let isEditing = editingIdentity == field
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(verbatim: field.title).font(VT.Font.body).foregroundStyle(ink.secondary)
+                .frame(width: 150, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                if isEditing {
+                    TextField("", text: $identityDraft, prompt: Text(verbatim: field.example).foregroundStyle(ink.tertiary), axis: .vertical)
+                        .textFieldStyle(.plain).font(VT.Font.body).foregroundStyle(ink.primary).lineLimit(1...4)
+                        .padding(.horizontal, 8).padding(.vertical, 6)
+                        .background(ink.fill, in: RoundedRectangle(cornerRadius: VT.Radius.row, style: .continuous))
+                        .onSubmit { commitIdentity() }
+                        .focused($editFocused)
+                        .onAppear { DispatchQueue.main.async { editFocused = true } }
+                        .accessibilityLabel(Text(verbatim: field.title))
+                    if let identityError { HomeNote(verbatim: identityError, isError: true) }
+                } else if let entry {
+                    Text(verbatim: entry.value).font(VT.Font.body).foregroundStyle(ink.primary).lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if field.isRequired {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(VT.amber)
+                        Text("Missing. Verse will not guess it.", bundle: .module).font(VT.Font.body).foregroundStyle(ink.primary)
+                    }
+                } else {
+                    Text("Not set", bundle: .module).font(VT.Font.body).foregroundStyle(ink.tertiary)
+                }
+            }
+            Spacer(minLength: 8)
+            if isEditing {
+                HomeSecondaryButton("Cancel") { editingIdentity = nil; identityError = nil }
+                HomeSecondaryButton("Save") { commitIdentity() }
+            } else if model.canEdit {
+                if entry == nil {
+                    HomeSecondaryButton("Add") { beginIdentity(field) }
+                        .accessibilityLabel(Text("Add: \(field.title)", bundle: .module))
+                } else {
+                    iconButton("pencil", label: "Edit: \(field.title)") { beginIdentity(field) }
+                }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: 40)
+    }
+
+    /// Opens a field. A draft open on another field is saved first; when that fails it stays open with its error.
+    private func beginIdentity(_ field: IdentityField) {
+        if let open = editingIdentity, open != field, identityDraft != (model.identity(open)?.value ?? "") {
+            guard commitIdentity() else { return }
+        }
+        identityDraft = model.identity(field)?.value ?? ""
+        identityError = nil
+        editingIdentity = field
+    }
+
+    @discardableResult
+    private func commitIdentity() -> Bool {
+        guard let field = editingIdentity else { return true }
+        // Saving an unchanged value still dates it today: he has just looked at it.
+        guard applyIdentity(model.setIdentity(field, to: identityDraft)) else { return false }
+        editingIdentity = nil
+        return true
+    }
+
+    @discardableResult
+    private func applyIdentity(_ result: Result<Void, MeModel.EditError>) -> Bool {
+        if case .failure(let e) = result { identityError = e.description; return false }
+        identityError = nil
+        return true
     }
 
     // MARK: profile
@@ -188,6 +304,14 @@ struct MePage: View {
                         HomeValueField("Something Verse should know about you", text: $noteDraft, onSubmit: addNote)
                         HomeSecondaryButton("Add", action: addNote)
                             .disabled(noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !model.canEdit)
+                    }
+                }
+                if section == .looking {
+                    if !lines.isEmpty { HomeRowDivider() }
+                    HomeRow("Add a line") {
+                        HomeValueField("Role, place, pay range, the price of your app", text: $lookingDraft, onSubmit: addLooking)
+                        HomeSecondaryButton("Add", action: addLooking)
+                            .disabled(lookingDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !model.canEdit)
                     }
                 }
             }
@@ -273,6 +397,13 @@ struct MePage: View {
 
     private func addNote() {
         if submitNote(noteDraft) { noteDraft = "" }
+    }
+
+    private func addLooking() {
+        switch model.addLine(lookingDraft, to: .looking) {
+        case .success: editError = nil; lookingDraft = ""
+        case .failure(let e): editError = e.description
+        }
     }
 
     /// Adds `text` as a note; false (with the error shown) when it was refused.
