@@ -9,14 +9,15 @@ they stay in `note.md` and out of the pack: the "How to read this note" paragrap
 (runtime/answer_prompt.py). It only warns: the text is his.
 
 `render_note_pack` writes the whole note, or, with a budget, what fits, and then says what it left out. Meeting, rules, facts,
-positions, his questions, his update and his way of speaking are never cut.
+positions, his questions, his update and his way of speaking are never cut. The import uses the whole note for the live pack and a budget
+only for the short one; when the whole note is too long he names the topics to leave out (`topic_sizes`, `without_topics`).
 """
 
 from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..runtime.answer_prompt import CALL_TYPES, POINT_WORDS, SAY_WORDS
@@ -738,6 +739,38 @@ def render_note_pack(note: Note, budget: int | None = None, voice: str | None = 
     cut.sort(key=lambda x: x[0].line)
     left = [f"L{b.line}: {_short(b.question if isinstance(b, Entry) else b.text)} ({_CUT_LABEL[lv]})" for b, lv in cut]
     return NotePack(text, estimate_tokens(text), left, [b.id for b, lv in cut if isinstance(b, Entry) and lv == OUT])
+
+
+NO_HEADING = "(no heading)"      # what a topic is called whose questions stand above the first `##`
+
+
+@dataclass
+class TopicSize:
+    name: str
+    line: int
+    answers: int
+    tokens: int                                       # an estimate, as in NotePack
+
+
+def topic_sizes(note: Note) -> list[TopicSize]:
+    """What each topic adds to the whole pack, in the note's order. Topics with the same heading count as one."""
+    out: dict[str, TopicSize] = {}
+    for t in note.topics:
+        name = t.title or NO_HEADING
+        s = out.setdefault(_flat(name).casefold(), TopicSize(name, t.line, 0, 0))
+        s.answers += sum(isinstance(b, Entry) for b in t.blocks)
+        s.tokens += estimate_tokens("\n".join([f"### {t.title}", *(ln for b in t.blocks for ln in (
+            _entry_lines(b) if isinstance(b, Entry) else [f"- {b.text}"])), ""]))
+    return list(out.values())
+
+
+def without_topics(note: Note, names: list[str]) -> Note:
+    """The note as the pack shows it when he leaves these topics out. The note itself, its rules, his questions and the bank keep all."""
+    gone = {_flat(n).casefold() for n in names}
+    known = {_flat(s.name).casefold(): s.name for s in topic_sizes(note)}
+    if unknown := [n for n in names if _flat(n).casefold() not in known]:
+        raise PrepError(f"the note has no topic {', '.join(repr(n) for n in unknown)}; its topics are: {'; '.join(known.values()) or 'none'}")
+    return replace(note, topics=[t for t in note.topics if _flat(t.title or NO_HEADING).casefold() not in gone])
 
 
 # ------------------------------------------------------------------------------------------------------------ session records

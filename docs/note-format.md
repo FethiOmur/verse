@@ -7,6 +7,7 @@ cd brain
 .venv/bin/python -m verse_brain.prep import NOTE.md            # build the session
 .venv/bin/python -m verse_brain.prep import NOTE.md --check    # only check it, write nothing
 .venv/bin/python -m verse_brain.prep import --from-session S   # after editing note.md in session S
+.venv/bin/python -m verse_brain.prep import NOTE.md --leave-out "The import tool"   # only for a very long note, see below
 ```
 
 ## Format
@@ -86,13 +87,18 @@ The import lists every line that breaks one. It only warns and never changes the
 
 ## What the import writes
 
-A session folder, named after the title and the date of the meeting (`--session-id` sets another name): `note.md`, `pack.md`, `bank.jsonl`,
-`facts.jsonl`, `glossary.jsonl`, `snippets.jsonl`, `nudges.jsonl` when there are any, `review.md`, `meta.json`, and `call_type` in `call.json`.
+A session folder, named after the title and the date of the meeting (`--session-id` sets another name): `note.md`, `pack.md`, `pack-classic.md`,
+`bank.jsonl`, `facts.jsonl`, `glossary.jsonl`, `snippets.jsonl`, `nudges.jsonl` when there are any, `review.md`, `meta.json`, and `call_type` in `call.json`.
 
-`pack.md` is what the live model reads. It is limited to about 12,000 tokens. Facts, rules, positions, your questions
+`pack.md` is what the live model reads: the whole note, with nothing cut. The largest size that was tried in a call is about 46,000 tokens
+(some 120,000 characters). Above it the import lists the topics with their sizes and asks which ones to leave out. Outside a terminal it stops,
+writes nothing, and takes the answer as `--leave-out TOPIC` (the text of a `##` heading; repeat it for more topics). `--whole-pack` keeps
+everything anyway. A topic you leave out stays in `note.md` and `bank.jsonl`, `review.md` names it, and importing the session again does not ask again.
+
+`pack-classic.md` is the same material in about 12,000 tokens, for "Classic answers". Facts, rules, positions, your questions
 (a "Do you have questions for us?" block too) and your update always stay.
 When the rest is too long, follow-up questions go first, then further points, and a whole answer only when nothing else is left.
-`review.md` lists everything that was shortened or left out.
+`review.md` lists everything that was shortened or left out there.
 
 To change a prepared session, edit its `note.md` and import with `--from-session S`. After such an edit, importing the original file again stops
 with an error, so the edit is not lost. To replace the edited note on purpose, give both: `import NOTE.md --from-session S`.

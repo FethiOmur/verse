@@ -12,7 +12,7 @@ import pytest
 from verse_brain.prep import __main__ as cli
 from verse_brain.prep import note as N
 from verse_brain.prep.model import PrepError
-from verse_brain.prep.pack import TOKEN_CAP
+from verse_brain.prep.pack import CLASSIC_CAP, PACK_CAP
 from verse_brain.prep.pipeline import import_note
 from verse_brain.runtime.answer_prompt import POINT_WORDS, SAY_WORDS
 from verse_brain.runtime.call import load_call
@@ -234,7 +234,7 @@ def long_note(n, call="work"):
 def test_the_whole_pack_holds_every_word_he_prepared():
     n = N.parse_note(long_note(150))
     pack = N.render_note_pack(n)
-    assert pack.tokens > TOKEN_CAP and pack.left_out == []
+    assert pack.tokens > CLASSIC_CAP and pack.left_out == []
     for e in n.entries:
         for s in (e.question, e.opener, *e.points, *(x for f in e.follow_ups for x in (f.question, f.answer))):
             assert s in pack.text
@@ -252,8 +252,8 @@ def test_pack_order_and_labels():
 @pytest.mark.parametrize("n, answers_lost", [(150, False), (300, False), (700, True)])
 def test_a_budget_keeps_facts_rules_and_answers_longest_and_names_what_it_cut(n, answers_lost):
     note = N.parse_note(long_note(n))
-    pack = N.render_note_pack(note, TOKEN_CAP)
-    assert pack.tokens <= TOKEN_CAP
+    pack = N.render_note_pack(note, CLASSIC_CAP)
+    assert pack.tokens <= CLASSIC_CAP
     assert "[f001] The key fact." in pack.text and "- the secret | prep:L" in pack.text and "What is next?" in pack.text
     absent = [e.id for e in note.entries if e.opener not in pack.text]
     assert absent == pack.entries_out and bool(absent) == answers_lost
@@ -265,9 +265,9 @@ def test_a_budget_keeps_facts_rules_and_answers_longest_and_names_what_it_cut(n,
 def test_his_questions_for_them_are_never_cut(n):
     note = N.parse_note(long_note(n) + "\n### Q: Do you have questions for us?\nAnswer: \"Yes, two.\"\nPoints:\n- Who will use it first?\n"
                         "- Who decides?\nFollow-ups: Anything else? 'Not today.'\n")
-    pack = N.render_note_pack(note, TOKEN_CAP)
+    pack = N.render_note_pack(note, CLASSIC_CAP)
     asked = note.entries[-1]
-    assert pack.tokens <= TOKEN_CAP and pack.left_out and len(asked.points) == 2
+    assert pack.tokens <= CLASSIC_CAP and pack.left_out and len(asked.points) == 2
     assert "\n".join(N._entry_lines(asked)) in pack.text and asked.id not in pack.entries_out
 
 
@@ -311,7 +311,7 @@ def test_the_report_ends_with_the_count():
 def test_import_writes_a_session_the_runtime_and_the_app_can_read(tmp_path):
     r = import_note(write(tmp_path, SECTIONED), tmp_path / "s", now=NOW)
     assert r.folder.name == "northwind-weekly-2026-03-03"
-    assert {p.name for p in r.folder.iterdir()} == {"note.md", "pack.md", "bank.jsonl", "facts.jsonl", "glossary.jsonl", "snippets.jsonl",
+    assert {p.name for p in r.folder.iterdir()} == {"note.md", "pack.md", "pack-classic.md", "bank.jsonl", "facts.jsonl", "glossary.jsonl", "snippets.jsonl",
                                                     "nudges.jsonl", "meta.json", "review.md", "call.json"}
     s = load_session(r.folder)
     assert len(s.bank) == 2 and s.meta["prep_model"] is None and s.meta["prep_spend_usd"] == 0 and s.meta["pack_format"] == 2
@@ -324,6 +324,74 @@ def test_import_writes_a_session_the_runtime_and_the_app_can_read(tmp_path):
     assert (r.folder / "note.md").read_text() == SECTIONED
     review = (r.folder / "review.md").read_text()
     assert "without a model" in review and "effort" not in review
+
+
+def two_topics(big, small=3):
+    """A note whose topic Parts is far longer than the live pack may be, and a small one."""
+    return long_note(big) + "\n## Harbor plan\n" + "\n".join(f"### Q: Harbor question {i}?\nAnswer: \"Harbor answer {i}.\"\n" for i in range(small))
+
+
+def test_the_live_pack_is_the_whole_note_and_the_short_one_is_for_classic_answers(tmp_path):
+    r = import_note(write(tmp_path, long_note(150)), tmp_path / "s", now=NOW)
+    whole, short = (r.folder / "pack.md").read_text(), (r.folder / "pack-classic.md").read_text()
+    assert CLASSIC_CAP < N.estimate_tokens(whole) <= PACK_CAP and N.estimate_tokens(short) <= CLASSIC_CAP
+    assert whole == N.render_note_pack(r.note).text and load_session(r.folder).pack == whole
+    meta, review = json.loads((r.folder / "meta.json").read_text()), (r.folder / "review.md").read_text()
+    assert meta["stats"]["pack_trimmed"]["bank"] == 0 and meta["stats"]["classic_cap"] == CLASSIC_CAP and "left_out_topics" not in meta
+    assert "## Shortened for Classic answers only" in review and "## Not in the live pack" not in review
+
+
+def test_a_note_that_is_too_long_is_never_cut_by_itself(tmp_path, monkeypatch, capsys):
+    note = write(tmp_path, two_topics(700))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    assert cli.main(["import", str(note), "--out", str(tmp_path / "s"), "--no-voice"]) == 1
+    err = capsys.readouterr().err
+    assert "too long" in err and "Parts: 700 answers, about" in err and "Harbor plan: 3 answers" in err and "--leave-out" in err
+    assert not (tmp_path / "s").exists()
+    with pytest.raises(PrepError, match="no topic 'Harbour'.*Parts; Harbor plan"):
+        import_note(note, tmp_path / "s", leave_out=["Harbour"], now=NOW)
+    assert not (tmp_path / "s").exists()
+    whole = import_note(note, tmp_path / "s", whole_pack=True, now=NOW)
+    assert whole.pack.tokens > PACK_CAP and whole.left_out == [] and "What about part 699?" in (whole.folder / "pack.md").read_text()
+
+
+def test_what_he_leaves_out_is_out_of_both_packs_and_is_remembered(tmp_path):
+    note, asked = write(tmp_path, two_topics(700)), []
+
+    def ask(tokens, topics):
+        asked.append((tokens, [t.name for t in topics]))
+        return ["parts"]
+
+    r = import_note(note, tmp_path, ask_leave_out=ask, now=NOW)
+    assert len(asked) == 1 and asked[0][0] > PACK_CAP and asked[0][1] == ["Parts", "Harbor plan"]
+    for name in ("pack.md", "pack-classic.md"):
+        text = (r.folder / name).read_text()
+        assert "What about part" not in text and "Harbor answer 2." in text and "[f001] The key fact." in text and "the secret" in text
+    assert len(load_session(r.folder).bank) == 703 and (r.folder / "note.md").read_text() == note.read_text()
+    assert 'the topic "Parts" with 700 answers is left out, as you chose' in (r.folder / "review.md").read_text()
+    again = import_note(None, tmp_path, from_session=r.folder.name, now=NOW)            # no question the second time
+    assert [t.name for t in again.left_out] == ["Parts"] and again.pack == r.pack
+    (r.folder / "note.md").write_text(two_topics(20))                                   # it fits now, so nothing is left out any more
+    assert import_note(None, tmp_path, from_session=r.folder.name, now=NOW).left_out == []
+
+
+def test_the_question_takes_numbers_and_enter_keeps_everything(tmp_path, monkeypatch, capsys):
+    note = write(tmp_path, two_topics(700))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    for sid, typed, gone in (("a", ["7", "x", "1"], True), ("b", [""], False)):
+        answers = iter(typed)
+        monkeypatch.setattr("builtins.input", lambda _: next(answers))
+        assert cli.main(["import", str(note), "--session-id", sid, "--out", str(tmp_path / "s"), "--no-voice"]) == 0
+        assert ("What about part 5?" not in (tmp_path / "s" / sid / "pack.md").read_text()) == gone and next(answers, None) is None
+        assert ("left out, as you chose: Parts (700 answers)" in capsys.readouterr().out) == gone
+
+
+def test_topic_sizes_add_up_and_a_topic_without_a_heading_can_be_left_out():
+    n = N.parse_note("# T\n### Q: Why?\nAnswer: \"Yes.\"\n\n## B\ntext\n### Q: How?\nAnswer: \"So.\"\n\n## B\n### Q: Who?\nAnswer: \"Me.\"\n")
+    assert [(s.name, s.answers) for s in N.topic_sizes(n)] == [(N.NO_HEADING, 1), ("B", 2)]
+    assert [t.title for t in N.without_topics(n, [N.NO_HEADING]).topics] == ["B", "B"] and N.without_topics(n, ["b"]).topics[0].title == ""
+    big = N.parse_note(two_topics(150))
+    assert abs(sum(s.tokens for s in N.topic_sizes(big)) - N.render_note_pack(big).tokens) < 700       # the rest is headings and rules
 
 
 def test_the_call_type_is_required_and_nothing_is_written_without_it(tmp_path, monkeypatch, capsys):

@@ -315,6 +315,13 @@ def test_cli_apply_rewrites_the_voice_section_and_keeps_the_old_pack(tmp_path, v
     assert main(["voice", "--apply", str(session), "--voice-profile", str(voice_file)]) == 0
     assert "already up to date" in capsys.readouterr().out
     assert not (session / "pack.md.bak-before-voice-v1-2").exists()
+    assert (session / "pack-classic.md").read_text(encoding="utf-8").endswith(V.render_voice_section(PROFILE))   # both packs
+
+
+def test_stock_phrases_go_with_their_heading_and_nothing_else():
+    text = "Mine first.\n### Openers and phrasings\n- \"Sure, ...\"\n\n### Tone\n- Calm.\n### Style examples\n- I built it.\n## Next\n- stays"
+    assert V.without_stock_phrases(text) == "Mine first.\n### Tone\n- Calm.\n## Next\n- stays"
+    assert V.without_stock_phrases("### Tone\n- Calm.\n") == "### Tone\n- Calm.\n"
 
 
 def test_cli_apply_handles_a_sim_session_and_errors(tmp_path, voice_file, capsys):

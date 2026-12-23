@@ -6,8 +6,9 @@ ONE mechanism (owner decision 4, 24 Nov 2026). The persona is the single source 
 in the persona folder. From then on `compile_persona` writes a session-shaped folder with exactly the files Swift's
 `GeneralPrep.seed` copies into an adhoc session and the runtime already reads:
 
-  pack.md          prep/pack.py `render_pack` (FACTS, GLOSSARY, ANSWER BANK), trimmed by `fit_pack` to its cap, then the style
-                   guide (never trimmed)
+  pack.md          prep/pack.py `render_pack` (FACTS, GLOSSARY, ANSWER BANK), trimmed by `fit_pack` to PACK_CAP, then the style
+                   guide (never trimmed) without its opener phrases and example answers. The persona is background for calls
+                   nobody prepared, so it stays small, unlike the pack of a prepared note, and both answer routes read this one
   bank.jsonl       the better answers of the after-call review first (review.py; one per question: the owner's edit, then a
                    card he marked GOOD, then his own strong wording, then an improved answer, newer first inside a rank; each
                    names its origin and date in `origin` and `improved_at`), then the seed's answers (owner edits applied) and the
@@ -42,9 +43,9 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..prep.pack import TOKEN_CAP, fit_pack
+from ..prep.pack import fit_pack
 from ..prep.sources import significant_numbers
-from ..prep.voice import MEETING_HEADER, VOICE_HEADING, strip_voice
+from ..prep.voice import MEETING_HEADER, VOICE_HEADING, strip_voice, without_stock_phrases
 from .blocked import vault_blocked, without_blocked
 from .review import _ME_LINE, about_pay, disfluent, me_line_text, number_words
 from .store import (BETTER_KINDS, RANK, PersonaError, PersonaGuardError, PersonaStore, atomic_write, one_line, same_question,
@@ -54,6 +55,7 @@ COMPILED_MARKER = ".verse-compiled"
 COMPILED_NAME = "persona-core"
 GENERAL_NAME = "general-core"
 FILES = ("pack.md", "bank.jsonl", "facts.jsonl", "glossary.jsonl", "snippets.jsonl", "meta.json")
+PACK_CAP = 12_000
 _NUM_TOKEN = re.compile(r"\d[\d.,]*\d[kKmM%]?|\d[kKmM%]?")
 
 
@@ -387,14 +389,15 @@ def build(store: PersonaStore, me_text: str = "") -> dict:
 
 
 def voice_block(style: str, learned: list[str]) -> str:
-    """The pack's style guide: the imported one as the owner keeps it, then the style and preference entries learned from calls."""
-    style = style.strip()
+    """The pack's style guide: the imported one as the owner keeps it, but without the ready-made sentences that end up on unrelated
+    cards, then the style and preference entries learned from calls."""
+    head, _, body = style.strip().partition("\n")
+    if not head.startswith(VOICE_HEADING):            # an imported header is replaced: it describes sections that are taken out here
+        body = style
+    body = without_stock_phrases(body).strip()
     if learned:
-        extra = "Learned from my calls:\n" + "\n".join(f"- {one_line(x)}" for x in learned)
-        style = (style + "\n\n" + extra) if style else f"{MEETING_HEADER}\n{extra}"
-    if style and not style.startswith(VOICE_HEADING):
-        style = f"{MEETING_HEADER}\n{style}"
-    return style
+        body = (body + "\n\n" if body else "") + "Learned from my calls:\n" + "\n".join(f"- {one_line(x)}" for x in learned)
+    return f"{MEETING_HEADER}\n{body}" if body else ""
 
 
 async def compile_async(store: PersonaStore, out: Path, now: datetime | None = None) -> dict:
@@ -408,7 +411,7 @@ async def compile_async(store: PersonaStore, out: Path, now: datetime | None = N
     voice = voice_block(rec["style"], rec["style_lines"])
     reserve = _count_chars(voice) + 2 if voice else 0
     pack, tokens, trimmed = await fit_pack(rec["facts"], rec["glossary"], rec["bank"], [], _count,
-                                           max(1000, TOKEN_CAP - reserve))
+                                           max(1000, PACK_CAP - reserve))
     if voice:
         pack = pack.rstrip("\n") + "\n\n" + voice + "\n"
     now = now or datetime.now(timezone.utc)

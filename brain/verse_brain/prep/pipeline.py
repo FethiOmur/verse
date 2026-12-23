@@ -1,7 +1,8 @@
 """build(): prep note + repos + vault -> a session folder (the contract in docs/plans/2026-10-14-verse-v1.md).
 
 Session folder: <out>/<session-id>/{meta.json, bank.jsonl, facts.jsonl, glossary.jsonl, snippets.jsonl, pack.md,
-review.md}. `out` is the sessions root (default on the Mac: ~/Library/Application Support/Verse/sessions).
+pack-classic.md, review.md}. `pack.md` is everything that was prepared; `pack-classic.md` is the same cut to 12k tokens, for the
+two-model answer route ("Classic answers"). `out` is the sessions root (default on the Mac: ~/Library/Application Support/Verse/sessions).
 The folder is written under a temporary name and renamed at the end, so a failed run leaves no half session.
 
 import_note(): the same folder straight from a note in the format of docs/note-format.md, without a model (prep/note.py). It also
@@ -30,7 +31,7 @@ from .ground import Grounded, do_not_say, fixed_positions, ground
 from ..models import ROLES
 from .model import MAX_OUTPUT_TOKENS, PRICES, ModelOutput, PrepError, PrepModel, Usage, spend_usd
 from .nudges import FILE_NAME as NUDGES_FILE, model_lines, model_note, parse_nudges, render_jsonl, write_nudges
-from .pack import TOKEN_CAP, fit_pack, heading_entry_ids
+from .pack import CLASSIC_CAP, PACK_CAP, fit_pack, heading_entry_ids
 from .parse import parse_output
 from .prompt import SYSTEM, render_user
 from .review import render_review
@@ -40,7 +41,7 @@ from .vault import Vault, VaultError, VaultRecord
 from .voice import load_voice, sha256_text
 
 if TYPE_CHECKING:
-    from .note import Note, NotePack, Problem
+    from .note import Note, NotePack, Problem, TopicSize
 
 MAX_PREP_NOTE_CHARS = 250_000  # long notes run in sections (sections.py); beyond this the note must be split by hand
 GEN_EFFORT = ROLES["prep"].effort
@@ -50,6 +51,7 @@ BASE_CALL_TOKENS = 12_000  # room for the facts, the glossary and some thinking
 TOKENS_PER_ENTRY = 1_100  # one bank entry with paraphrases, three sourced points and a deep text
 MAX_VAULT_SEED_RECORDS = 12
 SNIPPET_CHARS = 600
+PACK_FILE, CLASSIC_FILE = "pack.md", "pack-classic.md"
 
 
 def _jsonl(records: list[dict]) -> str:
@@ -61,10 +63,11 @@ def _json(obj: dict) -> str:
 
 
 def _session_files(meta: dict, bank: list[dict], facts: list[dict], glossary: list[dict], snippets: list[dict], pack: str,
-                   review: str) -> dict[str, str]:
+                   classic: str, review: str) -> dict[str, str]:
     """The files every session folder has, by name."""
     return {"meta.json": _json(meta), "bank.jsonl": _jsonl(bank), "facts.jsonl": _jsonl(facts), "glossary.jsonl": _jsonl(glossary),
-            "snippets.jsonl": _jsonl(snippets), "pack.md": pack, "review.md": review}
+            "snippets.jsonl": _jsonl(snippets), PACK_FILE: pack, CLASSIC_FILE: classic,
+            "review.md": review}
 
 
 def seed_queries(note: str, repos: list[Path]) -> list[str]:
@@ -329,15 +332,18 @@ async def build_async(
     # its "Fixed positions" bullets become the POSITIONS section, and the "### Q" entries are the last ones the cap may shrink
     # or drop
     rules = do_not_say(book.prep_lines)
-    pack, pack_tokens, trimmed = await fit_pack(g.facts, g.glossary, g.bank, snippets, model.count_tokens, TOKEN_CAP, voice,
-                                                do_not_say=rules, first=heading_entry_ids(g.bank, book.prep_lines),
-                                                positions=fixed_positions(book.prep_lines))
-    if trimmed["bank_ids"]:
-        warnings.append(f"pack cap: {len(trimmed['bank_ids'])} bank entries are not in the cached pack (the live matchers "
-                        f"still have them): {', '.join(trimmed['bank_ids'])}")
-    if trimmed["bank_shrunk"]:
-        warnings.append(f"pack cap: {trimmed['bank_shrunk']} bank entries are in the pack with their opener and first "
-                        f"point only")
+    fitted = {}
+    for name, cap in ((PACK_FILE, PACK_CAP), (CLASSIC_FILE, CLASSIC_CAP)):
+        fitted[name] = _, _, cut = await fit_pack(
+            g.facts, g.glossary, g.bank, snippets, model.count_tokens, cap, voice, do_not_say=rules,
+            first=heading_entry_ids(g.bank, book.prep_lines), positions=fixed_positions(book.prep_lines))
+        if cut["bank_ids"]:
+            warnings.append(f"pack cap: {len(cut['bank_ids'])} bank entries are not in the cached pack {name} (the live matchers "
+                            f"still have them): {', '.join(cut['bank_ids'])}")
+        if cut["bank_shrunk"]:
+            warnings.append(f"pack cap: {cut['bank_shrunk']} bank entries are in {name} with their opener and first point only")
+    pack, pack_tokens, trimmed = fitted[PACK_FILE]
+    classic, classic_tokens, classic_trimmed = fitted[CLASSIC_FILE]
 
     sid = session_id or f"{now:%Y%m%d-%H%M%S}-" + hashlib.sha256(
         (note + "|" + ",".join(langs) + "|" + ",".join(r.name for r in repos)).encode()
@@ -354,7 +360,8 @@ async def build_async(
     stats = {
         **g.stats,
         "bank_entries": len(g.bank), "facts": len(g.facts), "conflicts": len(conflicts), "glossary_terms": len(g.glossary), "snippets": len(snippets),
-        "pack_tokens": pack_tokens, "pack_cap": TOKEN_CAP, "pack_trimmed": trimmed, "do_not_say": len(rules),
+        "pack_tokens": pack_tokens, "pack_cap": PACK_CAP, "pack_trimmed": trimmed, "do_not_say": len(rules),
+        "classic_tokens": classic_tokens, "classic_cap": CLASSIC_CAP, "classic_trimmed": classic_trimmed,
         "vault_records_given": len(handles), "commits_given": len(commits), "stop_reason": stop_reason,
         "sections": n_sections, "sections_run": sum(1 for r in runs if r["attempts"]),
         "prep_note_sha256": hashlib.sha256(note.encode()).hexdigest(),
@@ -376,7 +383,7 @@ async def build_async(
     tmp.mkdir()
     try:
         review = render_review(meta, g.bank, g.facts, g.glossary, snippets, g.dropped, warnings, conflicts, nudges=nudges.records)
-        for name, content in _session_files(meta, g.bank, g.facts, g.glossary, snippets, pack, review).items():
+        for name, content in _session_files(meta, g.bank, g.facts, g.glossary, snippets, pack, classic, review).items():
             (tmp / name).write_text(content, encoding="utf-8")
         write_nudges(tmp, nudges.records)   # nothing without nudges: the folder is exactly as before
         tmp.rename(final)
@@ -418,6 +425,7 @@ def build(
 NOTE_FILE = "note.md"
 CALL_FILE = "call.json"
 TRANSCRIPT_FILE = "transcript.jsonl"
+LEFT_OUT_KEY = "left_out_topics" # meta.json: the topics he left out, so the next import of the session does not ask again
 PACK_FORMAT = 2                  # meta.json `pack_format` of an imported session; a session built by the model has none
 
 
@@ -425,7 +433,9 @@ PACK_FORMAT = 2                  # meta.json `pack_format` of an imported sessio
 class Imported:
     folder: Path
     note: Note
-    pack: NotePack
+    pack: NotePack               # the live pack
+    classic: NotePack            # the short one
+    left_out: list[TopicSize]    # the topics he left out of both
     problems: list[Problem]
     call_type: str
     call_from: str               # where the call type came from, for the report
@@ -483,18 +493,31 @@ def session_note(folder: Path) -> Path:
     raise PrepError(f"{folder.name} has no note to import again ({named or 'none is named in its meta.json'}); the session was left alone")
 
 
+def too_long(tokens: int, sizes: list[TopicSize]) -> str:
+    """What he reads when the whole note is longer than the live pack may be: by how much, and what each topic takes."""
+    rest = max(0, tokens - sum(s.tokens for s in sizes))
+    return "\n".join([f"the note is too long for the live model: about {tokens:,} tokens, at most {PACK_CAP:,}",
+                      *(f"  {i}. {s.name}: {s.answers} answers, about {s.tokens:,} tokens" for i, s in enumerate(sizes, start=1)),
+                      f"  always kept: facts, rules, positions, your questions, your update, terms and style, about {rest:,} tokens"])
+
+
 def import_note(
     path: Path | None, out: Path, *, call: str | None = None, session_id: str | None = None, from_session: str | None = None,
     lang: str | None = None, voice_path: Path | None = None, whole_pack: bool = False, now: datetime | None = None,
-    ask: Callable[[], str] | None = None,
+    ask: Callable[[], str] | None = None, leave_out: list[str] | None = None,
+    ask_leave_out: Callable[[int, list[TopicSize]], list[str]] | None = None,
 ) -> Imported:
     """Build a session folder from a note, or build a prepared session again (`from_session`: its name under `out`, with its own
     note unless `path` gives another). Everything is decided before the first write, so an error leaves nothing behind.
 
     The call type comes from `call`, else the note, else the session's own `call.json`, else the last session of the same series, else
-    `ask()`. Without any of them the import stops. `whole_pack` leaves the token limit out (for measurements)."""
+    `ask()`. Without any of them the import stops.
+
+    `pack.md` holds the whole note. Nothing is cut from it that he did not name: when the note is longer than PACK_CAP, the topics to leave
+    out come from `leave_out`, else from the last import of this session, else from `ask_leave_out(tokens, topics)`, whose empty answer
+    keeps everything. Without an answer the import stops. `whole_pack` keeps everything without asking."""
     from .note import (CALL_TYPES, bank_records, check_note, fact_records, read_note, render_note_pack, report_lines, session_name,
-                       term_records)
+                       term_records, topic_sizes, without_topics)
 
     out = Path(out).expanduser()
     now = now or datetime.now(timezone.utc)
@@ -551,39 +574,73 @@ def import_note(
                         f"--call {'|'.join(CALL_TYPES)}")
 
     voice = load_voice(voice_path)
-    pack = render_note_pack(note, None if whole_pack else TOKEN_CAP, voice)
+    sizes = topic_sizes(note)
+
+    def without(names: list[str]) -> tuple[Note, NotePack]:
+        kept = without_topics(note, names)
+        return kept, render_note_pack(kept, None, voice)
+
+    names = list(leave_out or [])
+    kept, pack = without(names)
+    if leave_out is None and not whole_pack and pack.tokens > PACK_CAP:
+        before = old_meta.get(LEFT_OUT_KEY)
+        names = [s.name for s in sizes if isinstance(before, list) and s.name in before]
+        kept, pack = without(names)
+    while not whole_pack and pack.tokens > PACK_CAP:
+        if ask_leave_out is None:
+            raise PrepError(f"{too_long(pack.tokens, topic_sizes(kept))}\nNothing was written. Import it again with --leave-out \"TOPIC\" "
+                            "(repeat it for more topics), or with --whole-pack to keep everything")
+        more = ask_leave_out(pack.tokens, topic_sizes(kept))
+        if not more:
+            break
+        names += more
+        kept, pack = without(names)
+    still = {s.name for s in topic_sizes(kept)}
+    left_out = [s for s in sizes if s.name not in still]
+    classic = render_note_pack(kept, CLASSIC_CAP, voice)
     problems = check_note(note)
     bank, facts, terms = bank_records(note), fact_records(note), term_records(note)
     warnings = [f"L{p.line}: {p.text}" for p in note.problems] + list(note.nudges.warnings)
-    if pack.left_out:
-        warnings.append(f"the pack limit of {TOKEN_CAP} tokens: {len(pack.entries_out)} answers are not in the pack and "
-                        f"{len(pack.left_out) - len(pack.entries_out)} other parts are shortened or left out (listed in review.md)")
-    if not whole_pack and pack.tokens > TOKEN_CAP:
-        warnings.append(f"the pack has about {pack.tokens} tokens, more than {TOKEN_CAP}: facts, rules, positions, your questions and your update "
-                        "are never cut")
+    if pack.tokens > PACK_CAP:
+        warnings.append(f"the pack has about {pack.tokens} tokens, more than the {PACK_CAP} that were tried: you kept everything")
+    if classic.left_out:
+        warnings.append(f"the pack for Classic answers holds {CLASSIC_CAP} tokens: {len(classic.entries_out)} answers are not in it and "
+                        f"{len(classic.left_out) - len(classic.entries_out)} other parts are shortened or left out (listed in review.md)")
+    if classic.tokens > CLASSIC_CAP:
+        warnings.append(f"the pack for Classic answers has about {classic.tokens} tokens, more than {CLASSIC_CAP}: facts, rules, positions, "
+                        "your questions and your update are never cut")
     meta = {
         "session_id": sid, "created_at": now.isoformat(timespec="seconds"), "prep_note": old_meta.get("prep_note", str(path)) if own_note else str(path),
         "prep_note_file_sha256": file_sha,
         "repos": [], "languages": [note.language], "prep_model": None, "prep_usage": Usage().as_dict(), "prep_spend_usd": 0, "budget_usd": 0,
         "sections": [], "dropped_unsourced_points": 0, "warnings": warnings, "pack_format": PACK_FORMAT,
+        **({LEFT_OUT_KEY: [s.name for s in left_out]} if left_out else {}),
         "stats": {
             "bank_entries": len(bank), "facts": len(note.facts), "conflicts": 0, "glossary_terms": len(terms), "snippets": 0,
-            "pack_tokens": pack.tokens, "pack_tokens_estimated": True, "pack_cap": None if whole_pack else TOKEN_CAP,
-            "pack_trimmed": {"bank": len(pack.entries_out), "bank_ids": pack.entries_out}, "do_not_say": len(note.never_say),
+            "pack_tokens": pack.tokens, "pack_tokens_estimated": True, "pack_cap": PACK_CAP,
+            "pack_trimmed": _trimmed(note, pack), "do_not_say": len(note.never_say),
+            "classic_tokens": classic.tokens, "classic_cap": CLASSIC_CAP, "classic_trimmed": _trimmed(note, classic),
             "question_blocks": note.q_blocks, "prep_note_sha256": sha256_text(text),
             **({"voice_sha256": sha256_text(voice)} if voice is not None else {}),
             **({"nudges": len(note.nudges.records)} if note.nudges.lines else {}),
         },
     }
     review = render_review(meta, bank, facts, terms, [], [], warnings, nudges=note.nudges.records, check=report_lines(note, problems),
-                           left_out=pack.left_out)
-    files = _session_files(meta, bank, facts, terms, [], pack.text, review)
+                           left_out=[f"L{s.line}: the topic \"{s.name}\" with {s.answers} answers is left out, as you chose" for s in left_out],
+                           shortened=classic.left_out)
+    files = _session_files(meta, bank, facts, terms, [], pack.text, classic.text, review)
     files[NOTE_FILE] = text
     files[CALL_FILE] = _json({**directives, "call_type": call_type})
     if note.nudges.records:
         files[NUDGES_FILE] = render_jsonl(note.nudges.records)
     _write_import(final, files)
-    return Imported(final, note, pack, problems, call_type, call_from)
+    return Imported(final, note, pack, classic, left_out, problems, call_type, call_from)
+
+
+def _trimmed(note: Note, pack: NotePack) -> dict:
+    """The answers of the note that a pack does not hold."""
+    ids = [e.id for e in note.entries if f"[{e.id}] Q: " not in pack.text]
+    return {"bank": len(ids), "bank_ids": ids}
 
 
 def _write_import(final: Path, files: dict[str, str]) -> None:

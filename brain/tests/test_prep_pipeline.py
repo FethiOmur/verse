@@ -8,7 +8,7 @@ import pytest
 
 from verse_brain.prep import build
 from verse_brain.prep.model import ModelOutput, Usage
-from verse_brain.prep.pack import TOKEN_CAP, fit_pack
+from verse_brain.prep.pack import CLASSIC_CAP, PACK_CAP, fit_pack
 from verse_brain.prep.pipeline import GEN_EFFORT
 from verse_brain.prep.vault import VaultRecord
 from test_prep_git import make_repo
@@ -16,7 +16,8 @@ from test_prep_git import make_repo
 FIX = Path(__file__).parent / "fixtures" / "prep"
 NOTE = FIX / "prep_note.md"
 NOW = datetime(2026, 10, 14, 9, 0, 0, tzinfo=timezone.utc)
-CONTRACT_FILES = {"meta.json", "bank.jsonl", "facts.jsonl", "glossary.jsonl", "snippets.jsonl", "pack.md", "review.md"}
+CONTRACT_FILES = {"meta.json", "bank.jsonl", "facts.jsonl", "glossary.jsonl", "snippets.jsonl", "pack.md", "pack-classic.md",
+                  "review.md"}
 
 
 class FakeModel:
@@ -169,8 +170,16 @@ def test_pack_cap():
     assert "[b001]" in text and f"[b{20:03d}]" not in text
 
 
-def test_default_cap_is_12k_tokens():
-    assert TOKEN_CAP == 12_000
+def test_a_model_built_session_has_the_whole_pack_and_a_short_one(tmp_path, monkeypatch):
+    import verse_brain.prep.pipeline as P
+
+    assert (PACK_CAP, CLASSIC_CAP) == (46_000, 12_000)
+    monkeypatch.setattr(P, "CLASSIC_CAP", 150)              # the fixture pack is ~330 tokens
+    session, _, _ = _build(tmp_path)
+    whole, short = ((session / n).read_text(encoding="utf-8") for n in ("pack.md", "pack-classic.md"))
+    st = json.loads((session / "meta.json").read_text(encoding="utf-8"))["stats"]
+    assert st["pack_trimmed"]["bank"] == 0 and st["classic_trimmed"]["bank"] > 0 and st["classic_tokens"] < st["pack_tokens"]
+    assert all(f"[{i}]" in whole and f"[{i}]" not in short for i in st["classic_trimmed"]["bank_ids"])
 
 
 def test_no_secrets(tmp_path, monkeypatch, capsys):

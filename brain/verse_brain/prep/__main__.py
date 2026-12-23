@@ -1,14 +1,16 @@
 """Import a prepared note, no model, about a second (the normal way; the format is in docs/note-format.md):
-  python -m verse_brain.prep import NOTE.md [--call interview|work|private] [--session-id NAME] [--check] [--whole-pack]
+  python -m verse_brain.prep import NOTE.md [--call interview|work|private] [--session-id NAME] [--check] [--leave-out TOPIC]
   python -m verse_brain.prep import --from-session NAME      a prepared session again, from its own note.md
-prints what the 12k pack had to leave out and which lines are hard to say. --check only prints that and writes nothing.
+writes the whole note into the live pack (pack.md) and a 12k version for Classic answers (pack-classic.md), and prints which lines are
+hard to say. A note above about 46k tokens is never cut by itself: it asks which topics to leave out, or takes them from --leave-out.
+--check only prints and writes nothing.
 --prep-note does the same when at least 80 % of the note's "### Q:" blocks can be read; --rewrite forces the model route below.
 
 CLI: python -m verse_brain.prep --prep-note PATH --repo PATH [--repo PATH...] --lang en[,it,tr] --out DIR
 
 A note over ~20000 chars (or a bank over 40 questions on a note over 8000 chars) is split at its `---` rules and `#`/`##`
 headings into sections of 12-18k chars; the note header goes into every section call, each section gets a share of
---max-questions, the results are merged and one pack.md is built. --budget-usd caps the total of all section calls (no new
+--max-questions, the results are merged and one pack.md (with its pack-classic.md) is built. --budget-usd caps the total of all section calls (no new
 section starts when its projected cost would pass it); meta.json "sections" has the usage and cost of every section.
 Notes up to 250000 chars are accepted. See prep/sections.py and prep/pipeline.py.
 
@@ -73,8 +75,9 @@ from pathlib import Path
 from .event import EventError, FakeEventModel, event_to_prep_note, load_event
 from .keychain import KeychainError, read_api_key, redact
 from .model import PRICES, PrepError, Usage, spend_usd
-from .note import CALL_TYPES, IMPORT_SHARE, check_note, read_note, report_lines
-from .pipeline import build, import_note, session_note
+from .note import CALL_TYPES, IMPORT_SHARE, TopicSize, check_note, read_note, render_note_pack, report_lines, topic_sizes
+from .pack import PACK_CAP
+from .pipeline import CLASSIC_FILE, PACK_FILE, build, import_note, session_note, too_long
 from .sim import DIFFICULTIES, INTERVIEW_TYPES, FakeSimModel, build_sim, build_sim_from_session
 from .sim_persona import build_persona
 from .vault import DEFAULT_VAULT, make_vault
@@ -130,7 +133,9 @@ def _import_main(argv: list[str]) -> int:
     ap.add_argument("--from-session", metavar="NAME", help="import this prepared session again, from its own note unless NOTE.md is given")
     ap.add_argument("--check", action="store_true", help="only print what is hard to say or could not be read; write nothing")
     ap.add_argument("--lang", choices=("en", "it", "tr"), help="overrides the note's `Language:`")
-    ap.add_argument("--whole-pack", action="store_true", help="no token limit for pack.md (for measurements, not for a call)")
+    ap.add_argument("--leave-out", action="append", metavar="TOPIC", help="a `##` topic of the note that the live model does not get "
+                    "(repeatable); the note and the answer list keep it")
+    ap.add_argument("--whole-pack", action="store_true", help="keep the whole note also when it is longer than the size that was tried")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help="sessions root; a <session-id> folder is created in it")
     _voice_profile_arg(ap)
     ap.add_argument("--no-voice", action="store_true", help="build the pack without the voice profile")
@@ -139,6 +144,8 @@ def _import_main(argv: list[str]) -> int:
         ap.error("give NOTE.md or --from-session NAME")
     if a.session_id is not None and a.from_session is not None:
         ap.error("--session-id and --from-session are mutually exclusive")
+    if a.leave_out and a.whole_pack:
+        ap.error("--leave-out and --whole-pack are mutually exclusive")
     if not a.check:
         return _run_import(a)
     try:
@@ -146,6 +153,8 @@ def _import_main(argv: list[str]) -> int:
     except PrepError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+    if (tokens := render_note_pack(note).tokens) > PACK_CAP:
+        print(too_long(tokens, topic_sizes(note)))
     print("\n".join([*report_lines(note, check_note(note)), *(f"warning: {w}" for w in note.nudges.warnings)]))
     return 0
 
@@ -154,26 +163,35 @@ def _ask_call_type() -> str:
     return input(f"What kind of call is this ({', '.join(CALL_TYPES)})? ")
 
 
+def _ask_leave_out(tokens: int, topics: list[TopicSize]) -> list[str]:
+    """The topics he names by number; none keeps everything. A wrong number asks again."""
+    print(too_long(tokens, topics))
+    while True:
+        picked = input("Leave out which topics? Their numbers, or Enter to keep everything: ").replace(",", " ").split()
+        if all(p.isdecimal() and 1 <= int(p) <= len(topics) for p in picked):
+            return [topics[int(p) - 1].name for p in picked]
+
+
 def _run_import(a: argparse.Namespace) -> int:
+    terminal = sys.stdin.isatty()
     try:
         r = import_note(a.note, a.out, call=a.call, session_id=a.session_id, from_session=a.from_session, lang=a.lang,
-                        voice_path=_resolve_voice(a), whole_pack=a.whole_pack, ask=_ask_call_type if sys.stdin.isatty() else None)
+                        voice_path=_resolve_voice(a), whole_pack=a.whole_pack, leave_out=a.leave_out,
+                        ask=_ask_call_type if terminal else None, ask_leave_out=_ask_leave_out if terminal else None)
     except (PrepError, OSError, EOFError) as e:
         print(f"error: {e or 'no answer'}", file=sys.stderr)
         return 1
-    n, p = r.note, r.pack
+    n, p, c = r.note, r.pack, r.classic
     print(f"session: {r.folder}")
     print(f"call type: {r.call_type} ({r.call_from}) | language: {n.language}")
     print(f"answers {len(n.entries)} of {n.q_blocks} question blocks | facts {len(n.facts)} | rules {len(n.never_say)} | terms {len(n.terms)} | "
           f"nudges {len(n.nudges.records)}")
-    print(f"pack: about {p.tokens} tokens, no model, $0")
-    if p.left_out:
-        print(f"the live pack is limited to 12k tokens: {len(p.entries_out)} answers are not in it, {len(p.left_out) - len(p.entries_out)} "
+    print(f"pack: about {p.tokens} tokens, {'without the topics below' if r.left_out else 'the whole note'}, no model, $0")
+    for s in r.left_out:
+        print(f"  left out, as you chose: {s.name} ({s.answers} answers)")
+    if c.left_out:
+        print(f"Classic answers read a 12k version: {len(c.entries_out)} answers are not in it, {len(c.left_out) - len(c.entries_out)} "
               "other parts are shortened or left out (all listed in review.md)")
-        gone = set(p.entries_out)
-        for e in n.entries:
-            if e.id in gone:
-                print(f"  not in the pack: L{e.line} {e.question}")
     for w in n.nudges.warnings:
         print(f"warning: {w}")
     lines = report_lines(n, r.problems)
@@ -270,7 +288,7 @@ def _main(argv: list[str]) -> int:
         if a.repo:
             print("note: --repo is not used, the note is imported as it is (--rewrite lets the model work on it)", file=sys.stderr)
         return _run_import(argparse.Namespace(note=a.prep_note, out=a.out, call=a.call, session_id=None, from_session=None,
-                                              lang=langs[0] if a.lang and langs else None, whole_pack=False,
+                                              lang=langs[0] if a.lang and langs else None, whole_pack=False, leave_out=None,
                                               voice_profile=a.voice_profile, no_voice=a.no_voice))
     vault = None if (a.no_vault or a.fake) else make_vault(a.vault, audience=a.vault_audience)
     key = None
@@ -314,6 +332,7 @@ def _main(argv: list[str]) -> int:
           f"(unsupported quote {st.get('points_dropped_unsupported_quote', 0)}, "
           f"unsupported number {st.get('points_dropped_unsupported_number', 0)})")
     print(f"pack tokens: {st['pack_tokens']} / cap {st['pack_cap']} (trimmed {st['pack_trimmed']})")
+    print(f"for Classic answers: {st['classic_tokens']} / cap {st['classic_cap']} (trimmed {st['classic_trimmed']})")
     u = meta["prep_usage"]
     print(f"usage: in {u['input']} out {u['output']} cache_read {u['cache_read']} cache_write {u['cache_write']}")
     print(f"spend: ${meta['prep_spend_usd']:.4f} of ${meta.get('budget_usd', a.budget_usd):.2f} budget")
@@ -384,7 +403,7 @@ def _voice_main(argv: list[str]) -> int:
     ap.add_argument("--source", type=Path, help="the document to distil (the user's own words: profile, CV, notes)")
     _voice_profile_arg(ap)
     ap.add_argument("--apply", type=Path, action="append", default=[], metavar="SESSION_DIR",
-                    help="rewrite the voice section of this session's pack.md / sim_pack.md (repeatable)")
+                    help="rewrite the voice section of this session's packs (repeatable)")
     ap.add_argument("--fake", action="store_true", help="offline: a fixed fictional profile, no network, no key, no spend")
     ap.add_argument("--budget-usd", type=float, default=2.0, help="hard cap used to size max_tokens")
     a = ap.parse_args(argv)
@@ -437,7 +456,7 @@ def _apply_voice(session: Path, profile: Path) -> str:
     if voice is None:
         raise PrepError(f"no voice profile at {profile}: run `voice --source FILE` first")
     done: list[str] = []
-    for name, kind in (("pack.md", "meeting"), ("sim_pack.md", "sim")):
+    for name, kind in ((PACK_FILE, "meeting"), (CLASSIC_FILE, "meeting"), ("sim_pack.md", "sim")):
         f = session / name
         if not f.is_file():
             continue

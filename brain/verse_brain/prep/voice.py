@@ -16,10 +16,9 @@ The pipeline (`pack.py`, `sim_pack.py`) appends the block, headed STYLE GUIDE, a
 given. Rules about facts stay in the runtime prompts; the voice block carries only the personal style. Same profile
 text gives a byte-identical section: nothing per-run (path, time, hash) is ever rendered into it.
 
-Meeting packs (RC2 b) get the style rules without anything a model could copy as a fact: the style examples (complete
-first-person answers, so claims) are left out, and an opener, framing or position bullet that holds a digit, a name
-or a word of one of the pack's DO NOT SAY rules is dropped, and so is an opener that hedges or defers ("I'm not sure, I'd
-check it first", "That depends on ..."): the fast tier copied such lines into its SAY line. voice.md itself is not changed.
+Meeting packs get the style rules without anything a model could copy: the opener phrases and the style examples are left out
+(`STOCK`: the live model repeated them on unrelated questions), and a framing or position bullet that holds a digit, a
+name or a word of one of the pack's DO NOT SAY rules is dropped. voice.md itself is not changed.
 """
 
 from __future__ import annotations
@@ -266,7 +265,8 @@ def load_voice(path: Path | str | None) -> str | None:
 DO_NOT_SAY_HEADING = "## DO NOT SAY"
 UNCONFIRMED_LABEL = "unconfirmed: "
 FRAMING = "How projects and numbers are framed"
-_FACT_CHECKED = (OPENERS, FRAMING, POSITIONS)  # bullets a model could repeat as content: no digits, names, rule words
+STOCK = (OPENERS, SAMPLES)               # ready-made sentences: a meeting pack never carries them
+_FACT_CHECKED = (FRAMING, POSITIONS)     # bullets a model could repeat as content: no digits, names, rule words
 _RULE_WORD = re.compile(r"[a-z]+")
 _RULE_STOP = frozenset({
     "never", "mention", "mentions", "propose", "other", "others", "about", "their", "there", "these", "those", "which",
@@ -309,7 +309,8 @@ def _copyable(bullet: str, terms: frozenset[str]) -> bool:
 
 
 # An opener that hedges or defers ("I'm not sure about that, I'd check it first.", "That depends on ...", "I'll confirm it in
-# writing"): the fast tier copies such a line into the SAY line even when the pack has the answer, so meeting packs carry none.
+# writing"): the fast tier copies such a line into the SAY line even when the pack has the answer. Only packs written before the openers
+# left the style guide still hold some (`without_deferral_openers`).
 _DEFERRAL = re.compile(
     r"\b(?:not sure|unsure|depends|i'?d (?:need to |have to |want to )?check|check (?:it |that |this )?first|let me check|"
     r"double[- ]check|get back to you|come back to you|confirm|in writing|(?:don'?t|do not) know|find out)\b",
@@ -321,27 +322,39 @@ def is_deferral(bullet: str) -> bool:
     return bool(_DEFERRAL.search(bullet.replace("’", "'")))
 
 
+def _section_name(line: str) -> str | None:
+    """The section of the profile that a `###` heading line opens; None for any other line."""
+    m = _HEADING.match(line.strip())
+    return next((s for s in SECTIONS if m and s.casefold() == m.group(1).strip().casefold()), None)
+
+
+def without_stock_phrases(style: str) -> str:
+    """A style guide (the profile, or the section of a pack) without its opener phrases and example answers. Each of the two goes with
+    its heading, up to the next heading of any size; the rest is unchanged."""
+    out: list[str] = []
+    skip = False
+    for ln in style.split("\n"):
+        if ln.lstrip().startswith("#"):
+            skip = _section_name(ln) in STOCK
+        if not skip:
+            out.append(ln)
+    return "\n".join(out)
+
+
 def meeting_body(voice: str, terms: frozenset[str] = frozenset()) -> str:
-    """The profile as the meeting pack carries it: no style examples; opener, framing and position bullets with a
-    digit, a name or a DO NOT SAY word are dropped, and so are openers that hedge or defer (`is_deferral`); under an unknown
-    heading only DO NOT SAY words drop a line. A section left without bullets loses its heading. Pure function of
-    (voice, terms)."""
+    """The profile as the meeting pack carries it: no openers and no style examples; framing and position bullets with a
+    digit, a name or a DO NOT SAY word are dropped; under an unknown heading only DO NOT SAY words drop a line. A section left
+    without bullets loses its heading. Pure function of (voice, terms)."""
     blocks: list[tuple[str | None, str | None, list[str]]] = [(None, None, [])]  # (heading line, section, lines)
-    for ln in voice.strip().splitlines():
-        m = _HEADING.match(ln.strip())
-        if m:
-            name = next((s for s in SECTIONS if s.casefold() == m.group(1).strip().casefold()), None)
-            blocks.append((ln, name, []))
+    for ln in without_stock_phrases(voice).strip().splitlines():
+        if _HEADING.match(ln.strip()):
+            blocks.append((ln, _section_name(ln), []))
         elif ln.strip():
             blocks[-1][2].append(ln)
     out: list[str] = []
     for head, name, lines in blocks:
-        if name == SAMPLES:
-            continue
         if name in _FACT_CHECKED:
             lines = [ln for ln in lines if not _copyable(ln, terms)]
-            if name == OPENERS:
-                lines = [ln for ln in lines if not is_deferral(ln)]
         elif name is None:
             lines = [ln for ln in lines if not set(_RULE_WORD.findall(ln.lower())) & terms]
         if head is None:
@@ -386,7 +399,7 @@ def strip_voice(pack: str) -> str:
 
 def without_deferral_openers(pack: str) -> str:
     """A rendered pack with the hedging or deferring bullets (`is_deferral`) taken out of its STYLE GUIDE's "Openers and
-    phrasings" list. Packs written before `meeting_body` dropped them still carry them; the runtime applies this to every
+    phrasings" list. Packs written before that list left the style guide still carry them; the runtime applies this to every
     request of a call, so the result is a pure function of the pack (same pack, same bytes). Returns `pack` itself when
     nothing is dropped."""
     if VOICE_HEADING not in pack:

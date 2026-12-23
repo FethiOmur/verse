@@ -28,7 +28,10 @@ from typing import Awaitable, Callable
 from .conflicts import conflict_phrase
 from .voice import DO_NOT_SAY_HEADING, UNCONFIRMED_LABEL, with_voice
 
-TOKEN_CAP = 12_000
+# `pack.md` is the whole note. The limit is the largest pack that was tried in a replayed call and answered better than the short one.
+PACK_CAP = 46_000
+# `pack-classic.md` is the short pack that the two-model route ("Classic answers") was tuned with.
+CLASSIC_CAP = 12_000
 SAFETY = 0.97  # trim to 97 % of the cap so a re-count by another tokenizer path still fits
 HEADING_MATCH = 0.6  # word overlap (Jaccard) above which a bank question is the "### Q" heading it came from
 
@@ -163,7 +166,7 @@ def _shrunk(b: dict) -> dict:
 
 async def fit_pack(
     facts: list[dict], glossary: list[dict], bank: list[dict], snippets: list[dict],
-    count: Counter, cap: int = TOKEN_CAP, voice: str | None = None, do_not_say: list[dict] | None = None,
+    count: Counter, cap: int = PACK_CAP, voice: str | None = None, do_not_say: list[dict] | None = None,
     first: set[str] | None = None, positions: list[dict] | None = None,
 ) -> tuple[str, int, dict]:
     """Render the pack and trim it to `cap` tokens. Cut order: lowest-priority snippets first (priority = number of

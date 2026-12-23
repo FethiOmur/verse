@@ -115,7 +115,7 @@ def test_fit_pack_shrinks_to_opener_plus_one_point_before_dropping():
 def test_pipeline_lists_left_out_ids_in_review_meta_and_printed_warnings(tmp_path, monkeypatch):
     import verse_brain.prep.pipeline as P
 
-    monkeypatch.setattr(P, "TOKEN_CAP", 150)  # the fixture pack is ~330 tokens: bank entries are left out
+    monkeypatch.setattr(P, "PACK_CAP", 150)  # the fixture pack is ~330 tokens: bank entries are left out
     session = build(P.Path(__file__).parent / "fixtures" / "prep" / "prep_note.md", [], ["en", "it"], tmp_path / "o",
                     max_questions=80, model=FakeModel(), vault=FakeVault(), now=NOW)
     meta = json.loads((session / "meta.json").read_text(encoding="utf-8"))
@@ -123,7 +123,7 @@ def test_pipeline_lists_left_out_ids_in_review_meta_and_printed_warnings(tmp_pat
     assert ids and meta["stats"]["pack_trimmed"]["bank"] == len(ids)
     pack = (session / "pack.md").read_text(encoding="utf-8")
     assert not set(ids) & _bank_ids(pack)
-    warning = next(w for w in meta["warnings"] if "not in the cached pack" in w)
+    warning = next(w for w in meta["warnings"] if "not in the cached pack pack.md" in w)
     assert all(i in warning for i in ids)
     assert warning in (session / "review.md").read_text(encoding="utf-8")
 
@@ -215,9 +215,10 @@ def test_style_guide_in_the_pack_carries_no_copyable_facts():
     assert "### Style examples" not in body and "rerun it every night" not in body  # example answers are claims
     assert "snapshot" not in body.lower()  # nothing the prep note forbids
     assert "Brightwater" not in body  # no names
-    assert "3 numbers" not in body  # no numbers in openers, framing or positions
+    assert "3 numbers" not in body  # no numbers in framing or positions
+    assert "### Openers" not in body and "a good example is" not in body  # ready-made phrases ended up on unrelated cards
     # the style rules themselves survive
-    for kept in ("Calm and plain-spoken.", "8 to 14 words", "\"Sure, a good example is ...\"", "100% reliable",
+    for kept in ("Calm and plain-spoken.", "8 to 14 words", "100% reliable",
                  "Small tools beat big platforms.", "Result first"):
         assert kept in body
     # same input, same bytes; the voice section is still the last one and strip_voice still removes it

@@ -70,7 +70,7 @@ def test_from_event_fake_creates_session_with_pack(tmp_path, capsys):
     sessions = [p for p in out.iterdir() if not p.name.startswith(".")]
     assert len(sessions) == 1
     s = sessions[0]
-    assert {p.name for p in s.iterdir()} == {"meta.json", "bank.jsonl", "facts.jsonl", "glossary.jsonl", "snippets.jsonl", "pack.md", "review.md"}
+    assert {p.name for p in s.iterdir()} == {"meta.json", "bank.jsonl", "facts.jsonl", "glossary.jsonl", "snippets.jsonl", "pack.md", "pack-classic.md", "review.md"}
     pack = (s / "pack.md").read_text(encoding="utf-8")
     assert pack.strip()
     assert "Lantern invoice pipeline" in pack

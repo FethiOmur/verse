@@ -15,9 +15,10 @@ import pytest
 
 from verse_brain.memory.index import session_key
 from verse_brain.persona import __main__ as cli
-from verse_brain.persona.compile import COMPILED_MARKER, compile_async, import_general_core
+from verse_brain.persona.compile import COMPILED_MARKER, compile_async, import_general_core, voice_block
 from verse_brain.persona.runtime import PersonaRunError, PersonaRuntime, update_session
 from verse_brain.persona.store import PERSONA_MD, PersonaGuardError, PersonaStore
+from verse_brain.prep.voice import MEETING_HEADER
 from verse_brain.runtime.ask import FakeAskClient, words_script
 from verse_brain.runtime.protocol import ListEmitter
 
@@ -215,6 +216,14 @@ def test_import_and_compile_one_mechanism(env):
     run(compile_async(s, out))
     pack2 = (out / "pack.md").read_text()
     assert "110,000" in (out / "facts.jsonl").read_text() and "95,000" not in pack2
+
+
+def test_the_persona_style_guide_has_no_ready_made_sentences():
+    old = "## STYLE GUIDE (an earlier header. The examples show style only)\n### Tone\n- Calm.\n\n### Openers and phrasings\n- \"Sure, ...\"\n\n### Style examples\n- I built it."
+    block = voice_block(old, ["I start with the result."])
+    assert block == f"{MEETING_HEADER}\n### Tone\n- Calm.\n\nLearned from my calls:\n- I start with the result."
+    assert voice_block(block, []) == block and voice_block("- Short.", []) == f"{MEETING_HEADER}\n- Short."
+    assert voice_block(old.partition("\n")[0], []) == "" == voice_block("", [])
 
 
 def test_compile_refuses_foreign_folders_and_an_empty_persona(env):

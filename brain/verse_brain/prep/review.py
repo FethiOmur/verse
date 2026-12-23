@@ -38,9 +38,11 @@ def _conflict_section(conflicts: list[Conflict]) -> list[str]:
 
 def render_review(meta: dict, bank: list[dict], facts: list[dict], glossary: list[dict], snippets: list[dict],
                   dropped: list[Dropped], warnings: list[str], conflicts: list[Conflict] | None = None,
-                  nudges: list[dict] | None = None, check: list[str] | None = None, left_out: list[str] | None = None) -> str:
+                  nudges: list[dict] | None = None, check: list[str] | None = None, left_out: list[str] | None = None,
+                  shortened: list[str] | None = None) -> str:
     """`nudges`: the compiled live nudges (prep/nudges.py); None or empty leaves the text exactly as before. `check` (given for a note
-    imported without a model, prep/note.py) and `left_out`: the lines of the speakable check and what the pack limit cut."""
+    imported without a model, prep/note.py), `left_out` and `shortened`: the lines of the speakable check, the topics he left out of the live
+    pack, and what the limit of the short pack cut."""
     st = meta["stats"]
     L: list[str] = []
     L.append(f"# Verse prep review: {meta['session_id']}")
@@ -67,6 +69,8 @@ def render_review(meta: dict, bank: list[dict], facts: list[dict], glossary: lis
         L += ["", "## Not in the live pack, or shortened there", "", *(f"- {x}" for x in left_out)]
     if check:
         L += ["", "## Can he say it?", "", *(f"- {x}" for x in check)]
+    if shortened:
+        L += ["", "## Shortened for Classic answers only", "", *(f"- {x}" for x in shortened)]
     L.append("")
     if check is None:
         L.append("Edit `bank.jsonl` (or tell Verse what is wrong) before the call. Each point below shows the line it was "

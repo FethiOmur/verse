@@ -191,12 +191,12 @@ def test_is_deferral_tells_hedges_from_openers():
         assert not V.is_deferral(line), line
 
 
-def test_new_packs_and_the_about_block_carry_no_hedging_openers():
+def test_new_packs_and_the_about_block_carry_no_openers():
     pack = _new_pack(voice=DEFER_PROFILE)
     style = pack[pack.index(V.VOICE_HEADING):]
-    assert not any(d in style for d in DEFERRALS) and all(k in style for k in KEPT_OPENERS)
+    assert not any(x in style for x in (*DEFERRALS, *KEPT_OPENERS, "Options only")) and "Calm and plain-spoken" in style
     about = render_about_block("## WHO I AM\n- [m101] kiosk builder", DEFER_PROFILE)
-    assert not any(d in about for d in DEFERRALS) and all(k in about for k in KEPT_OPENERS)
+    assert not any(x in about for x in (*DEFERRALS, *KEPT_OPENERS, "Options only")) and "Calm and plain-spoken" in about
     # the voice profile itself is not changed, and the sim pack (coach) keeps it as is
     assert all(d in V.render_voice_section(DEFER_PROFILE, "sim") for d in DEFERRALS)
 
