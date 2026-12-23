@@ -9228,6 +9228,22 @@
         }
       }
     },
+    "Not prepared yet.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non ancora preparata."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Henüz hazırlanmadı."
+          }
+        }
+      }
+    },
     "Not prepared yet. You can start without it.": {
       "localizations": {
         "it": {

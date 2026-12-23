@@ -42,7 +42,11 @@ struct TodayCall: Equatable {
         let picker = c.pickerModel(), start = c.startPreview(now: now).session
         let chosen = c.selector.manualSession(now: now)
         guard let event = c.selector.target else {
-            guard let chosen else { return TodayCall(kind: hasSessions || !c.sessions.isEmpty ? .nothing : .firstStart) }
+            guard let chosen else {
+                // A meeting that ended a few minutes ago still owns Start.
+                let other = start.map { L10n.tr("Start now uses \(label(of: $0, picker)).") }
+                return TodayCall(kind: hasSessions || !c.sessions.isEmpty ? .nothing : .firstStart, startNote: other)
+            }
             return TodayCall(kind: .prepared, title: label(of: chosen, picker), session: chosen, type: c.knownCallType(of: chosen))
         }
         var call = TodayCall(kind: .notPrepared, title: event.title, when: when(event, now: now), event: event)
@@ -62,6 +66,8 @@ struct TodayCall: Equatable {
         } else {
             call.leadsWithPrepare = !imminent
         }
+        // Another meeting near now is prepared, and Start takes that one.
+        if call.kind != .prepared, let start { call.startNote = L10n.tr("Start now uses \(label(of: start, picker)).") }
         return call
     }
 
@@ -82,7 +88,9 @@ struct TodayCall: Equatable {
             guard let answers, answers > 0 else { return L10n.tr("Prepared.") }
             return answers == 1 ? L10n.tr("Prepared, with one answer.") : L10n.tr("Prepared, with \(answers) answers.")
         case .preparing: return L10n.tr("Verse is preparing it now. You can go on with something else.")
+        case .notPrepared where startNote != nil: return L10n.tr("Not prepared yet.")
         case .notPrepared: return L10n.tr("Not prepared yet. You can start without it.")
+        case .nothing where startNote != nil: return startNote ?? ""
         case .nothing: return L10n.tr("Start works at any time, also without a preparation.")
         case .firstStart: return L10n.tr("Paste an invitation or a conversation, and Verse prepares your answers. In a call they show at the top of the screen.")
         case .running, .stopping: return ""
@@ -274,7 +282,7 @@ struct TodayPage: View {
                 .padding(.top, call.kind == .nothing || call.kind == .firstStart ? 0 : 6)
             sentence(call).padding(.top, 6)
             AskFlow(space: VT.Space.s, lineSpacing: VT.Space.s, uniformSpace: true) { actions(call) }.padding(.top, VT.Space.l)
-            if let note = call.startNote {
+            if let note = call.startNote, call.kind != .nothing {
                 Text(verbatim: note).font(VT.Font.callout).foregroundStyle(ink.tertiary).fixedSize(horizontal: false, vertical: true)
                     .padding(.top, VT.Space.m)
             }

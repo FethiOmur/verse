@@ -86,6 +86,27 @@ final class TodayPageTests: XCTestCase {
         XCTAssertFalse(near.leadsWithPrepare, "Start is the lime action now")
     }
 
+    /// Start takes the first prepared meeting around now, also when the card is about another one: the card must name it.
+    func testTheCardNamesTheOtherMeetingThatStartWouldUse() throws {
+        let later = try controller(sessions: ["harbor-review"], events: [event("b", inMinutes: 10, title: "Ledger talk"), event("a", inMinutes: 45)],
+                                   links: ["a": "harbor-review"])
+        let justOver = try controller(sessions: ["harbor-review"], events: [event("a", inMinutes: -35), event("b", inMinutes: 20, title: "Ledger talk")],
+                                      links: ["a": "harbor-review"])
+        for c in [later, justOver] {
+            let call = card(c)
+            XCTAssertEqual(c.startPreview(now: now).session, "harbor-review")
+            XCTAssertEqual(call.title, "Ledger talk")
+            XCTAssertEqual(call.kind, .notPrepared)
+            XCTAssertTrue(try XCTUnwrap(call.startNote).contains("Start now uses"))
+            XCTAssertFalse(call.sentence(answers: nil).contains("start without"))
+        }
+        let nothing = try controller(sessions: ["harbor-review"], events: [event("a", inMinutes: -35)], links: ["a": "harbor-review"])
+        let call = card(nothing)
+        XCTAssertEqual(nothing.startPreview(now: now).session, "harbor-review")
+        XCTAssertEqual(call.kind, .nothing)
+        XCTAssertTrue(call.sentence(answers: nil).contains("Start now uses"))
+    }
+
     func testAMeetingThatIsBeingPreparedSaysSo() async throws {
         let c = try controller(events: [event("e1", inMinutes: 150)])
         c.eventPrepare = { _, _ in

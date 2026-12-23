@@ -69,7 +69,7 @@ KNOWN_EVENTS = {
     "point_dropped", "room_gate", "room_text", "card_now", "card_mark", "regenerate", "lang_dominant", "route", "history",
     "follow_state", "follow_embed_state", "follow_diverged", "call_dropped",
     "nudge_gate", "nudge_judge", "nudge_fire", "nudge_retire", "nudge_drop", "nudge_hold", "shown", "call_type",
-    "answer_route", "answer_model", "decision", "embed", "embed_skip",
+    "answer_route", "answer_model", "decision", "embed", "embed_skip", "turn_amend",
 }
 NORMAL_STATUS = {"warming", "ready", "restarting"}     # restarting is reported from the log's restart line itself
 HIGH_STATUS = {"error", "offline", "credit_exhausted"}
