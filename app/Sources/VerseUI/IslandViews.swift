@@ -120,7 +120,7 @@ enum IslandWidth {
             // its wing. Otherwise the quiet capsule (266). A wing text longer than the listening wing widens it (V10).
             let listening = state.wing != nil || state.timeCue != nil || state.startWing != nil || (state.running && (state.addresseeTag != nil || state.remoteSpeaking))
             guard listening else { return metrics.capsuleWidth(wide: false) }
-            return listeningWidth(wingText: capsuleWingText(state, metrics: metrics), metrics: metrics)
+            return listeningWidth(wingText: capsuleWingText(state, metrics: metrics), metrics: metrics, limit: state.wing?.reach ?? maxListening)
         case .statusPanel: return status
         case .prompt: return prompt
         case .startup: return startup
@@ -136,10 +136,12 @@ enum IslandWidth {
 
     /// The widest a listening capsule gets for its wing text (as wide as a status panel).
     static let maxListening: CGFloat = 480
+    /// The same for the words of a question he may want to answer: as wide as his card.
+    static let maxHint: CGFloat = 600
 
     /// The listening capsule for this right-wing text: 354 pt on a 186 pt notch, wider when the text (measured in the
-    /// wing font) would not fit there at full size, up to `maxListening` (beyond that the wing's 0.8 scale and "…" take over).
-    static func listeningWidth(wingText: String?, metrics: NotchMetrics) -> CGFloat {
+    /// wing font) would not fit there at full size, up to `limit` (beyond that the wing's 0.8 scale and "…" take over).
+    static func listeningWidth(wingText: String?, metrics: NotchMetrics, limit: CGFloat = maxListening) -> CGFloat {
         let base = metrics.listeningWidth
         guard let text = wingText, !text.isEmpty else { return base }
         let textWidth = ceil(wingTextWidth(text)) + 2
@@ -148,7 +150,7 @@ enum IslandWidth {
         }
         var w = needed(inset: IslandBand.wingInset(width: base))
         if IslandBand.wingInset(width: w) != IslandBand.wingInset(width: base) { w = needed(inset: IslandBand.wingInset(width: w)) }
-        return min(max(base, ceil(w)), max(base, maxListening))
+        return min(max(base, ceil(w)), max(base, limit))
     }
 
     /// The width a wing text takes in the wing font (11.5 pt medium, `VT.Font.wing`).
@@ -169,7 +171,7 @@ enum IslandWidth {
 
     /// The bare capsule's right-wing text, in the order `IslandBand` picks it (nil: nothing there).
     static func capsuleWingText(_ state: OverlayState, metrics: NotchMetrics = .macBookPro) -> String? {
-        if let w = state.wing { return fitting(w, width: maxListening, metrics: metrics) }
+        if let w = state.wing { return fitting(w, width: w.reach, metrics: metrics) }
         switch state.timeCue {
         case .soon?: return L10n.tr("1 min left")
         case .now?: return L10n.tr("wrap up")
@@ -430,7 +432,7 @@ struct DeepDivider: View {
 /// Proposes at most `maxHeight` to its one child when nobody proposed a height (an unconstrained parent), and takes the
 /// child's own size. `ViewThatFits` needs a proposal to pick the variant that fits; a plain frame would make the card
 /// as tall as the proposal.
-private struct ProposeHeight: Layout {
+struct ProposeHeight: Layout {
     var maxHeight: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -443,7 +445,7 @@ private struct ProposeHeight: Layout {
     }
 }
 
-private extension View {
+extension View {
     func proposingHeight(_ maxHeight: CGFloat) -> some View { ProposeHeight(maxHeight: maxHeight) { self } }
 }
 
@@ -601,10 +603,11 @@ struct IslandStatusLines: View {
     }
 }
 
-/// `CardView` with the live spoken/unspoken split of its SAY line.
+/// The card on the island, short or classic, with the live spoken/unspoken split of its SAY line.
 struct LiveCardView: View {
     var card: OverlayCard
     var scale: CGFloat
+    var width: CGFloat = 600
     var maxHeight: CGFloat?
     @ObservedObject var reading: CardReading
     var onHidden: (Int) -> Void = { _ in }
@@ -614,8 +617,13 @@ struct LiveCardView: View {
     var onDismissNudge: () -> Void = {}
 
     var body: some View {
-        CardView(card: card, scale: scale, maxHeight: maxHeight, onHidden: onHidden, spokenWords: reading.spoken(for: card.say),
-                 struck: reading.struckWords(for: card.say), marker: marker, update: update, nudge: nudge, onDismissNudge: onDismissNudge)
+        if card.short != nil {
+            ShortCardView(card: card, scale: scale, width: width, maxHeight: maxHeight, spokenWords: reading.spoken(for: card.say),
+                          struck: reading.struckWords(for: card.say), marker: marker, isUpdate: update != nil, nudge: nudge, onDismissNudge: onDismissNudge)
+        } else {
+            CardView(card: card, scale: scale, maxHeight: maxHeight, onHidden: onHidden, spokenWords: reading.spoken(for: card.say),
+                     struck: reading.struckWords(for: card.say), marker: marker, update: update, nudge: nudge, onDismissNudge: onDismissNudge)
+        }
     }
 }
 
@@ -826,6 +834,12 @@ enum CardControlRow {
 
     static func width(buttons: Int) -> CGFloat {
         CGFloat(buttons) * buttonWidth + CGFloat(max(buttons - 1, 0)) * buttonSpacing + 2 * pillPadding
+    }
+
+    /// How many of the small buttons (26 pt) the wing of a short card has room for; there they cover no text.
+    static func inWing(cardWidth: CGFloat, notchWidth: CGFloat) -> Int {
+        let room = (cardWidth - notchWidth) / 2 - VT.Radius.islandShoulder - IslandBand.wingInset(width: cardWidth)
+        return max(1, Int((room + buttonSpacing) / (26 + buttonSpacing)))
     }
 
     /// How far left of the card's centre the grip moves so that its hit area ends where the row begins: 0 while the card is wide

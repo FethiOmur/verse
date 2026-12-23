@@ -64,6 +64,18 @@ final class IslandWingRender: XCTestCase {
         XCTAssertFalse(paths.isEmpty)
     }
 
+    /// Every state of the short card. `VERSE_RENDER_CARD_WIDTH=420` sets the width, `VERSE_RENDER_LANG=it|tr` the language.
+    func testRenderTheShortCard() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let raw = env["VERSE_RENDER_CARD_DIR"] else { throw XCTSkip("set VERSE_RENDER_CARD_DIR to render the short card") }
+        defer { L10nState.shared.apply(.en) }
+        L10nState.shared.apply(env["VERSE_RENDER_LANG"].flatMap(InterfaceLanguage.init(rawValue:)) ?? .en)
+        _ = NSApplication.shared
+        let shots = ScreenRenderer.shortCardShots(width: env["VERSE_RENDER_CARD_WIDTH"].flatMap(Double.init) ?? 600)
+        let paths = try await ScreenRenderer.renderAll(to: URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true), shots: shots)
+        XCTAssertFalse(paths.isEmpty)
+    }
+
     /// The start panel in each of its states, and what the capsule keeps saying after it closed.
     func testRenderTheStartLine() async throws {
         guard let raw = ProcessInfo.processInfo.environment["VERSE_RENDER_WING_DIR"] else { throw XCTSkip("set VERSE_RENDER_WING_DIR to render the wing") }

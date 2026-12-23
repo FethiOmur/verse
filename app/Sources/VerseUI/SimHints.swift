@@ -38,7 +38,7 @@ final class SimHints {
                     await MainActor.run { self?.overlay.apply(.brain(o)) }
                 }
             }
-            b.send(BrainCommand.start(sessionDir: dir.path, lang: "en").jsonLine())
+            b.send(BrainCommand.start(sessionDir: dir.path, lang: "en", answerRoute: .classic).jsonLine())
             log("sim hints on")
         } catch {
             log("sim hints off: \(error)")

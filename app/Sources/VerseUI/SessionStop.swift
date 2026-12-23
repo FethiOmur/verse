@@ -72,13 +72,14 @@ struct IslandHistoryButton: View {
 /// on its way.
 struct IslandRegenerateButton: View {
     var enabled: Bool
+    var compact = false
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            IslandControlGlyph(symbol: "arrow.clockwise", compact: false)
+            IslandControlGlyph(symbol: "arrow.clockwise", compact: compact)
         }
-        .buttonStyle(IslandControlButtonStyle(compact: false))
+        .buttonStyle(IslandControlButtonStyle(compact: compact))
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
         .help(Text("New answer to this question (⌥⌘R)", bundle: .module))
@@ -92,6 +93,7 @@ struct IslandRegenerateButton: View {
 struct IslandMarkButton: View {
     var mark: CardMark
     var marked: Bool
+    var compact = false
     var action: () -> Void
 
     static func symbol(_ mark: CardMark, marked: Bool) -> String {
@@ -100,9 +102,9 @@ struct IslandMarkButton: View {
 
     var body: some View {
         Button(action: action) {
-            IslandControlGlyph(symbol: Self.symbol(mark, marked: marked), compact: false)
+            IslandControlGlyph(symbol: Self.symbol(mark, marked: marked), compact: compact)
         }
-        .buttonStyle(IslandControlButtonStyle(compact: false))
+        .buttonStyle(IslandControlButtonStyle(compact: compact))
         .help(marked ? Text("Marked bad. Press again to clear (⌥⌘↓)", bundle: .module) : Text("Bad answer (⌥⌘↓)", bundle: .module))
         .accessibilityLabel(Text("Mark the answer bad", bundle: .module))
         .accessibilityValue(marked ? Text("Marked", bundle: .module) : Text(verbatim: ""))

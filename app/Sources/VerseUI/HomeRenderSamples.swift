@@ -102,7 +102,16 @@ enum HomeRenderSamples {
             return json(o)
         }
         let pack = (1...facts).map { "[f\(String(format: "%03d", $0))] name | Invented fact number \($0). | x | prep:L\($0)" }
-        return ["pack.md": "## FACTS\n" + pack.joined(separator: "\n") + "\n\n## ANSWER BANK\n", "bank.jsonl": bank.joined(separator: "\n") + "\n",
+        let topics = ["The harbour project", "The ledger", "Working together"]
+        let whole = (0..<questions).map { i in
+            (i % 6 == 0 ? "### \(topics[i / 6 % topics.count])\n" : "") + String(format: "[b%03d] Q: x\nA: x\n", i + 1)
+                + "- The first tide of the day decided the order.\n- A nightly check compared both lists.\n- Two people kept it running.\n- It has been live for a year.\n"
+                + "  Q: What would you change? A: I would start with the smaller port."
+        }
+        let note = "## MEETING\n- Goal: agree on the first three months.\n\n## DO NOT SAY\n- the name of the second port (instead: a port up the coast)\n\n"
+            + "## POSITIONS\n- One release a week, not a big one a month.\n- A person approves every change of a price.\n\n"
+            + "## MY QUESTIONS\n- Who decides about the launch date?\n- How do you write down what went wrong?\n\n"
+        return ["pack.md": note + "## FACTS\n" + pack.joined(separator: "\n") + "\n\n## ANSWER BANK\n" + whole.joined(separator: "\n") + "\n", "bank.jsonl": bank.joined(separator: "\n") + "\n",
                 "facts.jsonl": list.joined(separator: "\n") + "\n", "meta.json": #"{"languages":["en"]}"#]
     }
 

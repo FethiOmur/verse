@@ -33,21 +33,26 @@ public struct AnswerHistory: Equatable, Sendable {
     private var nextSeq = 0
     /// The newest entry when pinning began (from live): later entries are "newer ones arrived".
     private var pinnedAtSeq: Int?
-    /// The turn of the card the live island shows, answer or not; nil when no card is open.
-    private var liveTurnID: String?
-    /// The live card's turn when pinning began: its answer streaming in later is not a newer turn and keeps the pin.
-    private var pinnedLiveTurnID: String?
+    /// What the card on the live island answers (`subject`), answered yet or not; nil when no card is open.
+    private var liveSubject: String?
+    /// The live card's when pinning began: its answer streaming in later is not a newer one and keeps the pin.
+    private var pinnedLiveSubject: String?
 
     public init() {}
 
     // MARK: identity
 
     /// One key per displayed card: the turn, and for "follow my answer" the follow card on screen (a follow card replaces
-    /// the answer's text, so it is an answer of its own and the original stays in the history as it was).
+    /// the answer's text, so it is an answer of its own and the original stays in the history as it was). A short card has an id of its own.
     public static func key(for card: OverlayCard) -> String {
+        if card.short != nil, let id = card.cardID { return id }
         guard card.following, let follow = card.followCardID else { return card.turnID }
         return card.turnID + "|C|" + follow
     }
+
+    /// What a card answers: a new answer to something else ends a pin. For a short card the card itself, because its turn can change while the
+    /// other side goes on.
+    static func subject(of card: OverlayCard) -> String { card.short != nil ? key(for: card) : card.turnID }
 
     /// A card shows an answer once it has a SAY line or a point (a card that only shows the heard question does not).
     public static func isAnswer(_ card: OverlayCard) -> Bool { card.say != nil || !card.bullets.isEmpty }
@@ -58,7 +63,7 @@ public struct AnswerHistory: Equatable, Sendable {
     /// streams; anything else only notes that the live island shows no entry. While pinned, an answer for a turn other than the
     /// pinned card's and the one live when the pin began, first recorded after the pin began, puts the island back to live.
     public mutating func observe(_ card: OverlayCard?) {
-        liveTurnID = card?.turnID
+        liveSubject = card.map(Self.subject)
         guard let card, Self.isAnswer(card) else {
             liveKey = nil
             return
@@ -66,7 +71,7 @@ public struct AnswerHistory: Equatable, Sendable {
         let key = Self.key(for: card)
         liveKey = key
         record(card)
-        if let pinned, let since = pinnedAtSeq, card.turnID != pinned.card.turnID, card.turnID != pinnedLiveTurnID,
+        if let pinned, let since = pinnedAtSeq, Self.subject(of: card) != Self.subject(of: pinned.card), Self.subject(of: card) != pinnedLiveSubject,
            let entry = entries.first(where: { $0.key == key }), entry.seq > since {
             returnToLive()
         }
@@ -146,7 +151,7 @@ public struct AnswerHistory: Equatable, Sendable {
         guard let target = backTarget else { return }
         if !isPinned {
             pinnedAtSeq = entries.last?.seq
-            pinnedLiveTurnID = liveTurnID
+            pinnedLiveSubject = liveSubject
         }
         pinnedKey = entries[target].key
     }
@@ -164,7 +169,7 @@ public struct AnswerHistory: Equatable, Sendable {
     public mutating func returnToLive() {
         pinnedKey = nil
         pinnedAtSeq = nil
-        pinnedLiveTurnID = nil
+        pinnedLiveSubject = nil
     }
 
     /// What the island draws: the live state, or the live state with the pinned entry's card in place of the live card.

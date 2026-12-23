@@ -126,7 +126,7 @@ struct IslandSignal {
         case .idle: return .idle
         case .offline: return .amber
         case .warming, .thinking: return .waiting
-        case .listening: return s.card != nil || s.remoteSpeaking || s.addresseeTag != nil ? .live : .quiet
+        case .listening: return s.card != nil || s.remoteSpeaking || s.addresseeTag != nil || s.keyNote?.isAboutQuestion == true ? .live : .quiet
         }
     }
 }

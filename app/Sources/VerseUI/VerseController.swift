@@ -57,6 +57,10 @@ public final class VerseController: ObservableObject {
     @Published public private(set) var sessionMode: SessionMode = .prepared
     /// What kind of call the running (or last) session is; nil: a prepared one whose type nobody has chosen yet.
     @Published public private(set) var callType: CallType?
+    /// The answers of the running call, as its brain said last; without a call what the next one asks for.
+    @Published private var callAnswerRoute: AnswerRoute?
+    /// The brain of the running call cannot write short cards.
+    @Published private var shortCardMissing = false
     /// The language the recognizers run in now ("en", "it" or "tr"; with `autoLanguage`, the one AUTO picked).
     @Published public private(set) var callLanguage = "en"
     /// The interim AUTO language mode is on for the running call (spec 2.5): the call follows the spoken language.
@@ -285,6 +289,21 @@ public final class VerseController: ObservableObject {
             await previous?.value
             await r.setCallType(type)
         }
+    }
+
+    // MARK: short card or classic answers
+
+    /// The kind of answers in force: in a call what its brain says, otherwise his choice.
+    public var answerRoute: AnswerRoute { (running ? callAnswerRoute : nil) ?? settings.answerRoute }
+
+    public var canChooseAnswerRoute: Bool { !stopping && !(running && shortCardMissing) }
+
+    /// His choice, kept for the next calls. A running call changes when its brain replies.
+    public func chooseAnswerRoute(_ route: AnswerRoute) {
+        guard canChooseAnswerRoute, route != answerRoute || route != settings.answerRoute else { return }
+        log("answers → \(route.rawValue)")
+        settings.answerRoute = route
+        if running { runner?.setAnswerRoute(route) }
     }
 
     /// The calendar row of the menu and Home (G2): Turn on, or permission missing.
@@ -615,6 +634,7 @@ public final class VerseController: ObservableObject {
                                 mode: mode, route: route, lang: lang)
         o.autoLanguage = auto
         o.answerLangHint = start.hint
+        o.answerRoute = settings.answerRoute
         o.onAutoLanguage = { [weak self] picked in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.autoSwitched(to: picked) } }
         }
@@ -633,7 +653,10 @@ public final class VerseController: ObservableObject {
         overlay.config = settings.overlayConfig
         overlay.sessionStarting(lang: lang, session: name, app: route == .meeting && rehearsalRun == nil ? Self.meetingAppName() : nil,
                                 route: anytimeStart ? route : nil, unprepared: mode == .unprepared, auto: auto,
-                                callType: type, asksCallType: type == nil, profileMissing: Self.profileMissing(o, settings: settings))
+                                callType: type, asksCallType: type == nil, profileMissing: Self.profileMissing(o, settings: settings),
+                                answerRoute: settings.answerRoute)
+        callAnswerRoute = nil
+        shortCardMissing = false
         overlay.setCallCue(CallCue.load(sessionDir: dir))
         overlay.setUpdate(MyUpdate.load(sessionDir: dir))
         overlay.startClock()
@@ -1219,6 +1242,11 @@ public final class VerseController: ObservableObject {
             if let info = MeLayerInfo(readyStatus: o) { meLayer = info }
         }
         overlay.apply(e)
+        if case .brain(let o) = e, let route = o[string: "answer_route"].flatMap(AnswerRoute.init(rawValue:)) {
+            if route != callAnswerRoute { log("answers: \(route.rawValue)") }
+            callAnswerRoute = route
+            if let known = o["capabilities"]?.array { shortCardMissing = !known.contains(.string("card")) }
+        }
     }
 
     private func persistSpend() {

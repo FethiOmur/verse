@@ -61,6 +61,8 @@ public struct OverlayCard: Equatable, Sendable {
     /// replaced the opener (OPENER_WRONG), else the selected S or the F, else D. nil while the SAY line is the bank's opener (even
     /// with F's points under it). The id a BAD mark names (`CardMarks.cardID`): the after-call review banks that call's text.
     public var cardID: String?
+    /// Set on a card of the short-answer route (`LiveCards`); nil on a classic one.
+    public var short: ShortCard?
 
     public init(turnID: String, question: String) {
         self.turnID = turnID
@@ -199,11 +201,38 @@ public enum KeyNote: Equatable, Sendable {
     case noUpdate
     /// ⌥⌘↑ while the prompter shows a script.
     case scriptOpen
+    /// Not keys, but said in the same place: what they may want from him, a question his notes do not answer, a card that folded away.
+    case hint(String)
+    case notInNotes
+    case folded
+    /// He switched the kind of answers in the call.
+    case shortCard
+    case classicAnswers
+    /// A proxy is set up, and live requests go around it: it is signed out, or it does not work.
+    case proxySignedOut
+    case proxyFailed
 
     var isWaiting: Bool { self == .answering || self == .newAnswer }
 
     /// How long a note that does not wait for anything stays.
-    var duration: TimeInterval { self == .nothingHeard || self == .noAnswer ? 4 : 1.5 }
+    var duration: TimeInterval {
+        switch self {
+        case .nothingHeard, .noAnswer, .folded: return 4
+        case .hint: return 5
+        case .notInNotes: return LiveCards.nothingDuration
+        case .proxySignedOut, .proxyFailed: return 6
+        case .shortCard, .classicAnswers: return 2.5
+        default: return 1.5
+        }
+    }
+
+    /// Something was asked or answered: the dot is lit.
+    var isAboutQuestion: Bool {
+        switch self {
+        case .hint, .notInNotes, .folded: return true
+        default: return false
+        }
+    }
 
     var wing: IslandWing {
         switch self {
@@ -216,6 +245,13 @@ public enum KeyNote: Equatable, Sendable {
         case .noCard: return IslandWing(L10n.tr("No answer on screen"), short: L10n.tr("No answer"))
         case .noUpdate: return IslandWing(L10n.tr("No update prepared"), short: L10n.tr("No update"))
         case .scriptOpen: return IslandWing(L10n.tr("Close the script first"), short: L10n.tr("Script open"))
+        case .hint(let ask): return IslandWing("\(ask) · ⌥⌘↩", short: ask, reach: IslandWidth.maxHint)     // the question matters more than the key
+        case .notInNotes: return IslandWing(L10n.tr("Not in your notes"), short: L10n.tr("Not in notes"))
+        case .folded: return IslandWing(L10n.tr("Last answer ⌥⌘→"), short: "⌥⌘→")
+        case .shortCard: return IslandWing(L10n.tr("Short card on"), short: L10n.tr("Short card"))
+        case .proxySignedOut: return IslandWing(L10n.tr("Proxy signed out · direct API"), short: L10n.tr("Proxy signed out"), tone: .limited)
+        case .proxyFailed: return IslandWing(L10n.tr("Proxy not working · direct API"), short: L10n.tr("Proxy down"), tone: .limited)
+        case .classicAnswers: return IslandWing(L10n.tr("Classic answers on"), short: L10n.tr("Classic"))
         }
     }
 }
@@ -227,11 +263,14 @@ struct IslandWing: Equatable {
     /// Says the same where `text` does not fit (a narrow card).
     var short: String?
     var tone = Tone.plain
+    /// How wide the capsule may get for it.
+    var reach: CGFloat
 
-    init(_ text: String, short: String? = nil, tone: Tone = .plain) {
+    init(_ text: String, short: String? = nil, tone: Tone = .plain, reach: CGFloat = IslandWidth.maxListening) {
         self.text = text
         self.short = short
         self.tone = tone
+        self.reach = reach
     }
 }
 
@@ -310,6 +349,8 @@ public struct OverlayState: Equatable, Sendable {
     /// whose continuation is still waiting for its SAY line); nil when that turn has a card or there is none yet. Regenerate then
     /// asks for a card-now answer instead of answering the card on screen again.
     public var newestUnansweredRemoteTurnID: String?
+    /// How the brain writes answers now.
+    public var answerRoute = AnswerRoute.classic
 
     public init() {}
 
@@ -450,6 +491,10 @@ public struct OverlayConfig: Equatable, Sendable {
     /// D waits 3 s for F's BANK line (`bank_verdict_wait_s`): an F that has no SAY line by then is not coming soon. The clock
     /// runs once a second (`OverlayModel.startClock`), so the opener shows 3 to 4 s after it was held back at the latest.
     public var continuationOpenerWait: TimeInterval = 3
+    /// Short cards: an old one folds away by itself (`CardFold`).
+    public var cardFolds = true
+    /// Short cards: every press ends in a card or in a message that none comes, after a second try too. This is only for a brain that says nothing.
+    public var shortKeyWait: TimeInterval = 12
 
     public init(cardTimeout: TimeInterval = .infinity, otherNames: [String] = []) {
         self.cardTimeout = cardTimeout
@@ -636,6 +681,12 @@ public struct OverlayReducer: Sendable {
     private(set) var backgroundCards: [String: OverlayCard] = [:]
     /// What the other side said last (the open partial, else the last final): the question a card-now answer is for.
     private var lastHeard = ""
+    /// The cards of the short-answer route. In use while `state.answerRoute` is `single`; everything about tiers above is then at rest.
+    private var live = LiveCards()
+    /// The last three answers failed: the island says so once and no more about each one, until a request works.
+    private var answersFailing = false
+    /// That live requests go around the proxy is said once in a call.
+    private var proxySaid = false
     private var lastContent: TimeInterval = 0
     /// When each topic chip (by text) was last seen.
     private var topicSeen: [String: TimeInterval] = [:]
@@ -693,8 +744,10 @@ public struct OverlayReducer: Sendable {
 
     /// When the note on screen changes by itself; nil: it does not.
     var keyNoteDeadline: TimeInterval? {
-        [keyFlash?.until, keyWait.map { $0.since + config.keyAnswerWait }].compactMap { $0 }.min()
+        [keyFlash?.until, keyWait.map { $0.since + keyAnswerWait }].compactMap { $0 }.min()
     }
+
+    private var keyAnswerWait: TimeInterval { state.answerRoute == .single ? config.shortKeyWait : config.keyAnswerWait }
 
     private mutating func showKeyNote() { state.keyNote = keyFlash?.note ?? keyWait?.note }
 
@@ -707,6 +760,7 @@ public struct OverlayReducer: Sendable {
 
     /// No answer can come until this status goes.
     private var answersStopped: Bool {
+        if answersFailing { return true }
         switch state.status {
         case .offline?, .creditExhausted?, .restarting?: return true
         case .error?: return ["no_api_key", "invalid_api_key", Self.answersOffReason].contains { state.status == Self.errorStatus(reason: $0) }
@@ -778,6 +832,9 @@ public struct OverlayReducer: Sendable {
         releasedTurn = nil
         backgroundCards = [:]
         lastHeard = ""
+        live = LiveCards()
+        answersFailing = false
+        proxySaid = false
         topicSeen = [:]
         topicTurn = [:]
         lastAudible = -.infinity
@@ -821,7 +878,15 @@ public struct OverlayReducer: Sendable {
     // MARK: events
 
     public mutating func apply(_ e: RunnerEvent, now: TimeInterval) {
+        if case .brain(let o) = e, let route = o[string: "answer_route"].flatMap(AnswerRoute.init(rawValue:)) {
+            if o.type == "answer_route" { answerRouteChanged(to: route, now: now); return }
+            if o.type == "status" { setAnswerRoute(route) }
+        }
         switch e {
+        case .brain(let o) where state.answerRoute == .single:
+            applyBrainSingle(o, now: now)
+        case .chip where state.answerRoute == .single:
+            break       // a short card has no chips, and a topic alone is nothing he asked for
         case .brain(let o):
             claimKeyTurn(o)
             applyBrain(o, now: now)
@@ -839,6 +904,7 @@ public struct OverlayReducer: Sendable {
         case .status(let st, let m):
             // The runner's own `error` is one thing: it gave the brain up, no answers for the rest of the call.
             applyStatus(st, message: m, reason: st == "error" ? Self.answersOffReason : nil)
+            if st == "error" || st == "restarting" { brainEnded(now: now) }
             if st == "error" || st == "restarting" { keyFailed(now: now) }
             if st == "transcription_behind" || st == "transcription_current" { setTranscriptBehind(st == "transcription_behind") }
         case .issue(let code, let m, let channel):
@@ -872,12 +938,18 @@ public struct OverlayReducer: Sendable {
             if code != 0, state.status == nil { state.status = Self.endStatus(code: code) }
             if code == 0, state.status == .restarting || state.status == .offline || state.status == .rateLimited { state.status = nil }
         }
-        if case .ended = e { pendingContinuation = nil }
-        state.newestUnansweredRemoteTurnID = lastRemoteTurnID.flatMap { cardTurns.contains($0) ? nil : $0 }
+        if case .ended = e {
+            pendingContinuation = nil
+            live = LiveCards()
+        }
+        // On the short-answer route most turns have no card because they need none.
+        state.newestUnansweredRemoteTurnID = state.answerRoute == .single ? nil : lastRemoteTurnID.flatMap { cardTurns.contains($0) ? nil : $0 }
     }
 
-    /// Collapses a card that has had no new content for `cardTimeout`.
-    public mutating func tick(now: TimeInterval) {
+    /// Collapses a card that has had no new content for `cardTimeout`, or folds an old short card. `hold`: what keeps a short card open.
+    public mutating func tick(now: TimeInterval) { tick(now: now, hold: CardFold.Hold()) }
+
+    mutating func tick(now: TimeInterval, hold: CardFold.Hold) {
         if state.regenerating, now - regenSince >= RegenerateRule.inFlightTimeout { state.regenerating = false }
         if callCue != nil || state.timeCue != nil { state.timeCue = callCue?.phase(now: now) }
         if let until = noticeUntil, now >= until {
@@ -885,7 +957,7 @@ public struct OverlayReducer: Sendable {
             if state.status?.isTransientNotice == true { state.status = nil }
         }
         if transcriptBehind { setTranscriptBehind(true) }      // another status had its place
-        if let w = keyWait, now - w.since >= config.keyAnswerWait { keyFailed(now: now) }
+        if let w = keyWait, now - w.since >= keyAnswerWait { keyFailed(now: now) }
         if let f = keyFlash, now >= f.until {
             keyFlash = nil
             showKeyNote()
@@ -896,7 +968,10 @@ public struct OverlayReducer: Sendable {
         }
         // A continuation opener held back for its own S/F answer takes the card once `continuationOpenerWait` has passed.
         if let p = pendingContinuation, p.openerHeldSince != nil { promoteContinuation(p.turnID, now: now) }
-        if state.card != nil, now - lastContent >= config.cardTimeout {
+        if state.answerRoute == .single {
+            if live.tick(now: now, folds: config.cardFolds, hold: hold, answerComing: keyWait != nil || state.regenerating) { keyFlashed(.folded, now: now) }
+            showLive(now: now)
+        } else if state.card != nil, now - lastContent >= config.cardTimeout {
             state.card = nil
             pendingContinuation = nil
             if state.activity == .thinking { state.activity = .listening }
@@ -912,8 +987,10 @@ public struct OverlayReducer: Sendable {
     /// start-up panel stays open until the first card or until the user collapses it.
     public mutating func sessionStarting(lang: String, session: String = "", app: String? = nil, route: AudioRoute? = nil,
                                          unprepared: Bool = false, auto: Bool = false, callType: CallType? = nil,
-                                         asksCallType: Bool = false, profileMissing: Bool = false, now: TimeInterval = 0) {
+                                         asksCallType: Bool = false, profileMissing: Bool = false, answerRoute: AnswerRoute = .classic,
+                                         now: TimeInterval = 0) {
         reset(lang: lang)
+        state.answerRoute = answerRoute       // what he chose; the brain says in its `ready` whether it is so
         startedAt = now
         state.running = true
         state.activity = .warming
@@ -930,7 +1007,7 @@ public struct OverlayReducer: Sendable {
         state.start?.asksCallType = false
         startToneSince = nil
         // An empty card of a turn that nobody will answer now. One he asked for with the key is still answered.
-        if !type.hasAutomaticCards, let c = state.card, c.say == nil, c.bullets.isEmpty, !Self.isNowTurn(c.turnID) {
+        if state.answerRoute == .classic, !type.hasAutomaticCards, let c = state.card, c.say == nil, c.bullets.isEmpty, !Self.isNowTurn(c.turnID) {
             state.card = nil
             pendingContinuation = nil
             if state.activity == .thinking { state.activity = .listening }
@@ -1008,15 +1085,21 @@ public struct OverlayReducer: Sendable {
     }
 
     /// The user collapsed the open panel or card (click on the capsule). A nudge goes with it; when the nudge was the body
-    /// (no card open), that click closes only the nudge. A click on the bare capsule of a call opens the start panel.
-    public mutating func collapse() {
+    /// (no card open), that click closes only the nudge. A click on the bare capsule of a call brings back the card that folded away, else it
+    /// opens the start panel.
+    public mutating func collapse(now: TimeInterval = 0) {
         let hadNudge = state.nudge != nil
         state.nudge = nil
-        if state.card != nil {
+        if state.card != nil, state.answerRoute == .single {
+            live.close()
+            showLive(now: now)
+        } else if state.card != nil {
             state.card = nil
             pendingContinuation = nil
             if state.activity == .thinking { state.activity = .listening }
         } else if hadNudge {
+            return
+        } else if reopenFolded(now: now) {
             return
         } else if !state.topics.isEmpty {
             state.topics = []
@@ -1038,6 +1121,8 @@ public struct OverlayReducer: Sendable {
 
     /// The runner gave the brain up: no answers for the rest of the call.
     static let answersOffReason = "answers_off"
+    /// The brain's: three answers in a row failed. It says `ready` when a request works again.
+    static let answersFailingReason = "answers_failing"
 
     /// What an `error` says, by its `reason` (brain/verse_brain/runtime/engine.py: NO_API_KEY, INVALID_API_KEY, BAD_SESSION;
     /// `answersOffReason` is the runner's). `aboutCall`: the brain named the call that failed. The raw message is never shown:
@@ -1052,6 +1137,8 @@ public struct OverlayReducer: Sendable {
             return .error(L10n.tr("The files of this session cannot be read. Prepare it again, or start unprepared."))
         case VerseRunner.protocolMismatch?:
             return .error(L10n.tr("Verse and its answer engine are different versions. Install Verse again."), wing: L10n.tr("Versions differ"))
+        case answersFailingReason?:
+            return .error(L10n.tr("Answers do not come through. The transcript goes on, and Verse keeps trying."), wing: L10n.tr("No answers now"))
         case answersOffReason?:
             return .error(L10n.tr("Answers are off for the rest of this call. The transcript goes on."), wing: L10n.tr("Answers are off"))
         default:
@@ -1081,6 +1168,11 @@ public struct OverlayReducer: Sendable {
             state.activity = .warming
             state.start?.readiness.answers = .warming
         case "ready":
+            if answersFailing {
+                answersFailing = false
+                if state.status == Self.errorStatus(reason: Self.answersFailingReason) { state.status = nil }
+                state.start?.readiness.answers = .on        // this one says that a request worked
+            }
             // After the warm-up a request has worked. Later in a call `ready` only means that the connection is back.
             switch state.start?.readiness.answers {
             case .warming?: state.start?.readiness.answers = .on
@@ -1108,6 +1200,11 @@ public struct OverlayReducer: Sendable {
             case "no_api_key"?: state.start?.readiness.answers = .off(.noKey)
             case "invalid_api_key"?: state.start?.readiness.answers = .off(.key)
             case "no_credit"?: state.start?.readiness.answers = .off(.credit)
+            case Self.answersFailingReason?:
+                answersFailing = true
+                if keyFlash?.note == .noAnswer { keyFlash = nil }
+                showKeyNote()
+                state.start?.readiness.answers = .notConfirmed
             case Self.answersOffReason?, VerseRunner.protocolMismatch?: state.start?.readiness.answers = .off(.other)
             default: break
             }
@@ -1204,7 +1301,8 @@ public struct OverlayReducer: Sendable {
     }
 
     /// `reason`s of a brain `status error` that are not about one call (brain/verse_brain/runtime/engine.py).
-    static let lastingErrorReasons: Set<String> = ["no_api_key", "invalid_api_key", "no_credit", "bad_session", VerseRunner.protocolMismatch, answersOffReason]
+    static let lastingErrorReasons: Set<String> = ["no_api_key", "invalid_api_key", "no_credit", "bad_session", VerseRunner.protocolMismatch, answersOffReason,
+                                                    answersFailingReason]
 
     /// A new card with content proves the brain answers again: a per-call error and the rate-limit chip go (review H6; the
     /// brain never sends the `ready` that would clear `rate_limited`).
@@ -1266,6 +1364,10 @@ public struct OverlayReducer: Sendable {
             lastAudible = now
         }
         guard let tid = o[string: "turn_id"] else { return }
+        if state.answerRoute == .single {
+            if o.type == "turn" { hearSingle(tid, o, now: now) }
+            return
+        }
         switch o.type {
         case "bank_hit":
             guard let bid = o[string: "bank_id"] else { return }
@@ -1524,6 +1626,7 @@ public struct OverlayReducer: Sendable {
         case "status":
             applyStatus(o[string: "state"] ?? "", message: o[string: "message"] ?? "", reason: o[string: "reason"],
                         aboutCall: o[string: "turn_id"]?.isEmpty == false)
+            sayProxy(o[string: "route_reason"], now: now)
         case "metric":
             // AUTO language (brain runtime/lang.py): the call's dominant language and the language each turn's answer is in.
             switch o[string: "stage"] {
@@ -1574,6 +1677,138 @@ public struct OverlayReducer: Sendable {
             break   // unknown message types (and unknown fields) are ignored
         }
     }
+
+    private mutating func sayProxy(_ reason: String?, now: TimeInterval) {
+        guard !proxySaid, let note: KeyNote = reason == "proxy_auth" ? .proxySignedOut : reason == "proxy_failed" ? .proxyFailed : nil else { return }
+        proxySaid = true
+        keyFlashed(note, now: now)
+    }
+
+    // MARK: the short-answer route
+
+    /// The brain says which route is in force. Another one than until now: the card on screen goes (it is in the history), and nothing the
+    /// other route left behind counts any more.
+    private mutating func setAnswerRoute(_ route: AnswerRoute) {
+        guard route != state.answerRoute else { return }
+        state.answerRoute = route
+        state.card = nil
+        pendingContinuation = nil
+        backgroundCards = [:]
+        live.leave()
+        state.regenerating = false
+        state.addresseeTag = nil
+        state.tagDimmed = false
+        if state.activity == .thinking { state.activity = .listening }
+        clearKeyNotes()
+    }
+
+    /// He asked for the other kind of answers in the call.
+    private mutating func answerRouteChanged(to route: AnswerRoute, now: TimeInterval) {
+        setAnswerRoute(route)
+        keyFlashed(route == .single ? .shortCard : .classicAnswers, now: now)
+    }
+
+    private mutating func applyBrainSingle(_ o: [String: JSONValue], now: TimeInterval) {
+        switch o.type {
+        case "card":
+            if let m = CardMessage(o) { applyCard(m, now: now) }
+        case "delta", "select", "opener_status", "bank_verdict", "bank_hit", "follow", "covered":
+            break       // of the other route, on their way when it changed
+        default:
+            applyBrain(o, now: now)
+            settleKey(o, now: now)
+        }
+    }
+
+    private mutating func applyCard(_ m: CardMessage, now: TimeInterval) {
+        let effect = live.apply(m, now: now)
+        if m.say != nil {
+            answersProven()
+            clearPerCallStatus()
+        }
+        // The answer to a press is a card of its own, but any answer he can read ends the waiting.
+        if effect == .answered || (m.origin != .auto && m.say != nil) { clearKeyNotes() }
+        switch effect {
+        case .none, .answered: break
+        case .nothingInNotes:
+            clearKeyNotes()
+            keyFlashed(.notInNotes, now: now)
+        case .hint(let ask):
+            if keyWait == nil { keyFlashed(.hint(ask), now: now) }
+        case .nothingHeard:
+            clearKeyNotes()
+            keyFlashed(.nothingHeard, now: now)
+        case .failed:
+            if m.origin == .auto, keyWait != nil { break }        // the press is still being answered
+            clearKeyNotes()
+            if !answersStopped { keyFlashed(.noAnswer, now: now) }
+        }
+        if m.origin == .regenerate, ![.waiting, .partial].contains(m.state) { state.regenerating = false }
+        showLive(now: now)
+    }
+
+    /// A finished turn of the call: the words a card answers, and what an old card folds by.
+    private mutating func hearSingle(_ tid: String, _ o: [String: JSONValue], now: TimeInterval) {
+        let text = o[string: "text"] ?? ""
+        guard Self.isOtherSide(o[string: "speaker"]) else {
+            live.turn(tid, text: text, own: true, now: now)
+            return
+        }
+        live.turn(tid, text: text, own: false, now: now)
+        // Kept for a switch to the classic answers, which may still answer this turn.
+        let who = o[string: "addressee"] ?? "unknown"
+        newestRemoteTurnID = tid
+        if who != "other" {
+            statements[tid] = (text, who)
+            if o[string: "kind"] != "fragment" { lastRemoteTurnID = tid }
+        } else if state.card == nil, !live.answerComing {
+            state.addresseeTag = otherName(in: text).map { L10n.tr("for \($0)") } ?? L10n.tr("for someone else")
+            state.tagDimmed = true
+        }
+    }
+
+    /// The island shows what the short cards say now.
+    private mutating func showLive(now: TimeInterval) {
+        let before = state.card
+        state.card = live.onScreen(lang: answerLangs)
+        if let card = state.card {
+            if card.cardID != before?.cardID, !state.regenerating, let n = state.nudge, n.isOutdated(byCardFor: card.turnID) { state.nudge = nil }
+            if state.status == .meMissing { state.status = nil }
+            state.startOpen = false
+            startOpenedByPointer = false
+            state.topics = []
+        }
+        if state.card != nil || live.header != nil {
+            state.addresseeTag = L10n.tr("for you")
+            state.tagDimmed = false
+        } else if before != nil {
+            state.addresseeTag = nil
+        }
+        if live.header != nil { state.activity = .thinking } else if state.activity == .thinking { state.activity = .listening }
+    }
+
+    /// The brain ended or restarts: no header gets its answer any more.
+    private mutating func brainEnded(now: TimeInterval) {
+        guard state.answerRoute == .single else { return }
+        live.brainEnded()
+        state.regenerating = false
+        showLive(now: now)
+    }
+
+    /// The card that folded away is back. False: there is none.
+    mutating func reopenFolded(now: TimeInterval) -> Bool {
+        guard state.answerRoute == .single, live.reopen(now: now) else { return false }
+        if keyFlash?.note == .folded { keyFlash = nil }
+        showKeyNote()
+        showLive(now: now)
+        return true
+    }
+
+    /// The id of the card that folded away and can come back.
+    var foldedCardID: String? { live.folded?.id }
+
+    /// Short cards that changed while they were not on the island, for the history.
+    mutating func takeOffScreenCards() -> [OverlayCard] { live.takeOffScreen(lang: answerLangs) }
 
     private static func followKey(_ cardID: String) -> String { "C|" + cardID }
 

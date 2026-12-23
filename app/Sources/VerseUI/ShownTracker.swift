@@ -45,6 +45,8 @@ struct ShownTracker {
         var face: Face?
         var message = false
         var behind: String?
+        /// The short card that folded away and can come back.
+        var folded: String?
     }
 
     private var view = View()
@@ -82,12 +84,14 @@ struct ShownTracker {
         }
         out += finish(old.face, reading: reading, height: height, hidden: hidden, now: now)
         let reason: ShownCard.Reason
-        if let face = new.face {
+        if let face = new.face, let id = old.folded, id == face.cardID, old.face == nil {
+            reason = .reopened
+        } else if let face = new.face {
             // The card he left for a page or an earlier answer was not waiting: it is back as he knows it.
             let back = old.behind == face.key && lastLive == face.key
             reason = !back && (released || old.behind == face.key) ? .released : .new
         } else {
-            reason = new.message ? .status : .closed
+            reason = new.message ? .status : new.folded != nil && new.folded == old.face?.cardID ? .folded : .closed
         }
         waiting = (record(new.face, left: old.face, reason: reason, reading: reading, now: now), new.face, now + Self.layout)
         return out
@@ -119,7 +123,7 @@ struct ShownTracker {
         waiting = nil
         var r = record
         if let face { (r.words, r.points) = face.visible(hidden: hidden) }
-        r.bodyHeight = r.reason == .closed ? 0 : height
+        r.bodyHeight = r.reason == .closed || r.reason == .folded ? 0 : height
         return [r]
     }
 

@@ -86,7 +86,9 @@ public enum RegenerateRule {
 
     public static func request(for card: OverlayCard, dominant: String?) -> RegenerateRequest {
         let l = language(answer: card.answerLang, dominant: dominant)
-        return RegenerateRequest(turn: card.turnID, question: card.question, lang: l.lang, reset: l.reset, avoid: card.say)
+        // A short card's header is the model's wording; asked again are the words that were heard.
+        let heard = card.short?.heard ?? ""
+        return RegenerateRequest(turn: card.turnID, question: heard.isEmpty ? card.question : heard, lang: l.lang, reset: l.reset, avoid: card.say)
     }
 
     /// A regenerate the brain never confirms (the brain restarted, a line lost) stops blocking the next one after this long.

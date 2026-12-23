@@ -189,6 +189,8 @@ public struct RunOptions: Sendable {
     public var me: MeProfilePaths?
     /// Room route: which room turns get a card by themselves (Settings → Meetings → "Room auto cards").
     public var roomAuto = RoomAuto.questions
+    /// The short card or the classic answers, as he chose; nil: the brain's own default.
+    public var answerRoute: AnswerRoute?
     /// How long to wait for the brain's answers after the audio ended, at most.
     public var drainSeconds = 15.0
     /// ... and how long the brain must be quiet before that wait ends early.
@@ -391,6 +393,9 @@ public final class VerseRunner: @unchecked Sendable {
         var brainKnowsRun = false
         /// The call type he chose in this run. Every brain that starts later is told it first: its `call.json` may not have it.
         var callType: CallType?
+        /// The answer route he wants now (it starts as the option and changes with `setAnswerRoute`), and the one the current brain was told.
+        var answerRoute: AnswerRoute?
+        var brainAnswerRoute: AnswerRoute?
         /// The turn engine of the running session, for the brain's paraphrase hits (`noteBrainBankHit`).
         var engine: TurnEngine?
         /// The session's names for the recognizers (`SessionTerms.vocabulary`, `ListenConfig.contextualStrings`).
@@ -433,6 +438,7 @@ public final class VerseRunner: @unchecked Sendable {
         initial.route = options.route
         initial.lang = options.lang
         initial.autoLang = options.autoLanguage
+        initial.answerRoute = options.answerRoute
         state = OSAllocatedUnfairLock(initialState: initial)
     }
 
@@ -967,7 +973,10 @@ public final class VerseRunner: @unchecked Sendable {
     private func spawnBrain(dir: URL) throws {
         let b = try BrainProcess(brainDir: dir, extraArgs: brainArgs(), onStderr: { [logFn] l in logFn("[brain] " + l) })
         try b.start()
-        let (route, lang, knowsRun) = state.withLock { ($0.route, $0.lang, $0.wall0 > 0) }
+        let (route, lang, knowsRun) = state.withLock { s in
+            s.brainAnswerRoute = s.answerRoute
+            return (s.route, s.lang, s.wall0 > 0)
+        }
         b.send(startCommand().jsonLine())
         let reader = Task { [weak self] in
             for await line in b.lines { self?.handleBrainLine(line) }
@@ -1001,14 +1010,14 @@ public final class VerseRunner: @unchecked Sendable {
     /// The route and language are the call's current ones, not the options': a brain restarted after a crash in a call that was
     /// switched must start in the route the call is in now.
     func startCommand() -> BrainCommand {
-        let (route, lang, auto, wall0) = state.withLock { ($0.route, $0.lang, $0.autoLang, $0.wall0) }
+        let (route, lang, auto, wall0, answerRoute) = state.withLock { ($0.route, $0.lang, $0.autoLang, $0.wall0, $0.answerRoute) }
         let room = route == .room
         // AUTO: the brain's dominant language starts at the session's prepared language (`answerLangHint`); a restarted brain
         // rebuilds it from the `history` it is given.
         return .start(sessionDir: options.sessionDir.path, lang: lang, follow: options.follow,
                       mode: options.mode == .prepared ? nil : options.mode, route: route == .meeting ? nil : route,
                       me: options.me, roomAuto: room ? options.roomAuto : nil, langAuto: auto, langHint: auto ? options.answerLangHint : nil,
-                      run: wall0 > 0 ? RunKey.of(wall0) : nil)
+                      run: wall0 > 0 ? RunKey.of(wall0) : nil, answerRoute: answerRoute)
     }
 
     /// ⌥⌘↩: the brain answers the latest remote/room turn now (the open partial, else the last final). Nothing happens
@@ -1050,6 +1059,20 @@ public final class VerseRunner: @unchecked Sendable {
         }
         if let engine = state.withLock({ $0.engine }) {
             do { await engine.setMaterial(try loadMaterial(type)) } catch { log("cannot read the session folder again: \(error)") }
+        }
+    }
+
+    /// The short card or the classic answers from now on. A running brain is told at once and replies with the route in force; one that is
+    /// not there yet gets it with its `start` or from `catchUpControls`.
+    public func setAnswerRoute(_ route: AnswerRoute) {
+        brainSendLock.withLock {
+            let brain: BrainProcess? = state.withLock { s in
+                s.answerRoute = route
+                guard s.phase == .running else { return nil }
+                s.brainAnswerRoute = route
+                return s.brain
+            }
+            brain?.send(BrainCommand.setAnswerRoute(route).jsonLine())
         }
     }
 
@@ -1254,7 +1277,7 @@ public final class VerseRunner: @unchecked Sendable {
         }
     }
 
-    /// What a brain that was just started has to know before the call: the call type he chose, the run, and the `control route` /
+    /// What a brain that was just started has to know before the call: the call type he chose, the run, the answer route, and the `control route` /
     /// `control lang` lines that bring one started with another route or language up to the call's current ones (a switch made while it
     /// was warming up). Called under the state lock.
     private func catchUpControls(_ s: inout State) -> [BrainCommand] {
@@ -1263,6 +1286,10 @@ public final class VerseRunner: @unchecked Sendable {
         if !s.brainKnowsRun, s.wall0 > 0 {
             out.append(.run(RunKey.of(s.wall0)))
             s.brainKnowsRun = true
+        }
+        if let route = s.answerRoute, route != s.brainAnswerRoute {
+            out.append(.setAnswerRoute(route))
+            s.brainAnswerRoute = route
         }
         if w.route != s.route {
             out.append(.setRoute(s.route, roomAuto: s.route == .room ? options.roomAuto : nil, follow: options.follow))
@@ -1538,8 +1565,8 @@ public final class VerseRunner: @unchecked Sendable {
                 }
             }))
         }
-        // The headline number: acoustic end of the question -> first S/F text.
-        if let obj, obj["type"] as? String == "delta", let tier = obj["tier"] as? String, tier == "S" || tier == "F",
+        // The headline number: acoustic end of the question -> first S/F text, or the SAY line of a card.
+        if let obj, let tier = Self.firstTextTier(obj),
            let tid = obj["turn_id"] as? String {
             let wall = Date().timeIntervalSince1970
             let info: (Double, (wall: Double, audioEnd: Double)?)? = state.withLock { s in
@@ -1558,6 +1585,16 @@ public final class VerseRunner: @unchecked Sendable {
             }
         }
     }
+
+    /// Whose first text the message brings; nil: it is no answer text. Every `card` with a SAY line is one.
+    private static func firstTextTier(_ o: [String: Any]) -> String? {
+        switch o["type"] as? String {
+        case "delta": return (o["tier"] as? String).flatMap { ["S", "F"].contains($0) ? $0 : nil }
+        case "card": return o["say"] is String ? "card" : nil
+        default: return nil
+        }
+    }
+
     // MARK: text format
 
     /// A short human-readable line for an event object; nil buffer callback prints every delta chunk's line on its own.
@@ -1572,6 +1609,11 @@ public final class VerseRunner: @unchecked Sendable {
             let done = (o["line_done"] as? Bool) ?? false
             guard let full = lineBuffer?(id, s("text"), done) else { return "" }
             return "  \(s("tier"))  \(tid)  \(full.trimmingCharacters(in: .whitespaces))"
+        case "card":
+            let lines = [s("say")] + (o["points"] as? [String] ?? []).map { "- " + $0 } + (s("add").isEmpty ? [] : ["+ " + s("add")])
+            return "  card \(tid) \(s("state"))\(s("reason").isEmpty ? "" : " (\(s("reason")))"): \(s("ask"))"
+                + lines.filter { !$0.isEmpty }.map { "\n    " + $0 }.joined()
+        case "answer_route": return "answers: \(s("answer_route"))"
         case "turn": return "heard \(tid) [\(s("speaker")), for \(s("addressee"))]: \(s("text"))"
         case "partial": return "  ... \(tid): \(s("text"))\((o["cue"] as? Bool) == true ? "  (question cue)" : "")"
         case "bank_hit": return "  bank \(tid): \(s("bank_id")) score \(n("score"))\(s("via").isEmpty ? "" : " (\(s("via")))")"

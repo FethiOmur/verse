@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 import VerseAudio
+import VerseTurns
 import VerseVoice
 
 /// Runs a blocking Keychain read (`security` subprocesses) off the main thread. A view must not spawn them itself:
@@ -189,6 +190,12 @@ public struct SettingsView: View {
             + [InterfaceLanguage.en, .it, .tr].map { HomeOption(verbatim: $0.endonym ?? $0.rawValue, $0) }
     }
 
+    /// What the choice means, or why there is none in this call.
+    private var answersDetail: String {
+        if !controller.canChooseAnswerRoute { return L10n.tr("This call has classic answers only.") }
+        return controller.answerRoute == .single ? L10n.tr("One line to say and up to three points.") : L10n.tr("A quick answer, then more points under it.")
+    }
+
     @ViewBuilder private var appearanceSection: some View {
             HomeSectionHeader("Appearance")
             HomeGroup {
@@ -208,9 +215,20 @@ public struct SettingsView: View {
                 HomeSliderRow(label: "Card width", value: $settings.cardWidth, range: AppSettings.cardWidthRange, step: 10,
                               text: L10n.tr("\(Int(settings.cardWidth)) pt"))
                 HomeRowDivider()
+                HomeRow("Answers", verbatimDetail: answersDetail) {
+                    HomeSegmented(verbatim: [(L10n.tr("Short card"), AnswerRoute.single), (L10n.tr("Classic answers"), .classic)],
+                                  selection: Binding(get: { controller.answerRoute }, set: { controller.chooseAnswerRoute($0) }))
+                        .disabled(!controller.canChooseAnswerRoute)
+                }
+                HomeRowDivider()
                 HomeRow("Card closes after") {
-                    HomePopup(selection: $settings.cardTimeout,
-                              options: [HomeOption("Never", 0.0)] + [30.0, 45.0, 60.0, 90.0, 120.0, 180.0].map { HomeOption(verbatim: L10n.tr("\(Int($0)) s"), $0) })
+                    if controller.answerRoute == .single {
+                        // Automatic: when the talk has moved on (`CardFold`).
+                        HomePopup(selection: $settings.cardFolds, options: [HomeOption("Automatic", true), HomeOption("Never", false)])
+                    } else {
+                        HomePopup(selection: $settings.cardTimeout,
+                                  options: [HomeOption("Never", 0.0)] + [30.0, 45.0, 60.0, 90.0, 120.0, 180.0].map { HomeOption(verbatim: L10n.tr("\(Int($0)) s"), $0) })
+                    }
                 }
             }
             HomeFootnote("Reduce Transparency and Increase Contrast (System Settings › Accessibility › Display) override these.")

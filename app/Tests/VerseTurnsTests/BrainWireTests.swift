@@ -155,6 +155,62 @@ final class BrainWireTests: XCTestCase {
         XCTAssertFalse(short.jsonLine().contains("ms_since_read"))
     }
 
+    /// What the app sends keeps the rules of `protocol/messages.json`: every field is one of the message, with its type and one of its
+    /// values, and what a message or its case needs is there.
+    func testWhatTheAppSendsFollowsTheContract() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../protocol/messages.json").standardizedFileURL
+        let spec = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let messages = try XCTUnwrap(spec["messages"] as? [String: [String: Any]])
+        XCTAssertEqual(spec["protocol"] as? Int, BrainCommand.protocolNumber)
+
+        func problems(_ line: String) throws -> [String] {
+            let o = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+            let type = o["type"] as? String ?? ""
+            guard let m = messages[type], let fields = m["fields"] as? [String: [String: Any]] else { return ["no message \(type)"] }
+            var out: [String] = m["from"] as? String == "app" ? [] : ["\(type) is not the app's"]
+            for (name, value) in o {
+                guard let f = fields[name] else { out.append("\(type).\(name) is unknown"); continue }
+                let fits: Bool
+                switch f["type"] as? String {
+                case "string": fits = value is String
+                case "bool": fits = CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID()
+                case "int": fits = (value as? Double).map { $0 == $0.rounded() } ?? false
+                case "number": fits = value is Double
+                case "object": fits = value is [String: Any]
+                default: fits = false
+                }
+                if !fits { out.append("\(type).\(name) has another type") }
+                if let values = f["values"] as? [String], let v = value as? String, !values.contains(v) { out.append("\(type).\(name) is \(v)") }
+            }
+            var needed = fields.filter { $0.value["required"] as? Bool == true }.map(\.key)
+            if let by = m["by"] as? String, let v = o[by] as? String {
+                guard let c = (m["cases"] as? [String: [String: Any]])?[v] else { return out + ["\(type) \(v) is unknown"] }
+                let needs = c["needs"] as? [String] ?? [], may = c["may"] as? [String] ?? []
+                out += o.keys.filter { !needed.contains($0) && !needs.contains($0) && !may.contains($0) }.map { "\(type) \(v) has \($0)" }
+                needed += needs
+            }
+            return out + needed.filter { o[$0] == nil }.map { "\(type) lacks \($0)" }
+        }
+
+        let me = MeProfilePaths(core: "/tmp/me.md", library: "/tmp/l", facts: "/tmp/f")
+        let reasons: [ShownCard.Reason] = [.new, .released, .closed, .status, .folded, .reopened]
+        var sent: [BrainCommand] = [
+            .start(sessionDir: "/tmp/x", lang: "en"),
+            .start(sessionDir: "/tmp/x", lang: "en", follow: true, mode: .unprepared, route: .room, me: me, roomAuto: .questions, langAuto: true, langHint: "it",
+                   run: RunKey.of(1), answerRoute: .single),
+            .run(RunKey.of(1)), .stop, .summarize, .cardNow, .setLanguage("tr"), .setLanguageAuto(false), .setRoute(.room, roomAuto: .off, follow: false),
+            .regenerate(turn: "r1"), .regenerate(turn: "r1", question: "Why?", lang: "it", reset: true, avoid: "So."),
+            .cardMark(card: "k1", mark: "bad", turn: "r1", question: "Why?"), .cardMark(card: "k1", mark: "cleared"),
+        ]
+        sent += AnswerRoute.allCases.map { .setAnswerRoute($0) } + CallType.allCases.map { .setCallType($0) }
+        sent += reasons.map { .shown(ShownCard(cardID: "k1", turnID: "r1", reason: $0, words: 12, points: 2, bodyHeight: 210.5, msSinceTurnEnd: 900,
+                                               msSinceRead: 40, readingLine: "point3")) }
+        for c in sent { XCTAssertEqual(try problems(c.jsonLine()), [], c.jsonLine()) }
+        let turn = OutboundEvent.turn(turnID: "r1", speaker: .remote, text: "Yeah, okay", addressee: .unknown, tAudioEnd: 2, kind: .fragment)
+        XCTAssertEqual(try problems(turn.jsonLine(lang: "en")), [])
+        XCTAssertEqual(try problems(#"{"type":"control","action":"answer_route","answer_route":"both","lang":"en"}"#).count, 2, "the check itself finds faults")
+    }
+
     /// Follow my answer: `start` carries the flag (always explicit), and a `me` partial is a line the brain accepts.
     func testStartFlagAndMePartialAreBrainMessages() throws {
         let on = BrainCommand.start(sessionDir: "/tmp/x", lang: "en", follow: true).jsonLine()

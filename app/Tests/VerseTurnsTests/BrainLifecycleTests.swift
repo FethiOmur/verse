@@ -175,12 +175,14 @@ final class BrainLifecycleTests: XCTestCase {
         o.sink = rec.sink
         let transcriptURL = session.dir.appendingPathComponent("transcript.jsonl")
         o.transcriptURL = transcriptURL
+        o.answerRoute = .single
         // He changes the kind of call while the first brain listens; the folder never gets it (its save failed).
         let runner = VerseRunner(options: o)
         let run = Task { await runner.run() }
         let limit = Date().addingTimeInterval(30)
         while !fake.stdin.contains(where: { $0.obj.type == "partial" }), Date() < limit { try await Task.sleep(for: .milliseconds(20)) }
         await runner.setCallType(.personal)
+        runner.setAnswerRoute(.classic)
         _ = await run.value
 
         let transcript = ((try? String(contentsOf: transcriptURL, encoding: .utf8)) ?? "").split(separator: "\n")
@@ -206,6 +208,12 @@ final class BrainLifecycleTests: XCTestCase {
         let types = { (lines: [[String: JSONValue]]) in lines.filter { $0[string: "action"] == "call_type" }.map { $0[string: "call_type"] } }
         XCTAssertEqual(types(first), ["private"])
         XCTAssertEqual(types(second), ["private"])
+        // The same for the short card and the classic answers: the second brain has his choice in its `start`.
+        let routes = { (lines: [[String: JSONValue]]) in lines.compactMap { $0[string: "answer_route"] } }
+        XCTAssertEqual(routes(first), ["single", "classic"])
+        XCTAssertEqual(first.last { $0[string: "answer_route"] != nil }?[string: "action"], "answer_route")
+        XCTAssertEqual(routes(second), ["classic"])
+        XCTAssertEqual(second.first?[string: "answer_route"], "classic")
         XCTAssertEqual(second.dropFirst().first?[string: "action"], "call_type", "before the history and every question")
         let historyLines = second.enumerated().filter { $0.element.type == "history" }
         XCTAssertEqual(historyLines.count, 2, "before and after the re-sent question: \(second.map(\.type))")

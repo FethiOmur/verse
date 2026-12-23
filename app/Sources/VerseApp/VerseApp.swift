@@ -63,7 +63,7 @@ struct MenuBarLabel: View {
 /// The menu-bar menu (owner decisions, 24 Nov 2026): three states. Idle with a next meeting: the meeting and its session state,
 /// Start (a preview of ⌥⌘V), Start unprepared (⌥⇧⌘V), Prepare, the Session and Audio source submenus. Idle with no meeting: the
 /// same without the info rows. Running: Listening, Stop, Previous answer, Answer the last question, New answer to this question,
-/// Mark the answer bad, My update, Audio source, and the
+/// Mark the answer bad, My update, Kind of call, Audio source, Answers, and the
 /// teleprompter's controls while it is open. The call language never appears: every start runs in Settings' call language
 /// (Auto). Dictation's own language does (gap G12): the "Dictation language" submenu while dictation is on and idle of runs.
 /// Native menu rows are plain text: no colours, no badges.
@@ -146,6 +146,7 @@ struct IdleMenuSection: View {
             } label: { Text("Interview or work?", bundle: L10n.bundle) }
         }
         AudioSourceSubmenu(controller: controller)
+        AnswersSubmenu(controller: controller)
         switch controller.calendarNudge {
         case .turnOn?:
             Button { controller.turnOnCalendar() } label: { Text("Connect calendar…", bundle: L10n.bundle) }
@@ -223,6 +224,22 @@ struct CallTypeSubmenu: View {
     }
 }
 
+/// The short card or the classic answers. In a call it changes at once.
+struct AnswersSubmenu: View {
+    @ObservedObject var controller: VerseController
+
+    var body: some View {
+        Menu {
+            Picker(selection: Binding<AnswerRoute>(get: { controller.answerRoute }, set: { controller.chooseAnswerRoute($0) })) {
+                Text("Short card", bundle: L10n.bundle).tag(AnswerRoute.single)
+                Text("Classic answers", bundle: L10n.bundle).tag(AnswerRoute.classic)
+            } label: { Text("Answers", bundle: L10n.bundle) }
+            .pickerStyle(.inline)
+        } label: { Text("Answers", bundle: L10n.bundle) }
+        .disabled(!controller.canChooseAnswerRoute)
+    }
+}
+
 /// Running: the call and what can be done to it. The answer keys are written in the labels (they are global hot keys, not
 /// menu shortcuts: a menu shortcut would only work while the menu is open).
 struct RunningMenuSection: View {
@@ -251,6 +268,7 @@ struct RunningMenuSection: View {
         Divider()
         CallTypeSubmenu(controller: controller)
         AudioSourceSubmenu(controller: controller)
+        AnswersSubmenu(controller: controller)
         if prompter.isOpen {
             Button { prompter.send(.toggle) } label: {
                 if prompter.state.isPaused { Text("Start prompter", bundle: L10n.bundle) } else { Text("Pause prompter", bundle: L10n.bundle) }

@@ -40,6 +40,8 @@ public enum VT {
         public static let saySpoken = Color.white.opacity(0.35)
         /// Increase Contrast: the said words fade less, but still differ from the unsaid ones.
         public static let saySpokenContrast = Color.white.opacity(0.6)
+        /// The points of a short card.
+        public static let shortPoint = Color.white.opacity(0.85)
         public static let fill = Color.white.opacity(0.11)
         public static let fillStrong = Color.white.opacity(0.17)
     }
@@ -87,6 +89,8 @@ public enum VT {
     public enum Font {
         public static func say(_ s: CGFloat = 1) -> SwiftUI.Font { .system(size: (22 * s).rounded(), weight: .semibold) }
         public static func point(_ s: CGFloat = 1) -> SwiftUI.Font { .system(size: (15 * s).rounded()) }
+        /// The points of a short card: few, so they can be larger.
+        public static func shortPoint(_ s: CGFloat = 1) -> SwiftUI.Font { .system(size: (17 * s).rounded()) }
         public static func chip(_ s: CGFloat = 1) -> SwiftUI.Font { .system(size: (12.5 * s).rounded(), weight: .medium) }
         public static let sayTracking: CGFloat = -0.35
     /// SAY on the answer card is set in the teleprompter's "current line" type: 30 semibold, scaled by the text size.

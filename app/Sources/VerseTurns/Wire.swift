@@ -27,6 +27,12 @@ public enum RoomAuto: String, Sendable, Codable, Equatable {
     case questions, off
 }
 
+/// How the brain writes answers. `single`: one model call that first decides whether he is asked, then writes one short card (the `card`
+/// messages of `protocol/messages.json`). `classic`: the older tiers, sent as deltas.
+public enum AnswerRoute: String, Sendable, Codable, Equatable, CaseIterable {
+    case single, classic
+}
+
 /// `start.me`: the files of the permanent "me" layer (`~/Library/Application Support/Verse/profile/`).
 public struct MeProfilePaths: Sendable, Equatable {
     public var core: String
@@ -279,8 +285,9 @@ public enum RunKey {
 /// What became visible on the island (`shown`), for the session's event log: numbers and short names, never text.
 public struct ShownCard: Sendable, Equatable {
     public enum Reason: String, Sendable {
-        /// A card or a new version of it, a card that had been held back, the card went away, a message took its place.
-        case new, released, closed, status
+        /// A card or a new version of it, a card that had been held back, the card went away, a message took its place, the card folded away
+        /// by itself, he brought it back.
+        case new, released, closed, status, folded, reopened
     }
 
     public var cardID: String
@@ -341,8 +348,10 @@ public enum BrainCommand: Sendable, Equatable {
     /// with it and when it differs from `lang`.
     ///
     /// `run` (`RunKey`) is known only to a brain restarted in a call that is already heard; the first one is told with `run`.
+    /// `answerRoute` is his choice; without it the brain takes its own default.
     case start(sessionDir: String, lang: String, follow: Bool = false, mode: SessionMode? = nil, route: AudioRoute? = nil,
-               me: MeProfilePaths? = nil, roomAuto: RoomAuto? = nil, langAuto: Bool = false, langHint: String? = nil, run: String? = nil)
+               me: MeProfilePaths? = nil, roomAuto: RoomAuto? = nil, langAuto: Bool = false, langHint: String? = nil, run: String? = nil,
+               answerRoute: AnswerRoute? = nil)
     /// The call is heard from now on, and this is its key.
     case run(String)
     /// Something became visible on the island; the brain writes it to events.jsonl.
@@ -370,6 +379,9 @@ public enum BrainCommand: Sendable, Equatable {
     /// He chose or changed what kind of call this is (`control call_type`); its `call.json` already says it. The brain reads the session
     /// folder again.
     case setCallType(CallType)
+    /// He switched between the short card and the classic answers (`control answer_route`). The brain replies with `answer_route`, the route
+    /// in force from then on.
+    case setAnswerRoute(AnswerRoute)
     /// A restarted brain's transcript of the call so far (oldest first, bounded by `HistoryTurn.bounded`): the brain stores the
     /// turns and fires nothing for them.
     case history([HistoryTurn])
@@ -377,9 +389,10 @@ public enum BrainCommand: Sendable, Equatable {
     public func jsonLine() -> String {
         var obj: [String: Any]
         switch self {
-        case .start(let dir, let lang, let follow, let mode, let route, let me, let roomAuto, let langAuto, let langHint, let run):
+        case .start(let dir, let lang, let follow, let mode, let route, let me, let roomAuto, let langAuto, let langHint, let run, let answerRoute):
             obj = ["type": "start", "session_dir": dir, "lang": lang, "follow": follow, "protocol": Self.protocolNumber]
             if let run { obj["run"] = run }
+            if let answerRoute { obj["answer_route"] = answerRoute.rawValue }
             if langAuto {
                 obj["lang_auto"] = true
                 if let langHint, langHint != lang { obj["lang_hint"] = langHint }
@@ -410,6 +423,7 @@ public enum BrainCommand: Sendable, Equatable {
             if let roomAuto { obj["room_auto"] = roomAuto.rawValue }
             if let follow { obj["follow"] = follow }
         case .setCallType(let type): obj = ["type": "control", "action": "call_type", "call_type": type.rawValue]
+        case .setAnswerRoute(let route): obj = ["type": "control", "action": "answer_route", "answer_route": route.rawValue]
         case .history(let turns):
             obj = ["type": "history", "turns": HistoryTurn.bounded(turns).map(\.object)]
         }

@@ -79,6 +79,67 @@ final class PrepPackViewTests: XCTestCase {
         XCTAssertEqual(PrepPack.checks(review: "## Answer bank\n- a line\n"), [])
     }
 
+    /// The bank keeps three points; the pack of a note has every point, the follow-up questions, the topics and the parts that are neither.
+    func testTheWholeNoteIsThere() throws {
+        let pack = """
+        # Northwind weekly
+
+        ## MEETING
+        - Goal: agree on the date.
+
+        ## DO NOT SAY (from the prep note. Never state any of these.)
+        - the name of the pilot customer (instead: one of our customers) | prep:L9
+
+        ## FACTS
+        [f001] The import tool reads 12 file types.
+
+        ## POSITIONS (from the prep note)
+        - One release a week.
+
+        ## MY QUESTIONS (what the owner wants to ask them)
+        - Who decides about the date?
+        [b009] Q: Do you have questions for us?
+        A: Yes, two.
+
+        ## MY UPDATE (the owner's own status for this meeting)
+        ### Today
+        - I write the error messages.
+
+        ## ANSWER BANK (prepared answers by topic)
+        ### The import tool
+        [b001] Q: Is it ready?
+        A: Yes, for the pilot.
+        - One.
+        - Two.
+        - Three.
+        - Four.
+          Q: When can we launch? A: After the pilot.
+        ### The team
+        - Plain text of the topic.
+        [b002] Q: Who tests it?
+        A: Dana and I.
+
+        ## GLOSSARY
+        [g001] dry run: an import that writes nothing
+        """
+        let d = try folder(["pack.md": pack, "bank.jsonl": """
+        {"id":"b001","question":"Is it ready?","opener":"Yes, for the pilot.","points":["One.","Two.","Three."]}
+        {"id":"b002","question":"Who tests it?","opener":"Dana and I.","points":[]}
+        {"id":"b007","question":"Cut from the pack?","opener":"Yes.","points":["Still here."]}
+        """])
+        let p = PrepPack.load(d)
+        XCTAssertEqual(p.questions.map(\.topic), ["The import tool", "The team", ""])
+        XCTAssertEqual(p.questions[0].points, ["One.", "Two.", "Three.", "Four."])
+        XCTAssertEqual(p.questions[0].followUps, ["Q: When can we launch? A: After the pilot."])
+        XCTAssertEqual(p.questions[1].points, [], "the text of the topic belongs to no answer")
+        XCTAssertEqual(p.questions[2].points, ["Still here."])
+        XCTAssertEqual(p.parts.map(\.kind), [.meeting, .mine, .update, .positions, .never, .terms])
+        XCTAssertEqual(p.parts.first { $0.kind == .never }?.lines, ["the name of the pilot customer (instead: one of our customers)"])
+        XCTAssertEqual(p.parts.first { $0.kind == .mine }?.lines, ["Who decides about the date?", "Do you have questions for us?", "Yes, two."])
+        XCTAssertEqual(p.parts.first { $0.kind == .terms }?.lines, ["dry run: an import that writes nothing"])
+        XCTAssertEqual(p.parts.first { $0.kind == .update }?.lines, ["Today", "I write the error messages."])
+    }
+
     func testAFolderWithoutPrepIsEmpty() throws {
         XCTAssertTrue(PrepPack.load(try folder([:])).isEmpty)
     }

@@ -43,6 +43,12 @@ public final class AppSettings: ObservableObject {
     @Published public var matchThreshold: Double { didSet { defaults.set(matchThreshold, forKey: "matchThreshold") } }
     @Published public var textScale: TextScale { didSet { defaults.set(textScale.rawValue, forKey: "textScale") } }
     @Published public var cardTimeout: Double { didSet { defaults.set(cardTimeout, forKey: "cardTimeoutV2") } }
+    /// Short cards: an old one folds away by itself.
+    @Published public var cardFolds: Bool { didSet { defaults.set(cardFolds, forKey: "cardFolds") } }
+    /// The short card or the classic answers. `VerseController.chooseAnswerRoute` also tells a running call.
+    @Published public var answerRoute: AnswerRoute { didSet { defaults.set(answerRoute.rawValue, forKey: "answerRoute") } }
+    /// What everybody has who never chose.
+    public static let defaultAnswerRoute = AnswerRoute.classic
     @Published public var cardWidth: Double { didSet { defaults.set(cardWidth, forKey: "cardWidth") } }
     @Published public var cardMaxHeight: Double { didSet { defaults.set(cardMaxHeight, forKey: "cardMaxHeight") } }
     @Published public var islandOpacity: Double { didSet { defaults.set(islandOpacity, forKey: "islandOpacity") } }
@@ -105,6 +111,8 @@ public final class AppSettings: ObservableObject {
         matchThreshold = d.object(forKey: "matchThreshold") as? Double ?? 0.55
         textScale = TextScale(rawValue: d.string(forKey: "textScale") ?? "") ?? .medium
         cardTimeout = d.object(forKey: "cardTimeoutV2") as? Double ?? 0
+        cardFolds = d.object(forKey: "cardFolds") as? Bool ?? true
+        answerRoute = d.string(forKey: "answerRoute").flatMap(AnswerRoute.init(rawValue:)) ?? Self.defaultAnswerRoute
         cardWidth = (d.object(forKey: "cardWidth") as? Double ?? 600).clamped(to: Self.cardWidthRange)
         cardMaxHeight = (d.object(forKey: "cardMaxHeight") as? Double ?? 460).clamped(to: Self.cardMaxHeightRange)
         islandOpacity = (d.object(forKey: "islandOpacity") as? Double ?? 0.62).clamped(to: Self.islandOpacityRange)
@@ -152,7 +160,9 @@ public final class AppSettings: ObservableObject {
     }
 
     public var overlayConfig: OverlayConfig {
-        OverlayConfig(cardTimeout: cardTimeout > 0 ? cardTimeout : .infinity, otherNames: Self.list(otherParticipants))
+        var c = OverlayConfig(cardTimeout: cardTimeout > 0 ? cardTimeout : .infinity, otherNames: Self.list(otherParticipants))
+        c.cardFolds = cardFolds
+        return c
     }
 }
 

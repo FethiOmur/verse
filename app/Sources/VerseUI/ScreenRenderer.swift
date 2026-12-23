@@ -34,6 +34,7 @@ public enum ScreenRenderer {
         var spokenWords = 0
         /// The page of `sampleUpdate` that covers the card, from 0.
         var updatePage: Int?
+        var updatePages: [UpdatePage]?
         /// Taller than the scene's own height for an answer that would not fit there.
         var canvasHeight: CGFloat = 440
         public init(name: String, state: OverlayState, width: Double = 600, prompter: PrompterModel? = nil) {
@@ -364,6 +365,97 @@ public enum ScreenRenderer {
                update("update-2-answer-waiting-narrow", 1, i4, width: narrow), update("update-3", 2, idle), hovered]
     }
 
+    /// What the short card says in the renders, in the three languages: one line at its limit of 18 words, points at theirs of 14.
+    private struct ShortText {
+        var ask: String, say: String, long: String, points: [String], openAsk: String, openSay: String, add: String, unknownAsk: String, hint: String
+        var update: UpdatePage
+
+        static func of(_ lang: String) -> ShortText {
+            switch lang {
+            case "it":
+                return ShortText(ask: "Come hai spostato gli orari dei traghetti", say: "Abbiamo spostato una linea alla volta, con il vecchio orario sempre attivo.",
+                                 long: "Abbiamo spostato una linea alla volta, tenendo attivo il vecchio orario finché ogni partenza non corrispondeva per due settimane.",
+                                 points: ["Un controllo notturno confrontava tutte le partenze dei due orari.",
+                                          "Ogni differenza veniva corretta al mattino, prima che partisse il primo traghetto della giornata.",
+                                          "L’ultima linea è passata dopo due settimane senza errori."],
+                                 openAsk: "Quando è iniziato il progetto", openSay: "È iniziato in primavera, subito dopo il progetto del porto.",
+                                 add: "il mese esatto", unknownAsk: "Se hai la patente nautica", hint: "La tua idea sui traghetti notturni",
+                                 update: UpdatePage(part: .today, say: "Oggi scrivo la guida breve per il porto.", points: ["Poi guardo i due commenti aperti sulla pagina di ricerca."]))
+            case "tr":
+                return ShortText(ask: "Vapur tarifesini nasıl taşıdığın", say: "Her seferinde tek bir hattı taşıdık, eski tarife de yanında çalışmaya devam etti.",
+                                 long: "Her seferinde tek bir hattı taşıdık ve bütün kalkışlar iki hafta boyunca birebir tutana kadar eski tarifeyi açık bıraktık.",
+                                 points: ["Her gece bir kontrol iki tarifedeki bütün kalkışları karşılaştırdı.",
+                                          "Farkları her sabah, günün ilk vapuru kalkmadan önce tek tek düzelttik.",
+                                          "Son hat, hatasız geçen iki haftadan sonra taşındı."],
+                                 openAsk: "Projenin ne zaman başladığı", openSay: "İlkbaharda, liman projesinin hemen ardından başladı.",
+                                 add: "tam olarak hangi ay", unknownAsk: "Tekne ehliyetin olup olmadığı", hint: "Gece vapurları hakkında görüşün",
+                                 update: UpdatePage(part: .today, say: "Bugün liman için kısa kılavuzu yazıyorum.", points: ["Sonra arama sayfasındaki iki açık yoruma bakacağım."]))
+            default:
+                return ShortText(ask: "How you moved the ferry timetable", say: "We moved one route at a time, and kept the old timetable running beside it.",
+                                 long: "We moved one route at a time, and kept the old timetable running until every departure matched for two weeks.",
+                                 points: ["A nightly check compared every departure in both timetables.",
+                                          "We fixed each difference in the morning, before the first ferry of the day left.",
+                                          "The last route moved after two weeks without an error."],
+                                 openAsk: "When the ferry project started", openSay: "It started in spring, right after the harbour project.",
+                                 add: "the exact month", unknownAsk: "Whether you have a boat licence", hint: "Your view on night boats",
+                                 update: UpdatePage(part: .today, say: "Today I write the short guide for the harbour.", points: ["Then I look at the two open comments on the search page."]))
+            }
+        }
+    }
+
+    /// Every state of the short card, in the language of the interface.
+    static func shortCardShots(width: Double = 600) -> [Shot] {
+        let t = ShortText.of(L10n.code)
+        var idle = OverlayState()
+        idle.running = true
+        idle.activity = .listening
+        idle.answerRoute = .single
+        func card(_ ask: String, _ say: String? = nil, _ points: [String] = [], phase: ShortCard.Phase = .answer, add: String? = nil) -> OverlayState {
+            var s = idle
+            var c = OverlayCard(turnID: "r3", question: ask)
+            c.cardID = "k1"
+            c.say = say
+            c.bullets = points
+            c.short = ShortCard(phase: phase, add: add)
+            s.card = c
+            s.addresseeTag = L10n.tr("for you")
+            return s
+        }
+        func with(_ s: OverlayState, _ change: (inout OverlayState) -> Void) -> OverlayState {
+            var s = s
+            change(&s)
+            return s
+        }
+        func shot(_ name: String, _ s: OverlayState, _ tweak: (inout Shot) -> Void = { _ in }) -> Shot {
+            var sh = Shot(name: "short-" + name, state: s, width: width)
+            tweak(&sh)
+            return sh
+        }
+        let two = card(t.ask, t.say, Array(t.points.prefix(2)))
+        let failing = with(idle) { $0.status = OverlayReducer.errorStatus(reason: OverlayReducer.answersFailingReason) }
+        return [
+            shot("01-asking", with(card(t.ask, phase: .waiting)) { $0.activity = .thinking }),
+            shot("02-partial", card(t.ask, t.say)),
+            shot("03-final-0-points", card(t.openAsk, t.openSay)),
+            shot("04-final-2-points", two),
+            shot("05-final-3-points", card(t.ask, t.long, t.points)),
+            shot("06-you-add", card(t.openAsk, t.openSay, add: t.add)),
+            shot("07-not-in-notes", with(card(t.unknownAsk, phase: .nothingInNotes)) { $0.keyNote = .notInNotes }),
+            shot("08-hint", with(idle) { $0.keyNote = .hint(t.hint) }),
+            shot("09-failed", with(idle) { $0.keyNote = .noAnswer }),
+            shot("10-folded", with(idle) { $0.keyNote = .folded }),
+            shot("11-update-over-new-answer", two) { $0.updatePage = 0; $0.updatePages = [t.update] },
+            shot("12-reading", with(two) { $0.card?.struck = [0] }) { $0.spokenWords = 8 },
+            shot("13-next-answer-coming", with(two) { $0.activity = .thinking }),
+            shot("14-hint-over-card", with(two) { $0.keyNote = .hint(t.hint) }),
+            shot("15-pressed-again", with(two) { $0.keyNote = .newAnswer }),
+            shot("16-hover", card(t.ask, t.long, t.points)) { $0.hover = true },
+            shot("17-all-lines-and-add", card(t.ask, t.long, t.points, add: t.add)),
+            shot("18-answers-failing", failing),
+            shot("19-contrast", card(t.openAsk, t.openSay, [t.points[0]], add: t.add)) { $0.a11y = IslandA11y(reduceTransparency: true, increaseContrast: true) },
+        ]
+    }
+
     /// Shows the named sample states one after the other in the real notch panel (`--preview-overlay`), then closes
     /// it. The panel is the same one a session uses, so this checks the real placement against the notch.
     public static func preview(names: [String], seconds: Double, settings: AppSettings) async {
@@ -392,7 +484,7 @@ public enum ScreenRenderer {
         // VERSE_RENDER_LANG=it|tr|en renders the island in that interface language (set before the sample states are built).
         let renderLanguage = ProcessInfo.processInfo.environment["VERSE_RENDER_LANG"].flatMap(InterfaceLanguage.init(rawValue:))
         if let renderLanguage { L10nState.shared.apply(renderLanguage) }
-        let shots = shots ?? sampleShots()
+        let shots = shots ?? sampleShots() + shortCardShots()
         var out: [URL] = []
         let suite = "\(AppIdentity.bundleID).render"
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -412,7 +504,7 @@ public enum ScreenRenderer {
                     let url = dir.appendingPathComponent("\(shot.name)-\(b.rawValue)\(suffix).png")
                     try await render(shot.state, settings: settings, backdrop: b, prompter: shot.prompter, a11y: shot.a11y,
                                      practiceCapsule: shot.practiceCapsule, hover: shot.hover, spokenWords: shot.spokenWords,
-                                     updatePage: shot.updatePage, canvasHeight: shot.canvasHeight, to: url)
+                                     updatePage: shot.updatePage, updatePages: shot.updatePages ?? sampleUpdate, canvasHeight: shot.canvasHeight, to: url)
                     out.append(url)
                 }
             }
@@ -422,10 +514,10 @@ public enum ScreenRenderer {
 
     static func render(_ state: OverlayState, settings: AppSettings, backdrop: Backdrop, prompter: PrompterModel? = nil,
                               a11y: IslandA11y? = nil, practiceCapsule: Bool = false, hover: Bool = false, spokenWords: Int = 0,
-                              updatePage: Int? = nil, canvasHeight: CGFloat = canvas.height, to url: URL) async throws {
+                              updatePage: Int? = nil, updatePages: [UpdatePage] = sampleUpdate, canvasHeight: CGFloat = canvas.height, to url: URL) async throws {
         let model = OverlayModel()
         model.show(state)
-        if let updatePage { model.showUpdateForPreview(sampleUpdate, page: updatePage) }
+        if let updatePage { model.showUpdateForPreview(updatePages, page: updatePage) }
         let canvas = CGSize(width: canvas.width, height: canvasHeight)
         let prompter = prompter ?? PrompterModel()
         if spokenWords > 0, let say = state.card?.say { prompter.cardReading.presentForPreview(say: say, spokenWords: spokenWords) }

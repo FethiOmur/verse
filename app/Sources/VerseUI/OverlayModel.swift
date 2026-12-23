@@ -29,8 +29,10 @@ public final class OverlayModel: ObservableObject {
     /// card goes on behind the page, and what acts on a card never sees the page.
     private var updatePages: [UpdatePage] = []
     @Published public private(set) var updateIndex: Int?
-    /// The turn whose answer was live when the update opened: an answer to another turn is waiting behind it.
+    /// What the live answer was about when the update opened (`AnswerHistory.subject`): an answer to something else is waiting behind it.
     private var answeredAtOpen: String?
+    /// The pointer is over the island, from its first moment on: an old card does not fold under it.
+    private var pointerInside = false
     private var shown = ShownTracker()
     private var shownTimer: (timer: Timer, due: TimeInterval)?
     /// The height of the island's body as it is laid out; the view sets it.
@@ -90,8 +92,16 @@ public final class OverlayModel: ObservableObject {
 
     /// Runs the card timeout (call it on a timer; tests call it with a moved clock).
     public func tick() {
-        reducer.tick(now: clock())
+        reducer.tick(now: clock(), hold: cardHold)
         publish()
+    }
+
+    /// What keeps an old short card open: he reads it, the pointer is over it, or something covers it.
+    private var cardHold: CardFold.Hold {
+        let reading = readingNow?() ?? ReadingProgress()
+        let read = reading.say != nil && reading.say == state.card?.say ? reading.msSinceRead : nil
+        return CardFold.Hold(sinceRead: read.map { Double($0) / 1000 }, pointer: pointerInside,
+                             covered: updateIndex != nil || history.isPinned || reducer.prompterOpen)
     }
 
     /// The running call's time cue (from its `call.json`); nil when it has none.
@@ -101,9 +111,11 @@ public final class OverlayModel: ObservableObject {
     }
 
     public func sessionStarting(lang: String, session: String = "", app: String? = nil, route: AudioRoute? = nil, unprepared: Bool = false,
-                                auto: Bool = false, callType: CallType? = nil, asksCallType: Bool = false, profileMissing: Bool = false) {
+                                auto: Bool = false, callType: CallType? = nil, asksCallType: Bool = false, profileMissing: Bool = false,
+                                answerRoute: AnswerRoute = .classic) {
         reducer.sessionStarting(lang: lang, session: session, app: app, route: route, unprepared: unprepared, auto: auto,
-                                callType: callType, asksCallType: asksCallType, profileMissing: profileMissing, now: clock())
+                                callType: callType, asksCallType: asksCallType, profileMissing: profileMissing,
+                                answerRoute: answerRoute, now: clock())
         history.clear()
         turnOrder = [:]
         marks = CardMarks()
@@ -137,6 +149,7 @@ public final class OverlayModel: ObservableObject {
     public func pointer(over: Bool) {
         pointerRest?.cancel()
         pointerRest = nil
+        pointerInside = over
         guard over else {
             reducer.pointerOver(false, now: clock())
             publish()
@@ -214,7 +227,7 @@ public final class OverlayModel: ObservableObject {
             moveHistory(by: "click") { $0.returnToLive() }
             return
         }
-        reducer.collapse()
+        reducer.collapse(now: clock())
         publish()
     }
 
@@ -237,6 +250,7 @@ public final class OverlayModel: ObservableObject {
         guard let i = updateIndex, let page = updateOnScreen else { return history.display(state) }
         var s = state
         s.card = page.card(number: i + 1)
+        if state.answerRoute == .single { s.card?.short = ShortCard(phase: .answer) }     // the look of the cards around it
         s.nudge = nil               // it would read as a point of his update; it is still there when he closes the page
         s.addresseeTag = ""         // the wing names whom an answer is for, and this is none
         return s
@@ -246,13 +260,23 @@ public final class OverlayModel: ObservableObject {
     public func showEarlierAnswer() {
         guard state.running, state.sim == nil else { return }
         closeUpdate(by: "back")
+        // The card that folded away is the last one: it comes back as it was.
+        if reopenFolded(by: "back") { return }
         moveHistory(by: "back") { $0.back() }
     }
 
-    /// Forward (the island's button, ⌥⌘→): one answer newer, then live again.
+    private func reopenFolded(by: String) -> Bool {
+        guard !history.isPinned, reducer.reopenFolded(now: clock()) else { return false }
+        historyLog?("history reopened by=\(by)")
+        publish()
+        return true
+    }
+
+    /// Forward (the island's button, ⌥⌘→): one answer newer, then live again. On live it brings back the card that folded away.
     public func showNewerAnswer() {
         guard state.running else { return }
         if closeUpdate(by: "newer") { return }
+        if reopenFolded(by: "forward") { return }
         moveHistory(by: "forward") { $0.forward() }
     }
 
@@ -303,7 +327,7 @@ public final class OverlayModel: ObservableObject {
     /// An answer to another turn than the one he left came while the update was open.
     var answerWaiting: Bool {
         guard updateIndex != nil, let card = state.card, AnswerHistory.isAnswer(card) else { return false }
-        return card.turnID != answeredAtOpen
+        return AnswerHistory.subject(of: card) != answeredAtOpen
     }
 
     /// The quiet line above a page.
@@ -335,7 +359,7 @@ public final class OverlayModel: ObservableObject {
             closeUpdate(by: "key")
             return
         }
-        if updateIndex == nil { answeredAtOpen = state.card.flatMap { AnswerHistory.isAnswer($0) ? $0.turnID : nil } }
+        if updateIndex == nil { answeredAtOpen = state.card.flatMap { AnswerHistory.isAnswer($0) ? AnswerHistory.subject(of: $0) : nil } }
         historyLog?("update \(updateIndex == nil ? "open" : "turn") page=\(next + 1)")
         updateIndex = next
         trackShown()
@@ -364,6 +388,7 @@ public final class OverlayModel: ObservableObject {
         let now = clock()
         let reading = readingNow?() ?? ReadingProgress()
         var view = ShownTracker.View()
+        view.folded = reducer.foldedCardID
         if state.running, state.sim == nil {
             let drawn = displayState
             switch IslandKind.resolve(drawn, prompterOpen: reducer.prompterOpen) {
@@ -580,6 +605,7 @@ public final class OverlayModel: ObservableObject {
             if !marks.marks.isEmpty { marks = CardMarks() }
         } else {
             h.observe(state.card)
+            for card in reducer.takeOffScreenCards() { h.record(card) }
             for card in reducer.backgroundCards.values.sorted(by: { $0.turnID < $1.turnID }) { h.record(card) }
         }
         let before = history.pinnedKey

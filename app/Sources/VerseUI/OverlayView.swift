@@ -52,6 +52,8 @@ struct IslandBand: View {
     /// Back to the earlier answer, beside Stop in the wing (nil: there is none to go back to). Only on a capsule wide enough
     /// for both buttons; the hot keys and the card's control row always have it.
     var onBack: (() -> Void)?
+    /// The buttons of a short card, in the wing while the pointer is over it.
+    var cardControls: AnyView?
     @Environment(\.islandHover) private var hover
 
     var body: some View {
@@ -93,7 +95,7 @@ struct IslandBand: View {
             IslandDot(dot == .live || dot == .quiet ? .cue : dot)
         case .card(let c):
             IslandDot(IslandSignal.dot(state))
-            if c.say == nil {
+            if c.say == nil, c.short?.phase != .nothingInNotes {
                 LiveLevelBars(side: .remote, fallback: state.remoteBars)
             } else if c.following {
                 LiveLevelBars(side: .me, fallback: state.meBars)
@@ -116,6 +118,7 @@ struct IslandBand: View {
         case .sim, .statusPanel(.stopConfirm): return nil
         case .statusPanel: return state.pressWing
         case .capsule where hover && state.running && onStop != nil: return state.pressWing
+        case .card where hover && cardControls != nil: return state.pressWing
         default: return state.wing
         }
     }
@@ -169,6 +172,8 @@ struct IslandBand: View {
             }
         case .prompter:
             if let p = prompter { Text(verbatim: "\(p.page) / \(p.pages)").monospacedDigit() }
+        case .card where hover && cardControls != nil:
+            cardControls
         case .card where state.timeCue != nil:
             TimeCueText(cue: state.timeCue ?? .soon)
         case .card(let c):
@@ -315,7 +320,8 @@ public struct OverlayView: View {
         VStack(spacing: 0) {
             IslandBand(state: state, kind: kind, metrics: metrics, width: width, prompter: prompterInfo,
                        onStop: { model.stopSession() }, stopping: model.stopping,
-                       onBack: model.history.canGoBack ? { model.showEarlierAnswer() } : nil)
+                       onBack: model.history.canGoBack ? { model.showEarlierAnswer() } : nil,
+                       cardControls: state.running && state.card?.short != nil ? AnyView(shortCardControls) : nil)
                 .contentShape(Rectangle())
                 // Click the band: close the card (or the start-up panel). The panel never becomes key, so Esc can't
                 // reach it; the click is the dismiss.
@@ -386,7 +392,7 @@ public struct OverlayView: View {
                 .onTapGesture { model.collapse() }   // a click on the row clears the topic hints
                 .overlay(alignment: .bottomTrailing) { stopRow }
         case .card(let card):
-            LiveCardView(card: card, scale: scale, maxHeight: max(maxIslandHeight - metrics.capsuleHeight, 120), reading: prompter.cardReading,
+            LiveCardView(card: card, scale: scale, width: width, maxHeight: max(maxIslandHeight - metrics.capsuleHeight, 120), reading: prompter.cardReading,
                          onHidden: { model.hiddenDeepPoints = $0 },
                          marker: model.updateMarker ?? model.history.marker, update: model.updateOnScreen, nudge: state.nudge, onDismissNudge: { model.dismissNudge() })
                 .overlay(alignment: .bottom) {
@@ -394,9 +400,30 @@ public struct OverlayView: View {
                     let buttons = CardControlRow.buttons(canGoForward: model.history.canGoForward || model.updateOnScreen != nil,
                                                          hasAnswer: model.answerOnScreen != nil)
                     ResizeGrip(onDrag: resize, onEnd: { dragStart = nil })
-                        .offset(x: state.running ? CardControlRow.gripShift(cardWidth: cardWidth, buttons: buttons) : 0)
+                        .offset(x: state.running && card.short == nil ? CardControlRow.gripShift(cardWidth: cardWidth, buttons: buttons) : 0)
                 }
-                .overlay(alignment: .bottomTrailing) { stopRow }
+                .overlay(alignment: .bottomTrailing) { if card.short == nil { stopRow } }
+        }
+    }
+
+    /// The same buttons for a short card, in the band. Where the wing is narrow, Stop and the new answer stay.
+    private var shortCardControls: some View {
+        let fits = CardControlRow.inWing(cardWidth: cardWidth, notchWidth: metrics.notchWidth)
+        let forward = model.history.canGoForward || model.updateOnScreen != nil
+        let live = model.updateOnScreen != nil ? !model.history.isPinned : model.history.forwardReturnsToLive
+        let hasAnswer = model.answerOnScreen != nil
+        return HStack(spacing: CardControlRow.buttonSpacing) {
+            if fits >= 4, model.history.canGoBack {
+                IslandHistoryButton(direction: .back, enabled: true, compact: true) { model.showEarlierAnswer() }
+            }
+            if forward, fits >= (hasAnswer ? 3 : 2) {
+                IslandHistoryButton(direction: live ? .live : .forward, enabled: true, compact: true) { model.showNewerAnswer() }
+            }
+            if hasAnswer, fits >= 2 {
+                IslandRegenerateButton(enabled: model.canRegenerate, compact: true) { model.regenerate() }
+                if fits >= 4 { IslandMarkButton(mark: .bad, marked: model.markOnScreen == .bad, compact: true) { model.mark(.bad) } }
+            }
+            IslandStopButton(stopping: model.stopping, compact: true) { model.stopSession() }
         }
     }
 
