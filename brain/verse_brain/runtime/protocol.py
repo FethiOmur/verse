@@ -28,6 +28,9 @@ IN_TYPES = {"start", "partial", "turn", "bank_hit", "control"}
 # `shown{card_id,turn_id,words,points,body_height,ms_since_turn_end,reason,me_active,say_words_said,ms_since_read,reading_line}` (Swift ->
 # brain): what became visible on the island. The brain only writes it to events.jsonl. Numbers and short names (`shown_fields`), never text.
 IN_TYPES |= {"shown"}
+# `turn_amend{turn_id,text}` (Swift -> brain), additive: the text of a turn that was already sent, completed (a late "?", the rest of a cut
+# word). It corrects the transcript and starts nothing.
+IN_TYPES |= {"turn_amend"}
 SHOWN_NUMBERS = ("words", "points", "body_height", "ms_since_turn_end", "say_words_said", "ms_since_read")
 SHOWN_NAMES = ("card_id", "turn_id", "reason", "reading_line")
 _NAME = re.compile(r"[\w.:-]{1,40}")
@@ -284,7 +287,7 @@ def parse_line(line: str) -> dict | None:
     if msg["type"] in TURN_ID_TYPES and not isinstance(msg.get("turn_id"), str):
         raise ValueError(f"{msg['type']} without a string turn_id")
     # A turn's text is stored in the transcript before anything else reads it: a non-string there would break every later request.
-    if msg["type"] in ("partial", "turn") and not isinstance(msg.get("text"), str):
+    if msg["type"] in ("partial", "turn", "turn_amend") and not isinstance(msg.get("text"), str):
         raise ValueError(f"{msg['type']} without a string text")
     # The speaker is a dict key when the transcript is rendered: an unhashable one would fail every later card and the summary.
     if msg["type"] in ("partial", "turn") and "speaker" in msg and not isinstance(msg["speaker"], str):
@@ -294,7 +297,7 @@ def parse_line(line: str) -> dict | None:
     return msg
 
 
-TURN_ID_TYPES = {"partial", "turn", "bank_hit"}
+TURN_ID_TYPES = {"partial", "turn", "turn_amend", "bank_hit"}
 
 
 def _is_number(v: object) -> bool:

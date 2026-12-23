@@ -76,6 +76,9 @@ public enum OutboundEvent: Codable, Sendable, Equatable {
     case turn(turnID: String, speaker: Speaker, text: String, addressee: Addressee, tAudioEnd: Double, kind: TurnKind = .statement)
     case bankHit(turnID: String, bankID: String, score: Double)
     case chip(turnID: String, kind: String, text: String, sourceRef: String, factID: String)
+    /// The last closed turn of the other side with its text completed (a late `?`, the rest of a cut word). The brain corrects its
+    /// transcript; nothing is answered for it. A brain that does not know the message skips it.
+    case turnAmend(turnID: String, text: String)
 
     private enum Key: String, CodingKey {
         case type, turn_id, speaker, text, cue, t_audio_end, addressee, bank_id, score, kind, source_ref, fact_id, lang, cue_why, cue_strong, ack
@@ -88,7 +91,7 @@ public enum OutboundEvent: Codable, Sendable, Equatable {
 
     public var turnID: String {
         switch self {
-        case .partial(let id, _, _, _, _), .turn(let id, _, _, _, _, _), .bankHit(let id, _, _), .chip(let id, _, _, _, _): return id
+        case .partial(let id, _, _, _, _), .turn(let id, _, _, _, _, _), .bankHit(let id, _, _), .chip(let id, _, _, _, _), .turnAmend(let id, _): return id
         }
     }
 
@@ -98,6 +101,7 @@ public enum OutboundEvent: Codable, Sendable, Equatable {
         case .turn: return "turn"
         case .bankHit: return "bank_hit"
         case .chip: return "chip"
+        case .turnAmend: return "turn_amend"
         }
     }
 
@@ -137,6 +141,9 @@ public enum OutboundEvent: Codable, Sendable, Equatable {
             try c.encode(text, forKey: .text)
             try c.encode(ref, forKey: .source_ref)
             try c.encode(factID, forKey: .fact_id)
+        case .turnAmend(let id, let text):
+            try c.encode(id, forKey: .turn_id)
+            try c.encode(text, forKey: .text)
         }
     }
 
@@ -170,6 +177,8 @@ public enum OutboundEvent: Codable, Sendable, Equatable {
         case "chip":
             self = .chip(turnID: id, kind: try c.decode(String.self, forKey: .kind), text: try c.decode(String.self, forKey: .text),
                          sourceRef: try c.decode(String.self, forKey: .source_ref), factID: try c.decodeIfPresent(String.self, forKey: .fact_id) ?? "")
+        case "turn_amend":
+            self = .turnAmend(turnID: id, text: try c.decode(String.self, forKey: .text))
         default:
             throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unknown event type")
         }

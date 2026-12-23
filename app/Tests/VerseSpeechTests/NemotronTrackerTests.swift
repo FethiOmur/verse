@@ -35,17 +35,69 @@ final class NemotronTrackerTests: XCTestCase {
         XCTAssertNil(t.finalIfDue(silenceRun: 5, lastVoicedEnd: 1.3, decodedEnd: 9), "one final per utterance")
     }
 
-    func testLatePunctuationAfterFinalIsDroppedAndNextUtteranceStartsClean() {
+    /// Every result as text, a final marked with "." in front and a completion with "+added" behind.
+    private func shown(_ rs: [EngineResult]) -> [String] { rs.map { ($0.isFinal ? "." : "") + $0.text + ($0.added.map { "+" + $0 } ?? "") } }
+
+    /// The model writes the "?" only when the next speech starts: it completes the final, over the same audio.
+    func testALateQuestionMarkCompletesTheFinalAndTheNextUtteranceStartsClean() throws {
+        for mark in ["?", ".", "!", "\u{2581}?"] {
+            var t = NemotronUtteranceTracker()
+            var all = question
+            _ = t.ingest(all)
+            let final = try XCTUnwrap(t.finalIfDue(silenceRun: 1, lastVoicedEnd: 1.3, decodedEnd: 2))
+            all.append(tok(mark, 5.0))
+            let late = t.ingest(all)
+            let sign = String(mark.last!)
+            XCTAssertEqual(shown(late), [".What is the main risk\(sign)+\(sign)"])
+            XCTAssertEqual(late.first?.start, final.start)
+            XCTAssertEqual(late.first?.end, final.end, "the mark is no sound")
+            XCTAssertFalse(t.isOpen)
+            all.append(tok("\u{2581}Thanks", 5.2))
+            XCTAssertEqual(shown(t.ingest(all)), ["Thanks"], "the mark is told once")
+        }
+    }
+
+    func testOtherSignsAfterAFinalChangeNothing() {
         var t = NemotronUtteranceTracker()
-        var all = question
+        _ = t.ingest(question)
+        _ = t.finalizeOpen()
+        XCTAssertEqual(shown(t.ingest(question + [tok(",", 5), tok("\u{2581}yes", 5.2)])), ["yes"])
+        var first = NemotronUtteranceTracker()
+        XCTAssertEqual(shown(first.ingest([tok("?", 0.1)])), [])
+        XCTAssertEqual(shown(first.ingest([tok("?", 0.1), tok("\u{2581}Hello", 0.4)])), ["Hello"], "nothing was said before it")
+    }
+
+    func testALoneWordStartMarkerStartsTheNextWord() {
+        var t = NemotronUtteranceTracker()
+        XCTAssertEqual(shown(t.ingest(question + [tok("\u{2581}", 1.4), tok("now", 1.5)])), ["What is the main risk now"])
+        // Also when the utterance ends right after the marker.
+        var cut = NemotronUtteranceTracker()
+        let all = question + [tok("\u{2581}", 1.4)]
+        _ = cut.ingest(all)
+        XCTAssertEqual(cut.finalizeOpen()?.text, "What is the main risk")
+        XCTAssertEqual(shown(cut.ingest(all + [tok("now", 3)])), ["now"])
+    }
+
+    /// The speaker paused inside a word, and the utterance ended there.
+    func testTheRestOfAWordAfterAFinalJoinsThatWord() {
+        var t = NemotronUtteranceTracker()
+        var all = [tok("\u{2581}the", 0.1), tok("\u{2581}migra", 0.4)]
         _ = t.ingest(all)
-        XCTAssertNotNil(t.finalIfDue(silenceRun: 1, lastVoicedEnd: 1.3, decodedEnd: 2))
-        // The model emits "?" only when the next speech starts, then the next word.
-        all.append(tok("?", 5.0))
-        XCTAssertTrue(t.ingest(all).isEmpty, "late '?' must not open an utterance")
-        XCTAssertFalse(t.isOpen)
-        all.append(tok("\u{2581}Thanks", 5.2))
-        XCTAssertEqual(t.ingest(all).map(\.text), ["Thanks"])
+        let final = t.finalizeOpen()
+        all += [tok("tion", 1.2)]
+        let rest = t.ingest(all)
+        XCTAssertEqual(shown(rest), [".the migration+tion"])
+        XCTAssertEqual(rest.first?.end, final?.end)
+        all += [tok("?", 1.9), tok("\u{2581}So", 2)]
+        XCTAssertEqual(shown(t.ingest(all)), [".the migration?+?", "So"])
+        var s = NemotronUtteranceTracker()
+        all = [tok("\u{2581}what", 0.1)]
+        _ = s.ingest(all)
+        _ = s.finalizeOpen()
+        all += [tok("'", 1)]
+        XCTAssertEqual(shown(s.ingest(all)), [])
+        all += [tok("s", 1.1)]
+        XCTAssertEqual(shown(s.ingest(all)), [".what's+'s"])
     }
 
     func testPunctuationInsideAnOpenUtteranceAttachesToTheWord() {

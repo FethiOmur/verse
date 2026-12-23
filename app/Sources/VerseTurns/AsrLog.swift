@@ -9,7 +9,7 @@ import VerseSpeech
 ///
 /// Every line has the run key (`run`), the kind (`ev`) and the run time in seconds (`t`):
 /// - `start`: language, route and turn settings; `listen`: they changed (a switch); `flush`: the open turns were closed
-/// - `result`: a recognizer result (`ch`, `text`, `final`, `a0`..`a1` its audio, `engine`, `lang`, `conf`)
+/// - `result`: a recognizer result (`ch`, `text`, `final`, `a0`..`a1` its audio, `engine`, `lang`, `conf`; `added`: it completes that final)
 /// - `level`: both channels every 50 ms for one second from `t`, in whole dB (-120: exact silence, null: not measured)
 /// - `tick`: the moments (`ms` after `t`) at which the turn engine looked at the clock, with the loudness (`db`) it was told
 /// - `turn`: a turn it closed (`closed_by` also tells `cap`, which the brain sees as `quiet`); no text, the replay has it
@@ -72,6 +72,7 @@ final class AsrLog: @unchecked Sendable {
                        "a1": num(e.audioEnd), "lang": .string(e.lang)]
         if let x = e.engine { o["engine"] = .string(x) }
         if let c = e.confidence { o["conf"] = num(c) }
+        if let x = e.added { o["added"] = .string(x) }
         put("result", at: e.emittedAt, o)
     }
 

@@ -1043,6 +1043,8 @@ class Brain:
             self.on_partial(msg)
         elif t == "turn":
             self.on_turn(msg)
+        elif t == "turn_amend":
+            self.on_turn_amend(msg)
         elif t == "bank_hit":
             self.on_bank_hit(msg)
         elif t == "history":
@@ -1296,7 +1298,7 @@ class Brain:
         task = self._warm_task
         if task is None or task.done() or self._warm_queue is None:
             return
-        live = any(m.get("type") not in ("history", "control") or m.get("action") == "card_now" for m in self._warm_queue)
+        live = any(m.get("type") not in ("history", "control", "turn_amend") or m.get("action") == "card_now" for m in self._warm_queue)
         if live:
             await asyncio.wait({task}, timeout=self.config.stop_warm_wait_s)
             if task.done():
@@ -1315,6 +1317,8 @@ class Brain:
                 known.add(m["turn_id"])
                 self.turns.append(Turn(m["turn_id"], str(m.get("speaker", "remote")), str(m.get("text", ""))))
                 added += 1
+            elif m.get("type") == "turn_amend":
+                self.on_turn_amend(m)
         self.emitter.metric("", "warm_queue_at_stop", messages=len(queued), turns_added=added)
 
     async def _prewarm_and_report(self) -> bool:
@@ -2570,6 +2574,32 @@ class Brain:
         self._maybe_roll()     # after the tiers have been launched: a summary only ever runs in a quiet moment
         if self.nudges is not None:
             self._nudge_turn(msg)   # after the answer path is done with the turn; never raises
+
+    def on_turn_amend(self, msg: dict) -> None:
+        """`turn_amend`: the text of a finished turn of the other side, completed. Only what later requests read is corrected; no card, no
+        match and no request comes of it."""
+        tid, new = msg["turn_id"], msg["text"].strip()
+        i = next((i for i in range(len(self.turns) - 1, -1, -1) if self.turns[i].turn_id == tid and self.turns[i].speaker in REMOTE_SPEAKERS), None)
+        if i is None or not new:
+            return
+        row = self.turns[i]
+        old = row.text.strip()
+        at = new.rfind(old)
+        if at >= 0:
+            new = new[at:]             # the room route may have taken his own reading off the front
+        elif row.speaker == "room":
+            return                     # whose words these are cannot be told
+        if new == old:
+            return
+        self.turns[i] = Turn(tid, row.speaker, new)
+        self.writer.amend(tid, new)
+        st = self.ts.get(tid)
+        if st is not None:
+            if st.piece_text.strip() == old:
+                st.piece_text = new
+            if st.final_text.endswith(old):
+                st.final_text = st.final_text[:len(st.final_text) - len(old)] + new
+        self._ev("turn_amend", turn=tid, words=len(tokens(new)), text=clip(new))
 
     def _on_turn(self, msg: dict) -> None:
         tid = msg["turn_id"]

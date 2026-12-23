@@ -25,8 +25,8 @@ struct NemotronWord: Equatable {
 /// Why a boundary of our own: the model emits the trailing `?` / `.` only when the *next* speech starts (about 3 s
 /// after the question in the bench), so waiting for punctuation makes finals ~3 s late. Words are final as soon as
 /// they appear, so the boundary comes from the audio: `endSilence` of silence and the chunk containing the end of
-/// speech (plus `settleMargin`) decoded. A punctuation-only token that arrives after a final belongs to that
-/// utterance and is dropped, not turned into an utterance of its own.
+/// speech (plus `settleMargin`) decoded. What arrives after a final and belongs to it (its `?`, or the rest of a word that was cut: a
+/// piece without a word-start marker) completes that final: it is delivered once more, with the same range (`EngineResult.added`).
 struct NemotronUtteranceTracker {
     /// Silence that ends an utterance.
     var endSilence: TimeInterval = 0.5
@@ -38,6 +38,10 @@ struct NemotronUtteranceTracker {
     private var startTok = 0
     private var seen = 0
     private(set) var words: [NemotronWord] = []
+    /// The last final and the pieces that came after it and belong to it.
+    private var finished: (final: EngineResult, tail: String)?
+    /// The newest token is a word-start marker on its own: the next piece starts a word, also after a final.
+    private var endsWithMarker = false
 
     var isOpen: Bool { !words.isEmpty }
 
@@ -48,10 +52,12 @@ struct NemotronUtteranceTracker {
     static func group(_ tokens: ArraySlice<NemotronToken>, firstIndex: Int) -> [NemotronWord] {
         var out: [NemotronWord] = []
         var idx = firstIndex
+        var marked = false           // a marker on its own came right before
         for t in tokens {
-            let starts = t.text.hasPrefix("\u{2581}")
+            let starts = t.text.hasPrefix("\u{2581}") || marked
             let piece = t.text.replacingOccurrences(of: "\u{2581}", with: "")
             defer { idx += 1 }
+            marked = piece.isEmpty
             if piece.isEmpty { continue }
             if out.isEmpty || (starts && !isPunctuationOnly(piece)) {
                 out.append(NemotronWord(text: piece, start: t.start, end: t.end, firstTok: idx, lastTok: idx))
@@ -75,12 +81,15 @@ struct NemotronUtteranceTracker {
     mutating func ingest(_ tokens: [NemotronToken]) -> [EngineResult] {
         guard tokens.count > seen else { return [] }
         seen = tokens.count
-        if words.isEmpty {
-            // Late punctuation of the utterance that was just finalized.
-            while startTok < tokens.count, Self.isPunctuationOnly(tokens[startTok].text) { startTok += 1 }
-        }
-        words = Self.group(tokens[startTok...], firstIndex: startTok)
+        endsWithMarker = tokens.last?.text == "\u{2581}"
         var out: [EngineResult] = []
+        if words.isEmpty, let completed = complete(tokens) { out.append(completed) }
+        words = Self.group(tokens[startTok...], firstIndex: startTok)
+        // Signs before the first word are no utterance.
+        if let first = words.first, Self.isPunctuationOnly(first.text) {
+            words.removeFirst()
+            if let next = words.first { startTok = next.firstTok }
+        }
         if words.count > 1, let first = words.first, let last = words.last, last.end - first.start > maxUtteranceSeconds {
             out.append(result(Array(words.dropLast()), final: true))
             startTok = last.firstTok
@@ -90,11 +99,43 @@ struct NemotronUtteranceTracker {
         return out
     }
 
+    /// Takes the tokens that belong to the last final. Returns that final again when they change its text.
+    private mutating func complete(_ tokens: [NemotronToken]) -> EngineResult? {
+        guard let (last, before) = finished else { return nil }
+        var tail = before
+        while startTok < tokens.count {
+            var n = 1
+            var text = tokens[startTok].text
+            if text == "\u{2581}" {
+                guard startTok + 1 < tokens.count else { break }
+                text += tokens[startTok + 1].text
+                n = 2
+            }
+            let piece = text.replacingOccurrences(of: "\u{2581}", with: "")
+            // A piece with a marker starts something new, unless it is the end of the sentence.
+            if text.hasPrefix("\u{2581}"), !piece.allSatisfy({ "?.!".contains($0) }) { break }
+            tail += piece
+            startTok += n
+        }
+        // A sign that joins two pieces ("'") only counts once the second one is there.
+        func shown(_ s: String) -> String {
+            String(s[..<(s.lastIndex { $0.isLetter || $0.isNumber || "?.!".contains($0) }.map(s.index(after:)) ?? s.startIndex)])
+        }
+        let added = String(shown(tail).dropFirst(shown(before).count))
+        finished = (last, tail)
+        guard !added.isEmpty else { return nil }
+        var r = last
+        r.text += shown(tail)
+        r.added = added
+        return r
+    }
+
     /// Final for the open utterance (everything decoded so far belongs to it).
     mutating func finalizeOpen() -> EngineResult? {
         guard !words.isEmpty else { return nil }
         let r = result(words, final: true)
-        startTok = seen
+        finished = (r, "")
+        startTok = endsWithMarker ? seen - 1 : seen
         words = []
         return r
     }

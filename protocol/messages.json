@@ -81,6 +81,15 @@
         "cue_strong": {"type": "bool"}
       }
     },
+    "turn_amend": {
+      "from": "app",
+      "doc": "The text of the other side's last finished turn, completed: the recognizer wrote its question mark or the rest of its last word late. The brain corrects its transcript, so the next answer reads it. It starts no card. A brain that does not know the message skips it.",
+      "fields": {
+        "type": {"type": "string", "required": true, "values": ["turn_amend"]},
+        "turn_id": {"type": "string", "required": true},
+        "text": {"type": "string", "required": true, "doc": "The whole text of the turn, not only what was added."}
+      }
+    },
     "control": {
       "from": "app",
       "doc": "What he does during the call, and what the app has to tell.",
@@ -294,6 +303,13 @@
       "steps": [
         {"app": {"type": "turn", "turn_id": "r26", "speaker": "remote", "text": "Right, okay.", "addressee": "unknown", "t_audio_end": 455.0, "kind": "fragment", "ack": true}},
         {"app": {"type": "turn", "turn_id": "r27", "speaker": "remote", "text": "We opened a second office near the canal last summer.", "addressee": "unknown", "t_audio_end": 461.2, "kind": "statement"}}
+      ]
+    },
+    {
+      "name": "the question mark comes late: the transcript is corrected and no card begins",
+      "steps": [
+        {"app": {"type": "turn", "turn_id": "r28", "speaker": "remote", "text": "You keep the old boats for the summer", "addressee": "unknown", "t_audio_end": 470.3, "kind": "statement", "closed_by": "quiet"}},
+        {"app": {"type": "turn_amend", "turn_id": "r28", "text": "You keep the old boats for the summer?"}}
       ]
     },
     {

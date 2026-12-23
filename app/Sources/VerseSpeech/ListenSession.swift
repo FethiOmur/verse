@@ -146,6 +146,7 @@ public actor ListenSession {
         let counters = self.counters
         let remoteEnvelope = built[.remote]?.envelope
         let roomRoute = config.micAsRemote
+        let completedFinals = config.completedFinals
         let issueCont = issueContinuation
 
         let heard = built.mapValues { _ in LastResult() }
@@ -155,10 +156,11 @@ public actor ListenSession {
             let engine = p.engine
             do {
                 try await p.start(clock: clock, onIssue: { issueCont.yield($0) }) { r, origin in
+                    if r.added != nil, !completedFinals { return }
                     let event = TranscriptEvent(channel: channel, text: r.text, isFinal: r.isFinal,
                                                 audioStart: origin + r.start, audioEnd: origin + r.end,
-                                                emittedAt: clock.now(), lang: lang, confidence: r.confidence, engine: engine.engineName)
-                    last?.note(event)
+                                                emittedAt: clock.now(), lang: lang, confidence: r.confidence, engine: engine.engineName, added: r.added)
+                    if r.added == nil { last?.note(event) }
                     if channel == .me, let remoteEnvelope,
                        let f = gate.features(mic: micEnvelope, remote: remoteEnvelope, start: event.audioStart, end: event.audioEnd) {
                         let verdict = gate.verdict(f)

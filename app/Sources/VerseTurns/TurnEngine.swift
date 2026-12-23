@@ -246,6 +246,8 @@ public actor TurnEngine {
         var isFinal: Bool
         /// Session time of the result that last set this segment (the topic trigger's window runs on it).
         var at: Double
+        /// The text before a late `?` or the rest of its last word completed it (`amend`).
+        var heard: String? = nil
     }
 
     private struct Turn {
@@ -273,11 +275,19 @@ public actor TurnEngine {
         var continues: String?
         /// The owner's turn right before this one, with no other remote turn in between.
         var answersMe: String?
+
+        /// The text the end of the turn is judged by. A late completion is no new speech: it neither shortens nor lengthens the wait.
+        var heardText: String { segments.contains { $0.heard != nil } ? TurnEngine.joined(segments.map { $0.heard ?? $0.text }) : text }
     }
 
     private struct Closed {
         var tokens: [String]
         var audioEnd: Double
+        /// The turn as it was sent, for `amend`. nil: it was not sent.
+        var id: String? = nil
+        var segments: [Segment] = []
+        /// The words in front of `tokens` that belong to an earlier turn.
+        var stripped: [String] = []
     }
 
     private var config: TurnConfig
@@ -413,6 +423,7 @@ public actor TurnEngine {
         var out = advance(to: e.emittedAt)
         let heard = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !heard.isEmpty else { return out }
+        if let added = e.added { return out + amend(e, added: added) }
         // The session's own names, spelled as the session spells them ("l'anterna" -> "Lantern"): cues, bank hits, chips and
         // the brain all see the corrected text.
         let text = config.correctTerms ? corrector.correct(heard, lang: config.lang) : heard
@@ -512,12 +523,14 @@ public actor TurnEngine {
     // MARK: endpoint
 
     private func endpointMs(_ t: Turn) -> Int {
-        t.cue && Cues.endsComplete(t.text, lang: config.lang) ? config.cueEndpointMs : config.plainEndpointMs
+        let text = t.heardText
+        let cue = text == t.text ? t.cue : Cues.hasCue(text, lang: turnLang(text))
+        return cue && Cues.endsComplete(text, lang: config.lang) ? config.cueEndpointMs : config.plainEndpointMs
     }
 
     /// A remote turn that is not finished yet: too short or cut off in the middle of a clause.
     private func isFragment(_ t: Turn) -> Bool {
-        Cues.isFragment(t.text, lang: config.lang, minWords: config.minTurnWords)
+        Cues.isFragment(t.heardText, lang: config.lang, minWords: config.minTurnWords)
     }
 
     /// When the turn is over. Text only: `T` after the last text change. With audio levels: `T` after the remote audio
@@ -742,7 +755,7 @@ public actor TurnEngine {
         let tokens = Text.tokens(turn.text, lang: config.lang)
         // A turn that was opened by stripping an earlier turn's words keeps them in front, so the chain of turns of one
         // cumulative recognizer result can be stripped again.
-        closedRemote = Closed(tokens: (turn.stripPrefix ?? []) + tokens, audioEnd: turn.audioEnd)
+        closedRemote = Closed(tokens: (turn.stripPrefix ?? []) + tokens, audioEnd: turn.audioEnd, segments: turn.segments, stripped: turn.stripPrefix ?? [])
         // Nothing but fillers: not worth a model call.
         if tokens.isEmpty || Cues.isOnlyHesitation(turn.text, lang: config.lang) { return [] }
         remoteSinceMe += 1
@@ -754,6 +767,7 @@ public actor TurnEngine {
         var audioEnd = turn.audioEnd
         if byQuiet, levelsSeen, lastActive.isFinite, lastActive >= turn.startedAt - 3 { audioEnd = max(audioEnd, lastActive - 0.05) }
         lastRemoteSent = (turn.id, audioEnd)
+        closedRemote?.id = turn.id
         ownerSpokeSinceRemote = false
         return [endHit].compactMap { $0 } + [Timed(at: t, event: .turn(turnID: turn.id, speaker: remoteSpeaker, text: turn.text, addressee: who, tAudioEnd: audioEnd,
                                           kind: remoteKind(turn, lang: turnLanguage, closedBy: reason)), lang: turnLanguage,
@@ -970,7 +984,45 @@ public actor TurnEngine {
         }
     }
 
+    // MARK: a final that is completed later
+
+    /// The recognizer completed a final it had already delivered (`TranscriptEvent.added`). The words go into the open turn, or into the
+    /// last closed turn of the other side, which is sent again as `turn_amend`. No time of any turn changes.
+    private func amend(_ e: TranscriptEvent, added: String) -> [Timed] {
+        func complete(_ segments: inout [Segment]) -> String? {
+            guard let i = segments.lastIndex(where: { abs($0.end - e.audioEnd) <= 0.1 }) else { return nil }
+            let whole = segments[i].text + added
+            segments[i].heard = segments[i].heard ?? segments[i].text
+            segments[i].text = config.correctTerms && added.contains(where: \.isLetter) ? corrector.correct(whole, lang: config.lang) : whole
+            return Self.joined(segments.map(\.text))
+        }
+        if e.channel == .me {
+            if var mine = me, let text = complete(&mine.segments) {
+                mine.text = text
+                me = mine
+            }
+            return []
+        }
+        if var turn = remote, let text = complete(&turn.segments) {
+            turn.text = text
+            remote = turn
+            let lang = turnLang(text)
+            let match = Cues.cueMatch(text, lang: lang)
+            let sendsCue = match != nil && roomAutoAllows(text, lang: lang)
+            return [Timed(at: now, event: .partial(turnID: turn.id, speaker: remoteSpeaker, text: text, cue: sendsCue, tAudioEnd: e.audioEnd), lang: lang,
+                          cue: sendsCue ? match : nil, continues: turn.continues)]
+        }
+        guard var closed = closedRemote, let id = closed.id, let text = complete(&closed.segments) else { return [] }
+        closed.tokens = closed.stripped + Text.tokens(text, lang: config.lang)
+        closedRemote = closed
+        return [Timed(at: now, event: .turnAmend(turnID: id, text: text))]
+    }
+
     // MARK: segments
+
+    private static func joined(_ texts: [String]) -> String {
+        texts.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
 
     static let slack = 0.08
 
@@ -988,8 +1040,7 @@ public actor TurnEngine {
         turn.segments.removeAll { replaces($0, start: start, end: end) }
         turn.segments.append(Segment(start: start, end: end, text: text, isFinal: isFinal, at: now))
         turn.segments.sort { $0.start < $1.start }
-        let joined = turn.segments.map(\.text).joined(separator: " ")
-            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let joined = joined(turn.segments.map(\.text))
         turn.audioEnd = max(turn.audioEnd, end)
         if joined != turn.text {
             turn.text = joined

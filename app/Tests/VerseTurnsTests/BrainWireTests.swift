@@ -208,6 +208,10 @@ final class BrainWireTests: XCTestCase {
         for c in sent { XCTAssertEqual(try problems(c.jsonLine()), [], c.jsonLine()) }
         let turn = OutboundEvent.turn(turnID: "r1", speaker: .remote, text: "Yeah, okay", addressee: .unknown, tAudioEnd: 2, kind: .fragment)
         XCTAssertEqual(try problems(turn.jsonLine(lang: "en")), [])
+        let amended = OutboundEvent.turnAmend(turnID: "r1", text: "How did you test it?")
+        XCTAssertEqual(try problems(amended.jsonLine(lang: "en")), [])
+        XCTAssertTrue(amended.isForBrain)
+        XCTAssertEqual(OutboundEvent.decodeLenient(amended.jsonLine()), amended)
         XCTAssertEqual(try problems(#"{"type":"control","action":"answer_route","answer_route":"both","lang":"en"}"#).count, 2, "the check itself finds faults")
     }
 

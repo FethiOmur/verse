@@ -942,3 +942,35 @@ def test_room_route_his_own_reading_is_no_question(tmp_path):
     n, c = run(play())
     c.check()
     assert n == 1 and len(c.asked) == 1 and [t.speaker for t in c.b.turns] == ["room", "me", "room"]
+
+
+# ---------------------------------------------------------------- a text that is completed later
+def test_a_completed_turn_is_read_by_the_next_answer_and_starts_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERSE_EVENTS", "1")
+
+    async def play():
+        c = await Call(tmp_path, CARD).start()
+        await c.turn("r1", "You keep the old kiosks for the summer")
+        n = len(c.asked), len(c.cards)
+        await c.b.handle({"type": "turn_amend", "turn_id": "r1", "text": "You keep the old kiosks for the summer?"})
+        await settle(c.b)
+        assert (len(c.asked), len(c.cards)) == n
+        await c.b.handle({"type": "turn_amend", "turn_id": "r9", "text": "Nobody said this?"})
+        await c.turn("r2", "and how many are there", continues="r1")
+        return c
+
+    c = go(play())
+    assert [t.text for t in c.b.turns] == ["You keep the old kiosks for the summer?", "and how many are there"]
+    assert "You keep the old kiosks for the summer?" in "\n".join(tail(c.asked[-1]))
+    logged = [json.loads(x) for x in (c.dir / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(e["turn"], e["text"]) for e in logged if e["ev"] == "turn_amend"] == [("r1", "You keep the old kiosks for the summer?")]
+
+
+def test_a_completed_room_turn_keeps_his_own_reading_out(tmp_path):
+    async def play():
+        c = await Call(tmp_path, CARD).start(route="single")
+        await c.turn("r1", "how many run in Ghent", speaker="room")          # what the room route left of a longer turn
+        await c.b.handle({"type": "turn_amend", "turn_id": "r1", "text": "Seven run today. how many run in Ghent?"})
+        return c
+
+    assert [t.text for t in go(play()).b.turns] == ["how many run in Ghent?"]

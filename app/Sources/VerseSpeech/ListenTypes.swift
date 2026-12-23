@@ -17,9 +17,11 @@ public struct TranscriptEvent: Sendable, Codable, Equatable {
     public var confidence: Double?
     /// The engine that made the result.
     public var engine: String?
+    /// `EngineResult.added`: this completes a final that was already delivered. Only with `ListenConfig.completedFinals`.
+    public var added: String?
 
     public init(channel: Channel, text: String, isFinal: Bool, audioStart: TimeInterval, audioEnd: TimeInterval,
-                emittedAt: TimeInterval, lang: String, confidence: Double? = nil, engine: String? = nil) {
+                emittedAt: TimeInterval, lang: String, confidence: Double? = nil, engine: String? = nil, added: String? = nil) {
         self.channel = channel
         self.text = text
         self.isFinal = isFinal
@@ -29,6 +31,7 @@ public struct TranscriptEvent: Sendable, Codable, Equatable {
         self.lang = lang
         self.confidence = confidence
         self.engine = engine
+        self.added = added
     }
 }
 
@@ -61,6 +64,9 @@ public struct ListenConfig: Sendable {
     /// A channel more than `LagWatch.tooFar` seconds behind starts its recognizer again at the live position and skips what it
     /// had not reached (a call: an old answer is worth less than a current one). Off: every word counts, however late (a dictation).
     public var restartWhenBehind: Bool = false
+    /// Also deliver a final once more when its last word or its question mark comes late (`TranscriptEvent.added`). Off: for a reader that
+    /// takes every final for new words.
+    public var completedFinals: Bool = false
     /// Off: voice processing ducks the meeting audio (>= 8 dB even at the minimum level, measured).
     public var voiceProcessing: Bool = false
     /// Silence appended after a file or memory clip so the recognizer settles, as it would in a live call.

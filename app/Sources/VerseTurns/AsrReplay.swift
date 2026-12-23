@@ -92,7 +92,7 @@ public enum AsrReplay {
                 guard let ch = o[string: "ch"].flatMap(Channel.init(rawValue:)), let text = o[string: "text"], let final = o[bool: "final"],
                       let a0 = o[double: "a0"], let a1 = o[double: "a1"] else { runs[runs.count - 1].unreadable += 1; continue }
                 out = await engine.ingestTimed(TranscriptEvent(channel: ch, text: text, isFinal: final, audioStart: a0, audioEnd: a1, emittedAt: t,
-                                                               lang: o[string: "lang"] ?? "en", confidence: o[double: "conf"], engine: o[string: "engine"]))
+                                                               lang: o[string: "lang"] ?? "en", confidence: o[double: "conf"], engine: o[string: "engine"], added: o[string: "added"]))
             case "tick":
                 guard case .array(let ms)? = o["ms"], case .array(let db)? = o["db"], ms.count == db.count else { runs[runs.count - 1].unreadable += 1; continue }
                 for (m, d) in zip(ms, db) { out += await engine.noteRemoteLevel(d.double, at: t + (m.double ?? 0) / 1000) }
@@ -106,7 +106,12 @@ public enum AsrReplay {
                 if let turn = logged(o, at: t) { runs[runs.count - 1].logged.append(turn) }
             default: continue
             }
-            runs[runs.count - 1].turns += out.compactMap(turn)
+            for t in out {
+                if let closed = turn(t) { runs[runs.count - 1].turns.append(closed) }
+                if case .turnAmend(let id, let text) = t.event, let i = runs[runs.count - 1].turns.lastIndex(where: { $0.id == id }) {
+                    runs[runs.count - 1].turns[i].text = text
+                }
+            }
         }
         return runs
     }

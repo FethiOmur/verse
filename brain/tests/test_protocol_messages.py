@@ -173,3 +173,12 @@ def test_a_wrong_nested_field_is_found():
     ready = copy.deepcopy(next(m for _, _, m in STEPS if m.get("state") == "ready" and m["notes"]))
     del ready["notes"]["answers"]
     assert problems(ready) == ["notes.answers is missing"]
+
+
+@pytest.mark.parametrize("bad", [{"text": "So?"}, {"turn_id": "r1"}, {"turn_id": "r1", "text": 3}, {"turn_id": 1, "text": "So?"}])
+def test_a_completed_turn_needs_its_id_and_its_text(bad):
+    assert P.parse_line(json.dumps({"type": "turn_amend", "turn_id": "r1", "text": "So?"}))["text"] == "So?"
+    with pytest.raises(ValueError):
+        P.parse_line(json.dumps({"type": "turn_amend", **bad}))
+    with pytest.raises(ValueError, match="unknown message type"):       # what an older brain says to it, and goes on
+        P.parse_line(json.dumps({"type": "turn_amend_of_tomorrow", **bad}))

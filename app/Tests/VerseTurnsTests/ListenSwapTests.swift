@@ -59,6 +59,8 @@ final class SwapRig: @unchecked Sendable {
     private var sources_: [RecordingSource] = []
     /// "lang|room" or "lang|meeting" -> what the recognizer of that channel says when the audio it was fed reaches `end`.
     var scripts: [String: [Channel: [EngineResult]]] = [:]
+    /// Results of the remote channel that come later than their audio.
+    var late: [(due: Double, result: EngineResult)] = []
     /// What a real recognizer costs: loading a model, and flushing at the end of its input.
     var prepareDelay = 0.4
     var finishDelay = 0.15
@@ -119,6 +121,7 @@ final class SwapEngine: TranscriptionEngine, @unchecked Sendable {
     func start(input: AsyncStream<AnalyzerInput>, onResult: @escaping @Sendable (EngineResult) -> Void) async throws {
         let ch = lock.withLockUnchecked { channel }
         var pending = (rig.scripts["\(lang)|\(room ? "room" : "meeting")"]?[ch] ?? []).sorted { $0.end < $1.end }
+        var late = ch == .remote ? rig.late : []
         task = Task.detached {
             var fed = 0.0
             var lastVolatile: EngineResult?
@@ -129,6 +132,7 @@ final class SwapEngine: TranscriptionEngine, @unchecked Sendable {
                     lastVolatile = r.isFinal ? nil : r
                     pending.removeFirst()
                 }
+                while let l = late.first, l.due <= fed { onResult(l.result); late.removeFirst() }
             }
             if let v = lastVolatile { onResult(EngineResult(text: v.text, isFinal: true, start: v.start, end: v.end)) }
         }

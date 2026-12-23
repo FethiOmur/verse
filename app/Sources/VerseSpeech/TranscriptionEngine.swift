@@ -13,13 +13,17 @@ public struct EngineResult: Sendable {
     public var end: TimeInterval
     /// Mean per-word confidence (0...1) where the engine reports one (the Apple engines do); nil otherwise.
     public var confidence: Double?
+    /// Set when this is the final of the same range once more, completed: what was added to its end ("?", or the rest of a word that had
+    /// been cut). It is no new speech.
+    public var added: String?
 
-    public init(text: String, isFinal: Bool, start: TimeInterval, end: TimeInterval, confidence: Double? = nil) {
+    public init(text: String, isFinal: Bool, start: TimeInterval, end: TimeInterval, confidence: Double? = nil, added: String? = nil) {
         self.text = text
         self.isFinal = isFinal
         self.start = start
         self.end = end
         self.confidence = confidence
+        self.added = added
     }
 }
 

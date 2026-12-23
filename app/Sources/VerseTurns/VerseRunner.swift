@@ -684,6 +684,11 @@ public final class VerseRunner: @unchecked Sendable {
                     if o.trace { log(String(format: "trace shadow %@ t=%.2f-%.2f conf=%@ %@", r.lang, r.start, r.end, r.confidence.map { String(format: "%.2f", $0) } ?? "-", r.text)) }
                 }
             case .event(let e):
+                if e.added != nil {      // no new speech: only the turn it belongs to has to know
+                    asr?.result(e)
+                    dispatch(await engine.ingestTimed(e))
+                    continue
+                }
                 if !e.isFinal, e.channel == .remote { detector.hear(start: e.audioStart, end: e.audioEnd) }
                 if e.isFinal, detector.auto,
                    let hint = detector.note(LangFinal(channel: e.channel, lang: e.lang, text: e.text, start: e.audioStart, end: e.audioEnd,
@@ -830,6 +835,7 @@ public final class VerseRunner: @unchecked Sendable {
         cfg.bleedGate = o.bleedGate
         cfg.contextualStrings = state.withLock { $0.vocabulary }
         cfg.restartWhenBehind = true
+        cfg.completedFinals = true
         cfg.statusSink = { [weak self] in self?.engineStatus($0) }
         return cfg
     }
@@ -1450,6 +1456,17 @@ public final class VerseRunner: @unchecked Sendable {
         return false
     }
 
+    /// A turn's completed text, wherever a later brain would get the turn from.
+    private static func amend(_ s: inout State, _ id: String, _ text: String) {
+        if let i = s.history.lastIndex(where: { $0.turnID == id }) { s.history[i].text = text }
+        func completed(_ ev: OutboundEvent) -> OutboundEvent {
+            guard case .turn(id, let speaker, _, let addressee, let end, let kind) = ev else { return ev }
+            return .turn(turnID: id, speaker: speaker, text: text, addressee: addressee, tAudioEnd: end, kind: kind)
+        }
+        s.pendingQuestion = s.pendingQuestion.map(completed)
+        s.lastQuestion = s.lastQuestion.map { (completed($0.event), $0.sent) }
+    }
+
     private func dispatch(_ timed: [TurnEngine.Timed]) {
         for t in timed {
             let ev = t.event
@@ -1468,6 +1485,7 @@ public final class VerseRunner: @unchecked Sendable {
                             s.history.append(h)
                             if s.history.count > HistoryTurn.maxTurns { s.history.removeFirst(s.history.count - HistoryTurn.maxTurns) }
                         }
+                        if case .turnAmend(let id, let text) = ev { Self.amend(&s, id, text) }
                         switch s.phase {
                         case .running:
                             if question { s.lastQuestion = (ev, Date()); s.questionLang[ev.turnID] = t.lang; s.questionFields[ev.turnID] = fields }
@@ -1637,6 +1655,7 @@ public final class VerseRunner: @unchecked Sendable {
                 + lines.filter { !$0.isEmpty }.map { "\n    " + $0 }.joined()
         case "answer_route": return "answers: \(s("answer_route"))"
         case "turn": return "heard \(tid) [\(s("speaker")), for \(s("addressee"))]: \(s("text"))"
+        case "turn_amend": return "completed \(tid): \(s("text"))"
         case "partial": return "  ... \(tid): \(s("text"))\((o["cue"] as? Bool) == true ? "  (question cue)" : "")"
         case "bank_hit": return "  bank \(tid): \(s("bank_id")) score \(n("score"))\(s("via").isEmpty ? "" : " (\(s("via")))")"
         case "chip": return "  chip \(tid) [\(s("kind"))]: \(s("text")) (\(s("source_ref")))"

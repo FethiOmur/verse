@@ -372,6 +372,12 @@ class AnswerRoute:
                 self._utterances[before] = (before, None, row.text)
         self._utterances[tid] = (self._utterances[before][0] if before is not None else tid, before, text)
 
+    def amend(self, tid: str, text: str) -> None:
+        """The words of a turn were completed: what is asked from now on reads them."""
+        if tid in self._utterances:
+            root, before, _ = self._utterances[tid]
+            self._utterances[tid] = (root, before, text)
+
     def _pieces(self, tid: str) -> list[str]:
         out, at = [], tid
         while at is not None and len(out) < 200:
