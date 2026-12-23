@@ -16,8 +16,12 @@ public enum VT {
     public static let accentHairline = Color.black.opacity(0.14)
     /// Status only (credit, permission), never decoration.
     public static let amber = Color(red: 1.00, green: 0.71, blue: 0.28)         // #FFB547
-    /// Status only (errors).
-    public static let coral = Color(red: 1.00, green: 0.42, blue: 0.37)         // #FF6B5E
+    /// Status only (errors). #FF6B5E on dark surfaces (the island is always dark), #B3261E on light ones, where the bright one is
+    /// too weak to read (2.6:1).
+    public static let coral = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(srgbRed: 1.00, green: 0.42, blue: 0.37, alpha: 1)
+            : NSColor(srgbRed: 179 / 255, green: 38 / 255, blue: 30 / 255, alpha: 1)
+    })
     /// Island surface under Reduce Transparency.
     public static let islandSolid = Color(red: 0.055, green: 0.059, blue: 0.067) // #0E0F11
 
@@ -54,8 +58,8 @@ public enum VT {
         }
 
         public var primary: Color { dark ? .white.opacity(0.92) : .black.opacity(0.86) }
-        public var secondary: Color { increaseContrast ? primary : (dark ? .white.opacity(0.58) : .black.opacity(0.54)) }
-        public var tertiary: Color { increaseContrast ? primary.opacity(0.8) : (dark ? .white.opacity(0.36) : .black.opacity(0.34)) }
+        public var secondary: Color { increaseContrast ? primary : (dark ? .white.opacity(0.68) : .black.opacity(0.66)) }
+        public var tertiary: Color { increaseContrast ? primary.opacity(0.8) : (dark ? .white.opacity(0.54) : .black.opacity(0.56)) }
         public var background: Color { dark ? Color(red: 0.114, green: 0.114, blue: 0.125) : Color(red: 0.961, green: 0.961, blue: 0.969) }
         private var solid: Bool { reduceTransparency || increaseContrast }
         /// Inset groups on the window glass. A fill, never glass.

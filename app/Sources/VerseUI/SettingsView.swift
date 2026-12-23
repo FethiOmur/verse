@@ -152,6 +152,8 @@ public struct SettingsView: View {
     /// Render only (`--render-home`): the page header and the Meetings group, so that group can be looked at whole.
     var meetingsOnly = false
     @ObservedObject private var embeddingModel = EmbeddingModelInstaller.shared
+    /// Decided once, when the page opens: switching the last test setting off does not pull the group from under the pointer.
+    @State private var testingOpened = false
     @Environment(\.homeInk) private var ink
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -180,6 +182,9 @@ public struct SettingsView: View {
             SettingsEarlierAnswersSection(controller: controller).padding(.top, 12)
 
             if !meetingsOnly { remainingSections }
+        }
+        .onAppear {
+            testingOpened = Self.showsTesting(optionHeld: NSEvent.modifierFlags.contains(.option), settings: settings, launchedFake: controller.fakeBrain)
         }
         .accessibilityIdentifier("verse.home.settings")
     }
@@ -271,6 +276,16 @@ public struct SettingsView: View {
             }
             HomeFootnote("From the brain's per-call cost; each session's total is kept in its spend.json.")
 
+            if testingOpened || Self.showsTesting(optionHeld: false, settings: settings, launchedFake: controller.fakeBrain) { testingSection }
+    }
+
+    /// The Testing group is for development: it shows when Settings opens with Option held, and always while a test setting is on, so a
+    /// fake brain or a test file can never stay on unseen.
+    static func showsTesting(optionHeld: Bool, settings: AppSettings, launchedFake: Bool = false) -> Bool {
+        optionHeld || launchedFake || settings.fakeBrain || !settings.testAudioPath.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    @ViewBuilder private var testingSection: some View {
             HomeSectionHeader("Testing")
             HomeGroup {
                 HomeToggleRow("Fake brain (canned replies, no API calls)", isOn: $settings.fakeBrain)

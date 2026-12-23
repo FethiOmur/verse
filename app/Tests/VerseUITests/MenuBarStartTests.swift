@@ -87,6 +87,65 @@ final class MenuBarStartTests: XCTestCase {
         }
     }
 
+    // MARK: the window's Start
+
+    /// The window's sidebar, the menu's Start row and ⌥⌘V name and start the same thing: a meeting's session, a manual pick, nothing;
+    /// while a call runs there is no Start in the window and ⌥⌘V does not start either.
+    func testTheWindowsStartIsTheMenusStartAndTheHotKeys() throws {
+        struct Case { var name: String; var events: [Double]; var manual: String?; var expected: QuickStart.SessionChoice; var label: String; var detail: String }
+        let cases = [
+            Case(name: "a meeting in 45 min", events: [45], manual: nil, expected: .prepared("mara-design"), label: "Design review", detail: "Prepared session"),
+            Case(name: "a manual pick", events: [], manual: "other-call", expected: .prepared("other-call"), label: "Other Call", detail: "Prepared session"),
+            Case(name: "nothing", events: [], manual: nil, expected: .adhoc, label: "Unprepared call", detail: "Without a prepared session"),
+        ]
+        for k in cases {
+            let evs = k.events.map { minutes in
+                var e = event("e\(minutes)", inMinutes: minutes)
+                e.attendees = [Attendee(name: "Test Owner", email: "owner@example.invalid"), Attendee(name: "Ingrid S", email: "ingrid@example.invalid")]
+                return e
+            }
+            let (c, launches) = try controller(sessions: ["mara-design", "other-call"], events: evs,
+                                               links: Dictionary(uniqueKeysWithValues: evs.map { ($0.occurrenceKey, "mara-design") }))
+            c.selectionEvents = { _ in evs }
+            if let m = k.manual { c.selector.choose(m) } else { c.selector.reevaluate() }
+            let status = HomeCallStatus.of(c, practising: false)
+            XCTAssertEqual(status.start?.choice, k.expected, k.name)
+            XCTAssertEqual(status.start, c.startPreview(), "the menu's row: \(k.name)")
+            XCTAssertTrue(status.label.hasSuffix(k.label), "\(k.name): \(status.label)")
+            XCTAssertEqual(status.detail, k.detail, k.name)
+            XCTAssertFalse(status.inCall, k.name)
+            XCTAssertNil(status.dot, "nothing runs, so nothing is live: \(k.name)")
+            c.startStopKeyPressed()
+            let l = try XCTUnwrap(launches().last, k.name)
+            switch k.expected {
+            case .prepared(let s): XCTAssertEqual(l.name, s, k.name)
+            case .adhoc: XCTAssertTrue(SessionCatalog.isAdhoc(l.name), k.name)
+            }
+        }
+
+        let (c, launches) = try controller(sessions: ["mara-design"])
+        c.setRunningForPreview(true, session: c.sessionsRoot.appendingPathComponent("mara-design"))
+        let running = HomeCallStatus.of(c, practising: false)
+        XCTAssertTrue(running.inCall)
+        XCTAssertNil(running.start)
+        XCTAssertEqual(running.label, "Listening · Mara Design")
+        c.startStopKeyPressed()
+        XCTAssertTrue(launches().isEmpty, "⌥⌘V asks about stopping, it starts nothing")
+    }
+
+    func testTheWindowOffersNoStartDuringAPracticeInterviewAndNeverSaysReady() throws {
+        let (c, _) = try controller(sessions: ["mara-design"])
+        let practising = HomeCallStatus.of(c, practising: true)
+        XCTAssertNil(practising.start, "Start is disabled: the practice interview has the microphone")
+        XCTAssertFalse(practising.inCall)
+        let (empty, launches) = try controller(sessions: [])
+        let status = HomeCallStatus.of(empty, practising: false)
+        XCTAssertEqual(status.start?.choice, .adhoc, "with no session at all Start still works")
+        empty.startNow()
+        XCTAssertEqual(launches().last?.mode, .unprepared)
+        for s in [status, HomeCallStatus.of(c, practising: false)] { XCTAssertFalse("\(s.label) \(s.detail)".contains("Ready")) }
+    }
+
     // MARK: Start unprepared
 
     func testStartUnpreparedLeavesTheSelectionAndTheManualPickAlone() throws {

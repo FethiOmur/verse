@@ -314,7 +314,7 @@ struct HomeSessionDetail: Equatable {
     }
 
     var sections: [Section] = []
-    /// The questions heard in the transcript (`kind: question`), once each.
+    /// The questions the others asked in the transcript (`kind: question`, not his own), once each.
     var questions: [String] = []
 
     /// `summary.md` has `## Heading` sections of paragraphs and `- ` bullets, after a `_generated …_` line and a
@@ -347,12 +347,20 @@ struct HomeSessionDetail: Equatable {
 
     static func questions(transcript url: URL) -> [String] {
         guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { return [] }
-        var byTurn: [(id: String, text: String)] = []
+        // Turn ids start again with every run. Lines without `run_start` (older files) have no run marker: there a repeated id is the
+        // same turn only when its text goes on from the earlier one.
+        var byTurn: [(run: Double?, id: String, text: String)] = []
         for line in text.split(separator: "\n") {
             guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
-                  obj["kind"] as? String == "question", let t = obj["text"] as? String, let id = obj["turn_id"] as? String else { continue }
+                  obj["kind"] as? String == "question", obj["speaker"] as? String != "me",
+                  let t = obj["text"] as? String, let id = obj["turn_id"] as? String else { continue }
             let clean = t.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let i = byTurn.firstIndex(where: { $0.id == id }) { byTurn[i].text = clean } else { byTurn.append((id, clean)) }
+            let run = (obj["run_start"] as? NSNumber).map { ($0.doubleValue * 1000).rounded() }
+            if let i = byTurn.lastIndex(where: { $0.run == run && $0.id == id }), run != nil || clean.hasPrefix(byTurn[i].text) {
+                byTurn[i].text = clean
+            } else {
+                byTurn.append((run, id, clean))
+            }
         }
         var seen = Set<String>()
         return byTurn.map(\.text).filter { !$0.isEmpty && seen.insert($0).inserted }

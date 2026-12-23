@@ -8013,22 +8013,6 @@
         }
       }
     },
-    "No session": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nessuna sessione"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Oturum yok"
-          }
-        }
-      }
-    },
     "No session prepared": {
       "localizations": {
         "it": {
@@ -9517,22 +9501,6 @@
         }
       }
     },
-    "Prepare one to start": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Preparane una per iniziare"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Başlamak için birini hazırla"
-          }
-        }
-      }
-    },
     "Prepare upcoming meetings automatically": {
       "localizations": {
         "it": {
@@ -9561,6 +9529,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hazırlandı"
+          }
+        }
+      }
+    },
+    "Prepared session": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sessione preparata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hazırlanmış oturum"
           }
         }
       }
@@ -14311,6 +14295,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pencere opaklığı"
+          }
+        }
+      }
+    },
+    "Without a prepared session": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Senza una sessione preparata"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hazırlanmış oturum olmadan"
           }
         }
       }

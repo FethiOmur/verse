@@ -49,6 +49,22 @@ final class SettingsAnytimeTests: XCTestCase {
         XCTAssertEqual(s.matchThreshold, 0.55)
     }
 
+    // MARK: the Testing group
+
+    func testTheTestingGroupShowsWithOptionHeldAndWheneverATestSettingIsOn() {
+        let s = AppSettings(defaults: defaults())
+        XCTAssertFalse(SettingsView.showsTesting(optionHeld: false, settings: s), "nothing to see in daily use")
+        XCTAssertTrue(SettingsView.showsTesting(optionHeld: true, settings: s))
+        XCTAssertTrue(SettingsView.showsTesting(optionHeld: false, settings: s, launchedFake: true), "started with --fake-brain")
+        s.fakeBrain = true
+        XCTAssertTrue(SettingsView.showsTesting(optionHeld: false, settings: s), "canned replies must never stay on unseen")
+        s.fakeBrain = false
+        s.testAudioPath = "  "
+        XCTAssertFalse(SettingsView.showsTesting(optionHeld: false, settings: s), "a blank path plays nothing")
+        s.testAudioPath = "/tmp/call.wav"
+        XCTAssertTrue(SettingsView.showsTesting(optionHeld: false, settings: s))
+    }
+
     // MARK: run options
 
     private func profileDir(withMe: Bool) throws -> URL {

@@ -356,16 +356,12 @@ private struct HomeSidebar: View {
     let context: HomeContext
     @ObservedObject private var router: HomeRouter
     @ObservedObject private var sessions: HomeSessionsModel
-    @ObservedObject private var controller: VerseController
-    @ObservedObject private var sim: SimController
     @Environment(\.homeInk) private var ink
 
     init(context: HomeContext) {
         self.context = context
         router = context.router
         sessions = context.sessions
-        controller = context.controller
-        sim = context.sim
     }
 
     var body: some View {
@@ -394,7 +390,8 @@ private struct HomeSidebar: View {
             }
 
             Spacer()
-            status.padding(.leading, 20).padding(.bottom, 20)
+            SidebarCallControl(controller: context.controller, sim: context.sim)
+                .padding(.horizontal, 20).padding(.bottom, 20)
         }
         .frame(maxHeight: .infinity, alignment: .top)
     }
@@ -419,31 +416,109 @@ private struct HomeSidebar: View {
         .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
         .accessibilityAddTraits(on ? .isSelected : [])
     }
+}
 
-    private var status: some View {
-        let (label, dot, detail) = statusLines
-        return VStack(alignment: .leading, spacing: 8) {
+/// What the bottom of the sidebar says and offers. Idle it names what Start would start, from the same preview as the menu's Start
+/// row and ⌥⌘V; it never says "Ready", because nothing before a call can prove that.
+struct HomeCallStatus: Equatable {
+    var label: String
+    var detail: String
+    /// The live dot; nil when nothing runs.
+    var dot: Color?
+    /// A call runs or is ending: Stop takes the place of Start.
+    var inCall = false
+    /// What Start would start; nil when it cannot start anything (a call or a practice interview runs).
+    var start: StartRowPreview?
+
+    @MainActor
+    static func of(_ controller: VerseController, practising: Bool) -> HomeCallStatus {
+        // While a call runs: the folder it records into, "Unprepared call" for an adhoc one (G12).
+        if controller.running || controller.stopping {
+            let run = HomeSession.title(forFolder: controller.runLabel)
+            if controller.stopping { return HomeCallStatus(label: L10n.tr("Stopping"), detail: run, dot: VT.amber, inCall: true) }
+            return HomeCallStatus(label: L10n.tr("Listening · \(run)"), detail: L10n.tr("Also stops with ⌥⌘V twice"), dot: VT.mint, inCall: true)
+        }
+        if practising { return HomeCallStatus(label: L10n.tr("Practice running"), detail: L10n.tr("Answer under the notch"), dot: VT.mint) }
+        let preview = controller.startPreview()
+        guard let session = preview.session else {
+            return HomeCallStatus(label: L10n.tr("Unprepared call"), detail: L10n.tr("Without a prepared session"), start: preview)
+        }
+        // A session with no meeting to name it is listed by its folder: shown as the title it has under Recent.
+        let label = controller.pickerModel().label(of: session) ?? session
+        return HomeCallStatus(label: label == session ? HomeSession.title(forFolder: session) : label, detail: L10n.tr("Prepared session"), start: preview)
+    }
+}
+
+/// The bottom of the sidebar: the one place on every page that starts and stops a call.
+private struct SidebarCallControl: View {
+    @ObservedObject var controller: VerseController
+    @ObservedObject var sim: SimController
+    /// Publishes when a meeting enters or leaves the start window (its minute tick) and when he picks a session, so the line and the
+    /// menu's Start row change together.
+    @ObservedObject var selector: SessionSelector
+    /// The texts are built here, not looked up by the view, so a language change has to redraw them.
+    @ObservedObject private var language = L10nState.shared
+
+    init(controller: VerseController, sim: SimController) {
+        self.controller = controller
+        self.sim = sim
+        selector = controller.selector
+    }
+
+    var body: some View {
+        SidebarCallStatusView(status: .of(controller, practising: sim.running), stopping: controller.stopping,
+                              startKey: controller.startHotKeyAvailable ? "⌥⌘V" : nil,
+                              unpreparedKey: controller.startUnpreparedHotKeyAvailable ? "⌥⇧⌘V" : nil,
+                              start: controller.startNow, startUnprepared: controller.startUnprepared) {
+            Task { await controller.stop() }
+        }
+    }
+}
+
+struct SidebarCallStatusView: View {
+    var status: HomeCallStatus
+    var stopping = false
+    /// The global keys, nil when another app holds them.
+    var startKey: String?
+    var unpreparedKey: String?
+    var start: () -> Void = {}
+    var startUnprepared: () -> Void = {}
+    var stop: () -> Void = {}
+    @Environment(\.homeInk) private var ink
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 7) {
-                    Circle().fill(dot).frame(width: 7, height: 7)
-                    Text(label).font(VT.Font.bodyEmph).foregroundStyle(ink.primary).lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    if let dot = status.dot { Circle().fill(dot).frame(width: 7, height: 7).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 } }
+                    Text(verbatim: status.label).font(VT.Font.bodyEmph).foregroundStyle(ink.primary).lineLimit(2)
                 }
-                Text(detail).font(VT.Font.caption).foregroundStyle(ink.tertiary).lineLimit(1)
+                Text(verbatim: status.detail).font(VT.Font.caption).foregroundStyle(ink.tertiary).lineLimit(2)
             }
+            .help(Text(verbatim: status.label))
             .accessibilityElement(children: .combine)
-            if controller.running {
-                SidebarStopButton(stopping: controller.stopping) { Task { await controller.stop() } }
+            if status.inCall {
+                SidebarStopButton(stopping: stopping, action: stop)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    HomePrimaryButton("Start", symbol: "play.fill", hint: startKey, action: start)
+                        .disabled(status.start == nil)
+                        .accessibilityIdentifier("verse.home.start")
+                    if status.start?.showsUnpreparedRow == true { unpreparedRow }
+                }
             }
         }
     }
 
-    private var statusLines: (String, Color, String) {
-        // While a call runs: the folder it records into, "Unprepared call" for an adhoc one (G12).
-        if controller.stopping { return (L10n.tr("Stopping"), VT.amber, controller.runLabel) }
-        if controller.running { return (L10n.tr("Listening · \(controller.runLabel)"), VT.mint, L10n.tr("Also stops with ⌥⌘V twice")) }
-        if sim.running { return (L10n.tr("Practice running"), VT.mint, L10n.tr("Answer under the notch")) }
-        if controller.sessions.isEmpty { return (L10n.tr("No session"), VT.amber, L10n.tr("Prepare one to start")) }
-        return (L10n.tr("Ready"), VT.mint, controller.selectedLabel)
+    /// A sudden call while Start names a session: the selection and the manual pick stay.
+    private var unpreparedRow: some View {
+        Button(action: startUnprepared) {
+            Text("Start unprepared", bundle: .module).font(VT.Font.callout).foregroundStyle(ink.secondary).lineLimit(1)
+                .frame(minHeight: 22).contentShape(Rectangle())
+        }
+        .buttonStyle(HomePressStyle())
+        .help(Text(verbatim: unpreparedKey ?? ""))
+        .accessibilityIdentifier("verse.home.startUnprepared")
     }
 }
 
@@ -454,7 +529,11 @@ private struct SidebarStopButton: View {
     @Environment(\.homeInk) private var ink
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            // Stop appears where Start was: the second click of a double click on Start must not end the call it began.
+            if let e = NSApp.currentEvent, e.type == .leftMouseUp, e.clickCount > 1 { return }
+            action()
+        } label: {
             HStack(spacing: 6) {
                 Image(systemName: "stop.fill").font(.system(size: 9, weight: .bold))
                 Text(SessionStop.title(stopping: stopping)).font(VT.Font.bodyEmph)
