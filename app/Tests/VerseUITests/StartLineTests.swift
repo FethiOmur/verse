@@ -271,6 +271,17 @@ final class StartLineTests: XCTestCase {
         m.callTypeNotSaved()
         XCTAssertEqual(m.state.status?.shortTitle, "Not saved")
         XCTAssertEqual(m.state.start?.callType, .interview)
+        m.apply(ready())
+        XCTAssertEqual(m.state.status?.shortTitle, "Not saved", "it is not about an answer")
+        m.callTypeChosen(.work)
+        XCTAssertNil(m.state.status, "this one was saved")
+
+        m.callTypeChosen(.interview)
+        m.callTypeNotSaved()
+        m.apply(turn("r1", "What is the plan for the harbor?"))
+        m.apply(delta("F1", "r1", "F", "SAY: We start in March.", done: true))
+        XCTAssertNotNil(m.state.card?.say)
+        XCTAssertNil(m.state.status, "the next card takes it down")
     }
 
     func testAPrivateCallAndOldWordsOpenNoCardButTheKeyDoes() {

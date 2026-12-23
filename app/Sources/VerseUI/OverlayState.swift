@@ -1006,6 +1006,10 @@ public struct OverlayReducer: Sendable {
         state.start?.callType = type
         state.start?.asksCallType = false
         startToneSince = nil
+        if state.status == Self.callTypeNotSaved {
+            state.status = answersFailing ? Self.errorStatus(reason: Self.answersFailingReason) : nil
+            clearableError = false
+        }
         // An empty card of a turn that nobody will answer now. One he asked for with the key is still answered.
         if state.answerRoute == .classic, !type.hasAutomaticCards, let c = state.card, c.say == nil, c.bullets.isEmpty, !Self.isNowTurn(c.turnID) {
             state.card = nil
@@ -1168,11 +1172,8 @@ public struct OverlayReducer: Sendable {
             state.activity = .warming
             state.start?.readiness.answers = .warming
         case "ready":
-            if answersFailing {
-                answersFailing = false
-                if state.status == Self.errorStatus(reason: Self.answersFailingReason) { state.status = nil }
-                state.start?.readiness.answers = .on        // this one says that a request worked
-            }
+            if answersFailing { state.start?.readiness.answers = .on }       // this one says that a request worked
+            clearAnswerErrors()
             // After the warm-up a request has worked. Later in a call `ready` only means that the connection is back.
             switch state.start?.readiness.answers {
             case .warming?: state.start?.readiness.answers = .on
@@ -1314,6 +1315,25 @@ public struct OverlayReducer: Sendable {
             state.status = nil
             clearableError = false
         }
+    }
+
+    /// Answers work again, or come another way now: what was said about failed ones no longer holds.
+    private mutating func clearAnswerErrors() {
+        let failing = state.status == Self.errorStatus(reason: Self.answersFailingReason)
+        answersFailing = false
+        guard failing || clearableError, case .error? = state.status, state.status != Self.callTypeNotSaved else { return }
+        state.status = nil
+        clearableError = false
+    }
+
+    private static var callTypeNotSaved: OverlayStatus {
+        .error(L10n.tr("The kind of call could not be saved. It counts for this call only."), wing: L10n.tr("Not saved"))
+    }
+
+    /// His choice counts for the running call, but the session's folder could not be written. Said until the next card or a choice that is saved.
+    mutating func callTypeNotSaved() {
+        state.status = Self.callTypeNotSaved
+        clearableError = true
     }
 
     /// Raw level of the meeting's audio (about ten a second): the start-up panel says "Listening" while there is sound,
@@ -1695,6 +1715,7 @@ public struct OverlayReducer: Sendable {
         pendingContinuation = nil
         backgroundCards = [:]
         live.leave()
+        clearAnswerErrors()
         state.regenerating = false
         state.addresseeTag = nil
         state.tagDimmed = false

@@ -140,8 +140,7 @@ public final class OverlayModel: ObservableObject {
 
     /// The choice counts for the running call, but the session's folder could not be written.
     public func callTypeNotSaved() {
-        reducer.setStatus(.error(L10n.tr("The kind of call could not be saved. It counts for this call only."),
-                                 wing: L10n.tr("Not saved")))
+        reducer.callTypeNotSaved()
         publish()
     }
 

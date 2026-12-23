@@ -208,6 +208,30 @@ final class LiveCardTests: XCTestCase {
         XCTAssertEqual(i.say, "First.")
     }
 
+    /// He pressed a key and a newer question is answered first: his answer still comes to the island, once.
+    func testAnAnswerHeAskedForShowsOverANewerCard() {
+        for origin in ["now", "regenerate"] {
+            let i = island()
+            i.model.regenerateActions = { _ in true }
+            i.turn("r1", "remote", "So how did you move the timetable?")
+            i.card("k0", "final", ask: "One", say: "Before.")
+            if origin == "now" { i.model.cardNowAsked() } else { i.model.regenerate() }
+            i.card("k1", "waiting", ask: "One", origin: origin)
+            i.card("k2", "final", turn: "r2", ask: "Two", say: "Second.")
+            XCTAssertEqual(i.say, "Second.")
+            i.card("k1", "partial", ask: "One", say: "First.", origin: origin)
+            XCTAssertEqual(i.say, "First.", origin)
+            XCTAssertNil(i.note)
+            XCTAssertEqual(i.model.history.entries.map(\.card.say), ["Before.", "Second.", "First."], "Back finds the newer one")
+            i.card("k1", "final", ask: "One", say: "First.", points: ["A."], origin: origin)
+            XCTAssertEqual(i.model.state.card?.bullets, ["A."])
+
+            i.card("k3", "final", turn: "r3", ask: "Three", say: "Third.")
+            i.card("k1", "final", ask: "One", say: "First.", points: ["A."], covered: [0], origin: origin)
+            XCTAssertEqual(i.say, "Third.", "sent again it stays in the history")
+        }
+    }
+
     func testACardSentAgainDoesNotEndANewPress() {
         for origin in ["now", "regenerate"] {
             let i = island()
@@ -365,6 +389,29 @@ final class LiveCardTests: XCTestCase {
         XCTAssertEqual(i.model.state.start?.readiness.answers, .on)
         i.card("k5", "none", turn: "r5", reason: "failed")
         XCTAssertEqual(i.note, .noAnswer)
+    }
+
+    func testWhatWasSaidAboutFailedAnswersGoesWithTheRouteAndWithReady() {
+        let failing: [String: JSONValue] = ["type": "status", "state": "error", "message": "x", "reason": "answers_failing"]
+        let i = island()
+        i.model.apply(.brain(failing))
+        i.model.apply(.brain(["type": "answer_route", "answer_route": "classic"]))
+        XCTAssertNil(i.model.state.status)
+        i.model.cardNowAsked()
+        i.after(60)
+        XCTAssertEqual(i.note, .noAnswer, "the classic answers are not failing: a press without an answer says so")
+
+        // A second error took the place of the first one.
+        let two = island()
+        two.model.apply(.brain(failing))
+        two.model.apply(.brain(["type": "status", "state": "error", "message": "x", "reason": "internal"]))
+        two.ready("single")
+        XCTAssertNil(two.model.state.status)
+
+        let key = island()
+        key.model.apply(.brain(["type": "status", "state": "error", "message": "x", "reason": "invalid_api_key"]))
+        key.ready("single")
+        XCTAssertNotNil(key.model.state.status, "a rejected key is not about one answer")
     }
 
     func testABrainThatEndsClosesItsHeaderAndLeavesTheAnswer() {

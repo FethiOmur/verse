@@ -67,7 +67,7 @@ struct CardMessage: Equatable, Sendable {
 /// The cards of the short-answer route: which one the island shows, and what else a message does. The brain decides what is a card; here is
 /// only what stays on screen. Pure value with the time passed in; `OverlayReducer` owns it while the route is `single`.
 ///
-/// An answer leaves the island only for a newer answer, for "not in your notes", by folding (`CardFold`), or by his click. A header without
+/// An answer leaves the island only for a newer answer, for one he asked for with a key, for "not in your notes", by folding (`CardFold`), or by his click. A header without
 /// an answer never takes its place. An answer that has left stays away until he asks for it: what comes for it later is for the history.
 struct LiveCards: Sendable {
     /// How long "not in your notes" keeps its header.
@@ -150,7 +150,8 @@ struct LiveCards: Sendable {
             return .answered
         }
         if folded?.id == m.id { folded = m }
-        guard firstLine, !k.closed, k.order > order(of: front) else {
+        // The answer he pressed a key for shows even when a newer question was answered while he waited.
+        guard firstLine, !k.closed, m.origin != .auto || k.order > order(of: front) else {
             offScreen.append(m)
             return .none
         }
