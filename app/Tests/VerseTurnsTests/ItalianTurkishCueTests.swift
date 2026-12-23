@@ -57,6 +57,23 @@ final class ItalianTurkishCueTests: XCTestCase {
         }
     }
 
+    // MARK: acknowledgements, one list per language
+
+    func testAcknowledgements() {
+        let yes: [String: [String]] = [
+            "en": ["Yes", "Yeah, okay.", "Mm-hm", "Of course", "Um, got it", "Okay that makes sense", "Exactly."],
+            "it": ["Sì", "Sì, certo.", "Va bene", "D'accordo, perfetto", "Ehm ho capito"],
+            "tr": ["Evet", "Tamam, anladım.", "Aynen öyle", "Peki, olur", "Tabii ki"],
+        ]
+        let no: [String: [String]] = [
+            "en": ["No", "Um", "Okay?", "Yeah we did that", "Of", "That", "", "Good question"],
+            "it": ["No", "Certo che lo facciamo", "Va", "Bene?", "Sì ma quando"],
+            "tr": ["Hayır", "Tamam mı", "Evet ama ne zaman", "Çok", "Şey"],
+        ]
+        for (lang, texts) in yes { for t in texts { XCTAssertTrue(Cues.isAcknowledgement(t, lang: lang), "\(lang): \(t)") } }
+        for (lang, texts) in no { for t in texts { XCTAssertFalse(Cues.isAcknowledgement(t, lang: lang), "\(lang): \(t)") } }
+    }
+
     func testTurkishQuestionsWithoutParticleOrWithItGlued() {
         let asks = [
             "Biraz kendinizden bahsedin",                 // imperative ask

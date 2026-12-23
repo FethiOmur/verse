@@ -106,6 +106,29 @@ final class BrainWireTests: XCTestCase {
         XCTAssertFalse(chip.isForBrain)
     }
 
+    /// `ack` is on the line only for a pure acknowledgement, live and in a restarted brain's history, and the brain reads the line.
+    func testAckOnTheWire() throws {
+        func turn(_ text: String, _ kind: TurnKind) -> OutboundEvent {
+            .turn(turnID: "r1", speaker: .remote, text: text, addressee: .unknown, tAudioEnd: 2, kind: kind)
+        }
+        let rows: [(OutboundEvent, String, Bool)] = [
+            (turn("Yeah, okay", .fragment), "en", true), (turn("Tamam, anladım", .fragment), "tr", true),
+            (turn("Yes", .statement), "en", false),          // the answer to the owner's question
+            (turn("And we", .fragment), "en", false), (turn("What is the plan", .question), "en", false),
+        ]
+        for (e, lang, ack) in rows {
+            let line = e.jsonLine(lang: lang)
+            let o = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+            XCTAssertEqual(o["ack"] as? Bool, ack ? true : nil, line)
+            XCTAssertEqual(OutboundEvent.decodeLenient(line), e)
+            let history = BrainCommand.history([try XCTUnwrap(HistoryTurn(e, lang: lang))]).jsonLine()
+            XCTAssertEqual(history.contains(#""ack":true"#), ack, history)
+        }
+        let script = "import sys\nfrom verse_brain.runtime.protocol import parse_line\nprint(parse_line(sys.stdin.readline())['ack'])"
+        let read = try runBrainPython(script, stdin: rows[0].0.jsonLine(lang: "en") + "\n")
+        XCTAssertEqual(read.trimmingCharacters(in: .whitespacesAndNewlines), "True")
+    }
+
     /// Follow my answer: `start` carries the flag (always explicit), and a `me` partial is a line the brain accepts.
     func testStartFlagAndMePartialAreBrainMessages() throws {
         let on = BrainCommand.start(sessionDir: "/tmp/x", lang: "en", follow: true).jsonLine()
@@ -139,7 +162,7 @@ final class BrainWireTests: XCTestCase {
         XCTAssertNotNil(ready, "brain never reported ready: \(lines.all.map(\.line))")
 
         brain.send(OutboundEvent.partial(turnID: "r1", speaker: .remote, text: "what did the pilot achieve", cue: true, tAudioEnd: 1).jsonLine())
-        brain.send(OutboundEvent.turn(turnID: "r1", speaker: .remote, text: "what did the pilot achieve", addressee: .me, tAudioEnd: 1).jsonLine())
+        brain.send(OutboundEvent.turn(turnID: "r1", speaker: .remote, text: "what did the pilot achieve", addressee: .me, tAudioEnd: 1, kind: .question).jsonLine())
         let delta = await lines.waitFor(timeout: 5) { $0["type"] as? String == "delta" && $0["turn_id"] as? String == "r1" }
         XCTAssertNotNil(delta, "no delta for r1: \(lines.all.map(\.line))")
         XCTAssertTrue(["S", "F"].contains(delta?["tier"] as? String ?? ""))

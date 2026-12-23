@@ -72,7 +72,7 @@ public enum OutboundEvent: Codable, Sendable, Equatable {
     case chip(turnID: String, kind: String, text: String, sourceRef: String, factID: String)
 
     private enum Key: String, CodingKey {
-        case type, turn_id, speaker, text, cue, t_audio_end, addressee, bank_id, score, kind, source_ref, fact_id, lang, cue_why, cue_strong
+        case type, turn_id, speaker, text, cue, t_audio_end, addressee, bank_id, score, kind, source_ref, fact_id, lang, cue_why, cue_strong, ack
     }
 
     /// `JSONEncoder.userInfo` key: the language tag a `partial` or `turn` line carries (spec 2.5, per-turn `lang`).
@@ -119,6 +119,7 @@ public enum OutboundEvent: Codable, Sendable, Equatable {
             try c.encode(addressee, forKey: .addressee)
             try c.encode(Text.ms(t), forKey: .t_audio_end)
             try c.encode(kind, forKey: .kind)
+            if Self.isAck(text, kind: kind, lang: encoder.userInfo[Self.langInfoKey] as? String) { try c.encode(true, forKey: .ack) }
             try encodeLang(&c, encoder)
         case .bankHit(let id, let bank, let score):
             try c.encode(id, forKey: .turn_id)
@@ -131,6 +132,12 @@ public enum OutboundEvent: Codable, Sendable, Equatable {
             try c.encode(ref, forKey: .source_ref)
             try c.encode(factID, forKey: .fact_id)
         }
+    }
+
+    /// `"ack": true` on a `turn` line (sent only when true): the turn is nothing but an acknowledgement. An acknowledgement that
+    /// answers the owner's question goes out as a statement (`TurnEngine`) and is not marked.
+    static func isAck(_ text: String, kind: TurnKind, lang: String?) -> Bool {
+        kind == .fragment && Cues.isAcknowledgement(text, lang: lang ?? "en")
     }
 
     private func encodeLang(_ c: inout KeyedEncodingContainer<Key>, _ encoder: Encoder) throws {
@@ -258,6 +265,7 @@ public struct HistoryTurn: Sendable, Equatable {
         if let lang { o["lang"] = lang }
         if let continues { o["continues"] = continues }
         if let closedBy { o["closed_by"] = closedBy.rawValue }
+        if OutboundEvent.isAck(text, kind: kind, lang: lang) { o["ack"] = true }
         return o
     }
 }

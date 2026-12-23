@@ -82,7 +82,9 @@ final class LongTurnCueTests: XCTestCase {
         XCTAssertEqual(kind("Okay, right, so what does the role involve"), .question)
     }
 
-    func testBackchannelRuleIsEnglishOnly() {
-        XCTAssertEqual(kind("sì sì sì", lang: "it"), .statement, "unchanged: no Italian backchannel rule")
+    func testAcknowledgementsOfTheOtherLanguagesAreFragmentsToo() {
+        XCTAssertEqual(kind("sì sì sì", lang: "it"), .fragment)
+        XCTAssertEqual(kind("evet evet tamam", lang: "tr"), .fragment)
+        XCTAssertEqual(kind("sì abbiamo finito ieri", lang: "it"), .statement)
     }
 }

@@ -15,7 +15,8 @@ final class TurnEndpointTests: XCTestCase {
 
     /// Plays a timeline into the engine the way `verse-run` does: a level tick every 10 ms (loud inside `speech`,
     /// silent outside) and every transcript event at its `emittedAt`. Returns everything the engine emitted.
-    private func play(_ engine: TurnEngine, speech: [ClosedRange<Double>], events: [TranscriptEvent], from: Double, until: Double) async -> [TurnEngine.Timed] {
+    private func play(_ engine: TurnEngine, speech: [ClosedRange<Double>], events: [TranscriptEvent], from: Double, until: Double,
+                      loud loudness: Double = -20) async -> [TurnEngine.Timed] {
         var out: [TurnEngine.Timed] = []
         var pending = events.sorted { $0.emittedAt < $1.emittedAt }
         var i = Int((from * 100).rounded())
@@ -27,7 +28,7 @@ final class TurnEndpointTests: XCTestCase {
                 pending.removeFirst()
             }
             let loud = speech.contains { $0.contains(t) }
-            out += await engine.noteRemoteLevel(loud ? -20 : nil, at: t)
+            out += await engine.noteRemoteLevel(loud ? loudness : nil, at: t)
             i += 1
         }
         return out
@@ -255,6 +256,107 @@ final class TurnEndpointTests: XCTestCase {
         let end = await engine.advance(to: 5.0)
         XCTAssertEqual(end.turns.first?.text, "Okay so we shipped it in March")
         XCTAssertEqual(end.turns.first?.id, "r1")
+    }
+
+    // MARK: do not cut while they still talk (off by default)
+
+    private func turnCount(gap: Bool = false, cap: Bool = false, speech: [ClosedRange<Double>], events: [TranscriptEvent],
+                           level: Double = -20) async -> [TurnEngine.Timed] {
+        var cfg = TurnConfig()
+        cfg.gapNeedsQuiet = gap
+        cfg.capWaitsForSpeech = cap
+        let engine = TurnEngine(config: cfg, bank: .empty, facts: .empty)
+        return await play(engine, speech: speech, events: events, from: 0, until: 14, loud: level)
+    }
+
+    /// Two utterances with `gap` seconds between the last token of the first and the first token of the second (at 4.0).
+    private func twoUtterances(gap: Double) -> [TranscriptEvent] {
+        [ev("We shipped the pilot in March", at: 4.0 - gap + 0.3, start: 1.0, end: 4.0 - gap),
+         ev("then the second team joined", at: 4.2, start: 4.0, end: 4.15), ev("then the second team joined us", at: 5.4, start: 4.0, end: 5.0)]
+    }
+
+    func testTheNewRulesAreOffByDefault() {
+        XCTAssertFalse(TurnConfig().gapNeedsQuiet)
+        XCTAssertFalse(TurnConfig().capWaitsForSpeech)
+    }
+
+    /// Token gap 0.8 s, but the audio was quiet for only 0.3 s of it: one turn with the rule, two without.
+    func testAGapWithoutRealQuietDoesNotSplit() async {
+        let speech = [1.0...3.65, 3.95...5.1]
+        let off = await turnCount(speech: speech, events: twoUtterances(gap: 0.8))
+        XCTAssertEqual(off.turnFields.map(\.closedBy), [.gap, .quiet], "today's result")
+        let on = await turnCount(gap: true, speech: speech, events: twoUtterances(gap: 0.8))
+        XCTAssertEqual(on.turns.map(\.text), ["We shipped the pilot in March then the second team joined us"])
+    }
+
+    func testAGapWithRealQuietStillSplits() async {
+        for gap in [false, true] {
+            let out = await turnCount(gap: gap, speech: [1.0...3.2, 4.0...5.1], events: twoUtterances(gap: 0.8))
+            XCTAssertEqual(out.turns.count, 2, "rule on: \(gap)")
+        }
+    }
+
+    /// The recognizer has not caught up when she goes on after 0.7 s, so the quiet endpoint has not fired and the gap rule itself
+    /// must see the quiet.
+    func testTheGapRuleFindsTheQuietStretchItself() async {
+        var events = twoUtterances(gap: 0.9)
+        events[0].emittedAt = 3.2
+        for gap in [false, true] {
+            let out = await turnCount(gap: gap, speech: [1.0...3.3, 4.0...5.1], events: events)
+            XCTAssertEqual(out.turnFields.map(\.closedBy), [.gap, .quiet], "rule on: \(gap)")
+        }
+    }
+
+    /// Steady noise above the speech threshold never goes quiet: a long token gap splits anyway, a short one does not.
+    func testSteadyNoiseSplitsAtALongTokenGap() async {
+        let long = await turnCount(gap: true, cap: true, speech: [0.0...14.0], events: twoUtterances(gap: 1.6), level: -38)
+        XCTAssertEqual(long.turnFields.first?.closedBy, .gap)
+        XCTAssertEqual(long.turns.count, 2)
+        let short = await turnCount(gap: true, cap: true, speech: [0.0...14.0], events: twoUtterances(gap: 1.2), level: -38)
+        XCTAssertEqual(short.turns.count, 1)
+    }
+
+    /// No result for 1.8 s while she talks on: the cap used to cut the sentence.
+    func testARecognizerThatFallsBehindDoesNotCutTheSentence() async {
+        let events = [ev("We shipped the pilot in March", at: 3.0, start: 1.0, end: 2.9),
+                      ev("We shipped the pilot in March and the second team joined", at: 4.8, start: 1.0, end: 4.6)]
+        let off = await turnCount(speech: [1.0...4.9], events: events)
+        XCTAssertEqual(off.turns.count, 2, "today's result")
+        XCTAssertEqual(off.turns.first?.at ?? 0, 4.5, accuracy: 0.02)
+        let on = await turnCount(cap: true, speech: [1.0...4.9], events: events)
+        XCTAssertEqual(on.turns.map(\.text), ["We shipped the pilot in March and the second team joined"])
+    }
+
+    /// The longer cap is a limit too, and a real quiet closes the turn at the same moment as before.
+    func testTheLongerCapEndsAndQuietClosesAsBefore() async {
+        let one = [ev("We shipped the pilot in March", at: 3.0, start: 1.0, end: 2.9)]
+        let music = await turnCount(cap: true, speech: [1.0...14.0], events: one)
+        XCTAssertEqual(music.turns.first?.at ?? 0, 5.5, accuracy: 0.02)
+        let off = await turnCount(speech: [1.0...3.2], events: one)
+        let on = await turnCount(gap: true, cap: true, speech: [1.0...3.2], events: one)
+        XCTAssertEqual(on, off)
+        // She stops between the two caps: the ordinary quiet endpoint, not a close in the past.
+        let stops = await turnCount(cap: true, speech: [1.0...4.6], events: one)
+        XCTAssertEqual(stops.turns.first?.at ?? 0, 5.4, accuracy: 0.03)
+    }
+
+    /// Without audio levels the switches change nothing.
+    func testWithoutLevelsTheSwitchesChangeNothing() async {
+        var on = TurnConfig()
+        on.gapNeedsQuiet = true
+        on.capWaitsForSpeech = true
+        var results: [[TurnEngine.Timed]] = []
+        for cfg in [TurnConfig(), on] {
+            let engine = TurnEngine(config: cfg, bank: .empty, facts: .empty)
+            var out: [TurnEngine.Timed] = []
+            var events = twoUtterances(gap: 0.8)
+            events[0].emittedAt = 3.9
+            for e in events.prefix(2) { out += await engine.ingestTimed(e) }
+            out += await engine.advance(to: 9)
+            results.append(out)
+        }
+        XCTAssertEqual(results[0], results[1])
+        XCTAssertEqual(results[0].turnFields.map(\.closedBy), [.gap, .quiet])
     }
 
     // MARK: kind

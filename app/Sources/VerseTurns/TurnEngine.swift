@@ -116,6 +116,18 @@ public struct TurnConfig: Sendable {
     /// The remote audio counts as still active this long after its level was last above the speech threshold. While it is,
     /// a one-word owner result (her own voice in the microphone, or "yeah") does not close her turn. Needs audio levels.
     public var remoteActiveMs: Int = 300
+    /// Do not cut a turn while they still talk: two rules, each off by default and without effect until it is switched on.
+    /// Both need audio levels.
+    ///
+    /// The gap rule goes by the recognizer's token times, and a token ends up to half a second before its sound does, so a short
+    /// breath can look like `newTurnSilenceMs`. On: new words start a turn of their own only when the audio really was quiet
+    /// that long in between, or (noise that never goes quiet) the token gap reaches `gapWithoutQuietMs`.
+    public var gapNeedsQuiet = false
+    public var gapWithoutQuietMs: Int = 1500
+    /// On: while the audio is still active when `audioWaitCapMs` runs out, the endpoint waits up to `speakingCapMs` after the
+    /// last text change (the recognizer is behind, the sentence goes on).
+    public var capWaitsForSpeech = false
+    public var speakingCapMs: Int = 2500
 
     public init(ownerName: String = OwnerProfile.current.addresseeName, ownerAliases: [String] = [], otherNames: [String] = [],
                 cueEndpointMs: Int = 300, plainEndpointMs: Int = 600, meEndpointMs: Int = 1200,
@@ -249,6 +261,8 @@ public actor TurnEngine {
         var followsMe = false
         /// The remote turn this one goes on with (`Timed.continues`).
         var continues: String?
+        /// The owner's turn right before this one, with no other remote turn in between.
+        var answersMe: String?
     }
 
     private struct Closed {
@@ -277,6 +291,10 @@ public actor TurnEngine {
     private var remoteCount = 0
     private var meCount = 0
     private var lastMeEnd: TimeInterval?
+    /// The last closed me turn: its id and whether it asked something.
+    private var lastMe: (id: String, asked: Bool)?
+    /// The me turn that already has a remote turn after it (`Turn.answersMe`): what she says next is not the answer to it.
+    private var answeredMe: String?
     private var remoteSinceMe = 0
     /// Session time a me result that may be bleed started while a remote turn was open; the remote turn stays open until the
     /// me turn is credible, discarded, or `meCloseHoldMs` passed.
@@ -296,6 +314,8 @@ public actor TurnEngine {
     private var levelsSeen = false
     private var lastActive: TimeInterval = -.infinity
     private var levelHistory: [(t: TimeInterval, db: Double)] = []
+    /// The stretches of at least `newTurnSilenceMs` without speech in the remote audio, of the last 8 s (`gapNeedsQuiet`).
+    private var quietStretches: [(start: TimeInterval, end: TimeInterval)] = []
 
     public init(config: TurnConfig, bank: Bank, facts: FactIndex) {
         self.config = config
@@ -393,7 +413,14 @@ public actor TurnEngine {
         }
         let floor = levelHistory.map(\.db).min() ?? -.infinity
         let threshold = min(max(floor + config.speechAboveFloorDb, config.speechFloorDbfs), config.speechCeilingDbfs)
-        if let db = rmsDbfs, db > threshold { lastActive = max(lastActive, t) }
+        if let db = rmsDbfs, db > threshold {
+            // Half the level window is the uncertainty of `lastActive`, as in `closeRemote`.
+            if t - lastActive >= quietNeeded - 0.05 {
+                quietStretches.append((lastActive - 0.05, t))
+                quietStretches.removeAll { t - $0.end > 8 }
+            }
+            lastActive = max(lastActive, t)
+        }
         return advance(to: t)
     }
 
@@ -480,7 +507,12 @@ public actor TurnEngine {
         if fragment { T = max(T, Double(config.fragmentHoldMs) / 1000) }
         let textDue = (isRemote ? t.lastChange : max(t.lastChange, t.lastResult)) + T
         guard isRemote, levelsSeen, lastActive.isFinite, lastActive >= t.startedAt - 3 else { return textDue }
-        let cap = t.lastChange + (fragment ? T : 0) + max(T, Double(config.audioWaitCapMs) / 1000)
+        var cap = t.lastChange + (fragment ? T : 0) + max(T, Double(config.audioWaitCapMs) / 1000)
+        // Judged by where the audio stood when the cap ran out, not by the clock: once extended, a turn stays extended, and the
+        // quiet that follows closes it the ordinary way.
+        if config.capWaitsForSpeech, lastActive >= cap - Double(config.remoteActiveMs) / 1000 {
+            cap += Double(max(0, config.speakingCapMs - config.audioWaitCapMs)) / 1000
+        }
         let caughtUp = t.audioEnd >= lastActive - 0.05 || t.lastResult >= lastActive + Double(config.recognizerSettleMs) / 1000
         var due = lastActive + (caughtUp ? T : max(T, Double(config.recognizerCatchUpMs) / 1000))
         due = max(due, t.lastChange + Double(config.burstSettleMs) / 1000)
@@ -503,6 +535,7 @@ public actor TurnEngine {
             var t = Turn(id: "r\(remoteCount)", startedAt: now, lastChange: now, lastResult: now)
             // The owner is still talking, or stopped a moment ago: this question follows his speech.
             t.followsMe = remoteSinceMe == 0 && (me != nil || lastMeEnd.map { now - $0 <= config.meFollowSeconds } == true)
+            if let mine = me?.id ?? lastMe?.id, mine != answeredMe { t.answersMe = mine }
             if let p = stripped { t.stripPrefix = p.tokens; t.stripBelow = p.below }
             t.continues = continuation(startingAt: start)
             remote = t
@@ -514,7 +547,8 @@ public actor TurnEngine {
         let gapNeeded = Double(isFragment(turn) ? max(config.newTurnSilenceMs, config.fragmentHoldMs) : config.newTurnSilenceMs) / 1000
         if !turn.segments.isEmpty, config.newTurnSilenceMs > 0,
            start - turn.audioEnd >= gapNeeded,
-           !turn.segments.contains(where: { Self.replaces($0, start: start, end: end) }) {
+           !turn.segments.contains(where: { Self.replaces($0, start: start, end: end) }),
+           !config.gapNeedsQuiet || gapWasQuiet(from: turn.audioEnd, to: start) {
             out += closeRemote(at: now, reason: .gap)
             remoteCount += 1
             var t = Turn(id: "r\(remoteCount)", startedAt: now, lastChange: now, lastResult: now)
@@ -524,6 +558,15 @@ public actor TurnEngine {
             turn = t
         }
         return out + applyRemote(&turn, start: start, end: end, body: body, e: e)
+    }
+
+    private var quietNeeded: Double { Double(config.newTurnSilenceMs) / 1000 }
+
+    /// Was the remote audio quiet for `newTurnSilenceMs` between the last word of a turn and the next one? A token gap of
+    /// `gapWithoutQuietMs` counts without it, and so does any gap when there are no levels to ask.
+    private func gapWasQuiet(from end: Double, to start: Double) -> Bool {
+        guard levelsSeen, start - end < Double(config.gapWithoutQuietMs) / 1000 else { return true }
+        return (quietStretches + [(lastActive - 0.05, now)]).contains { min($0.end, start) - max($0.start, end) >= quietNeeded - 0.001 }
     }
 
     /// What a recognizer result adds beyond the words of the channel's last closed turn (`stripRepeated`).
@@ -672,6 +715,7 @@ public actor TurnEngine {
         // Nothing but fillers: not worth a model call.
         if tokens.isEmpty || Cues.isOnlyHesitation(turn.text, lang: config.lang) { return [] }
         remoteSinceMe += 1
+        if let mine = turn.answersMe { answeredMe = mine }
         let turnLanguage = turnLang(turn.text)
         let who = classify(turn, lang: turnLanguage)
         // The recognizer's range ends at its last token, up to half a second before the sound ended. Half the 100 ms
@@ -734,8 +778,11 @@ public actor TurnEngine {
     ///
     /// A turn the owner closed (`me`, `me_hold`) that still reads as unfinished was cut off by the interruption: it stays a
     /// fragment whatever its length (`Cues.kind` labels a long unfinished turn by its cue, because the endpoint finished it).
+    ///
+    /// A "yes" right after the owner asked something is her answer, not an acknowledgement: a statement.
     private func remoteKind(_ turn: Turn, lang: String, closedBy reason: TurnCloseReason) -> TurnKind {
-        if reason == .me || reason == .meHold,
+        if answersOwnerQuestion(turn), Cues.isAcknowledgement(turn.text, lang: lang) { return .statement }
+        if reason == .me || reason == .meHold, !Cues.isCompleteYouQuestion(turn.text, lang: lang),
            Cues.isFragment(turn.text, lang: lang, minWords: config.minTurnWords) { return .fragment }
         let kind = Cues.kind(of: turn.text, lang: lang, minWords: config.minTurnWords, terms: terms)
         guard config.roomMode else { return kind }
@@ -745,6 +792,17 @@ public actor TurnEngine {
             if kind == .question, !roomAutoAllows(turn.text, lang: lang) { return .statement }
             return kind
         }
+    }
+
+    /// The owner's turn right before this one was a question. It may still be open: his endpoint is longer than her "yes".
+    private func answersOwnerQuestion(_ turn: Turn) -> Bool {
+        guard !config.roomMode, let id = turn.answersMe else { return false }
+        if let m = me, m.id == id { return asks(m.text) }
+        return lastMe?.id == id && lastMe?.asked == true
+    }
+
+    private func asks(_ text: String) -> Bool {
+        Cues.kind(of: text, lang: turnLang(text), minWords: config.minTurnWords, terms: terms) == .question
     }
 
     // MARK: me channel
@@ -839,6 +897,7 @@ public actor TurnEngine {
         remoteCloseHeldSince = nil
         remoteCloseDeferred = false
         lastMeEnd = turn.lastChange
+        lastMe = (turn.id, asks(turn.text))
         remoteSinceMe = 0
         let tokens = Text.tokens(turn.text, lang: config.lang)
         // As `closeRemote`: the words the turn stripped stay in front, so a chain of me turns cut from one cumulative

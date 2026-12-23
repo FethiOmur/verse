@@ -411,8 +411,44 @@ public enum Cues {
     /// with") was finished by the endpoint anyway: it is a question with a cue, else a statement for the brain's probe.
     static let maxFragmentWords = 6
 
-    /// English backchannel words; with hesitations ("mm-hm" is "mm" + "hm", "uh-huh" is "uh" + "huh") a turn made only of
-    /// these acknowledges and asks nothing ("yep yep yep").
+    /// The acknowledgements of each language, words and short phrases: a turn made only of these says "I heard you" and wants
+    /// nothing ("sì, certo", "tamam, anladım"). One list per language; they label turns (`ack` on the wire) and never move a
+    /// turn boundary. "No" is not here: it is an answer.
+    private static let acknowledgements: [String: Set<String>] = [
+        "en": ["yes", "yeah", "yep", "yup", "okay", "ok", "right", "mhm", "huh", "hm", "hmm", "mm", "mmm", "sure", "exactly", "perfect",
+               "great", "good", "nice", "cool", "alright", "absolutely", "definitely", "correct", "understood", "true",
+               "of course", "i see", "got it", "all right", "makes sense", "that makes sense", "that's right", "sounds good"],
+        "it": ["sì", "si", "okay", "ok", "mhm", "hmm", "mmm", "certo", "certamente", "esatto", "esattamente", "giusto", "perfetto", "bene",
+               "benissimo", "ottimo", "capito", "capisco", "chiaro", "d'accordo", "già", "infatti", "assolutamente", "va bene", "ho capito",
+               "tutto chiaro"],
+        "tr": ["evet", "tamam", "tamamdır", "okey", "ok", "hmm", "mhm", "hı", "hıhı", "peki", "olur", "doğru", "aynen", "aynen öyle", "tabii",
+               "tabi", "tabii ki", "elbette", "kesinlikle", "anladım", "anlıyorum", "güzel", "harika", "süper", "çok iyi", "çok güzel"],
+    ]
+
+    /// True when the text is nothing but acknowledgements (fillers between them do not count). "Okay?" asks, so a closing "?"
+    /// is never one, and neither is a lone filler ("um").
+    public static func isAcknowledgement(_ text: String, lang: String = "en") -> Bool {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") else { return false }
+        let list = acknowledgements[lang] ?? acknowledgements["en"]!
+        let t = Text.tokens(text, lang: lang)
+        var i = 0
+        var found = false
+        while i < t.count {
+            // The longest phrase first: "that makes sense" before "that".
+            if let n = (1...3).reversed().first(where: { i + $0 <= t.count && list.contains(t[i..<(i + $0)].joined(separator: " ")) }) {
+                found = true
+                i += n
+            } else if isHesitation(t[i], lang: lang) {
+                i += 1
+            } else {
+                return false
+            }
+        }
+        return found
+    }
+
+    /// The English words the turn boundaries go by: an owner result made only of these (and hesitations: "mm-hm" is "mm" + "hm")
+    /// does not take the floor. Not `acknowledgements`: a longer list here would move where turns end.
     private static let enBackchannel: Set<String> = ["yes", "yeah", "yep", "yup", "okay", "ok", "right", "mhm", "huh"]
 
     static func isBackchannelOnly(_ text: String, lang: String) -> Bool {
@@ -421,12 +457,21 @@ public enum Cues {
         return !t.isEmpty && t.allSatisfy { enBackchannel.contains($0) || isHesitation($0, lang: lang) }
     }
 
-    /// The kind of a finished turn: fragment (a backchannel-only English turn, or a turn of at most `maxFragmentWords` words
+    /// The three-word questions that end in "you" and are complete ("How are you", "What about you"). Every other short turn
+    /// ending in "you" is cut off ("Where do you", "What are you").
+    private static let completeYouQuestions: Set<String> = ["how are you", "where are you", "who are you", "what about you", "how about you"]
+
+    static func isCompleteYouQuestion(_ text: String, lang: String) -> Bool {
+        lang == "en" && completeYouQuestions.contains(Text.tokens(text, lang: lang).joined(separator: " "))
+    }
+
+    /// The kind of a finished turn: fragment (a turn of nothing but acknowledgements, or a turn of at most `maxFragmentWords` words
     /// that `isFragment` calls unfinished), question (a question cue or a closing "?"), or statement.
     /// A turn shorter than `minWords` is still a question when it is a complete short question (`isShortQuestion`).
     /// Only the kind changes: `isFragment` (and with it the endpoint hold) is the same as before.
     public static func kind(of text: String, lang: String = "en", minWords: Int = 3, terms: SessionTerms? = nil) -> TurnKind {
-        if isBackchannelOnly(text, lang: lang) { return .fragment }
+        if isBackchannelOnly(text, lang: lang) || isAcknowledgement(text, lang: lang) { return .fragment }
+        if isCompleteYouQuestion(text, lang: lang) { return .question }
         if isFragment(text, lang: lang, minWords: minWords), Text.tokens(text, lang: lang).count <= maxFragmentWords {
             return isShortQuestion(text, lang: lang, minWords: minWords, terms: terms) ? .question : .fragment
         }

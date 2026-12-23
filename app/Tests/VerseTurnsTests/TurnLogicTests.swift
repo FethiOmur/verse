@@ -5,6 +5,63 @@ import XCTest
 
 final class TurnLogicTests: XCTestCase {
 
+    // MARK: acknowledgements
+
+    private func acks(_ out: [TurnEngine.Timed]) -> [Bool] {
+        out.compactMap {
+            guard case .turn = $0.event else { return nil }
+            return JSONValue.decodeObject($0.event.jsonLine(lang: $0.lang))?["ack"] == .bool(true)
+        }
+    }
+
+    /// "Yes" after her own talk only says she listens; after his question it is the answer, also when his turn is still open
+    /// (his endpoint is the longer one). A second "yeah" after that answer is an acknowledgement again.
+    func testYesAfterTheOwnersQuestionIsAStatement() async {
+        for gap in [0.4, 6.0] {
+            let engine = TurnEngine(config: TurnConfig(), bank: .empty, facts: .empty)
+            var out = await engine.ingestTimed(ev("Can you send me the plan", at: 5.0, channel: .me, start: 3))
+            let t = 5.0 + gap
+            out += await engine.ingestTimed(ev("Yes of course", at: t, start: t - 0.3))
+            out += await engine.advance(to: t + 2)
+            out += await engine.ingestTimed(ev("Yeah", at: t + 4, start: t + 3.8))
+            out += await engine.advance(to: t + 6)
+            let hers = out.filter { if case .turn(_, .remote, _, _, _, _) = $0.event { return true } else { return false } }
+            XCTAssertEqual(hers.turnKinds, [.statement, .fragment], "gap \(gap)")
+            XCTAssertEqual(acks(hers), [false, true], "gap \(gap)")
+        }
+    }
+
+    /// She talks, he asks into it, she says "yes" before his turn has closed.
+    func testYesRightAfterAQuestionThatInterruptedHer() async {
+        let engine = TurnEngine(config: TurnConfig(), bank: .empty, facts: .empty)
+        var out = await engine.ingestTimed(ev("We could start with the pilot in March", at: 3.0, start: 1))
+        out += await engine.ingestTimed(ev("Can you send me the plan", at: 3.3, channel: .me, start: 3.1))
+        out += await engine.ingestTimed(ev("Yes", at: 4.0, start: 3.8))
+        out += await engine.advance(to: 7)
+        XCTAssertEqual(out.turnFields.filter { $0.speaker == .remote }.map(\.closedBy), [.me, .quiet])
+        XCTAssertEqual(out.filter { $0.event.turnID == "r2" }.turnKinds, [.statement])
+    }
+
+    func testYesAfterTheOwnersStatementIsAnAcknowledgement() async {
+        let engine = TurnEngine(config: TurnConfig(), bank: .empty, facts: .empty)
+        _ = await engine.ingestTimed(ev("We shipped it in March", at: 5.0, channel: .me, start: 3))
+        _ = await engine.advance(to: 7)
+        _ = await engine.ingestTimed(ev("Yes of course", at: 7.4, start: 7.1))
+        let out = await engine.advance(to: 9)
+        XCTAssertEqual(out.turnKinds, [.fragment])
+        XCTAssertEqual(acks(out), [true])
+    }
+
+    /// The label moves no boundary: a longer acknowledgement ("of course") from the owner still ends her turn, and an Italian one too.
+    func testTheAcknowledgementListDoesNotDecideWhoHasTheFloor() async {
+        for (lang, text) in [("en", "of course"), ("it", "sì certo")] {
+            let engine = TurnEngine(config: TurnConfig(lang: lang), bank: .empty, facts: .empty)
+            _ = await engine.ingestTimed(ev("Lantern 42", at: 2.0, start: 0))
+            let out = await engine.ingestTimed(ev(text, at: 2.2, channel: .me, start: 2.1))
+            XCTAssertEqual(out.turnFields.map(\.closedBy), [.me], text)
+        }
+    }
+
     // MARK: cues
 
     func testCueEnglish() {

@@ -43,6 +43,22 @@ final class ShortQuestionTests: XCTestCase {
         XCTAssertEqual(kind("Is it remote"), .question)   // three words: unchanged by this change
     }
 
+    func testCompleteQuestionsEndingInYou() {
+        for t in ["How are you", "Where are you", "What about you", "How about you."] { XCTAssertEqual(kind(t), .question, t) }
+        for t in ["What are you", "Why do you", "And you", "Tell you"] { XCTAssertEqual(kind(t), .fragment, t) }
+    }
+
+    /// The owner answers at once, so his "Fine" closes her turn: still a question. A cut-off one stays a fragment.
+    func testHowAreYouClosedByTheOwnersAnswerIsAQuestion() async {
+        for (text, want) in [("How are you", TurnKind.question), ("Where do you", .fragment)] {
+            let engine = TurnEngine(config: TurnConfig(), bank: .empty, facts: .empty)
+            _ = await engine.ingestTimed(ev(text, at: 10.0, start: 9))
+            let out = await engine.ingestTimed(ev("Fine thanks a lot", at: 10.6, channel: .me, start: 10.2))
+            XCTAssertEqual(out.turnFields.first?.closedBy, .me)
+            XCTAssertEqual(out.turnKinds, [want], text)
+        }
+    }
+
     // MARK: cut-off and non-questions stay fragments
 
     func testWhereDoYouIsAFragment() {
@@ -109,6 +125,17 @@ final class ShortQuestionTests: XCTestCase {
         let due = await engine.advance(to: 11.25)
         XCTAssertEqual(due.turns.first?.at ?? 0, 11.2, accuracy: 0.05)
         XCTAssertEqual(due.turns.first?.text, "Why Halden")
+        XCTAssertEqual(due.turnKinds, [.question])
+    }
+
+    /// "How are you" is a question now, and the hold is the same: "How are you" + a breath + "finding the new office" is one turn.
+    func testHowAreYouKeepsTheFragmentHold() async {
+        let engine = TurnEngine(config: TurnConfig(), bank: .empty, facts: .empty)
+        _ = await engine.ingestTimed(ev("How are you", at: 10.0, start: 9))
+        let early = await engine.advance(to: 11.1)
+        XCTAssertTrue(early.turns.isEmpty)
+        let due = await engine.advance(to: 11.25)
+        XCTAssertEqual(due.turns.first?.at ?? 0, 11.2, accuracy: 0.05)
         XCTAssertEqual(due.turnKinds, [.question])
     }
 
