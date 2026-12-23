@@ -209,8 +209,8 @@ final class MeModelTests: XCTestCase {
         XCTAssertEqual(m.missingIdentity, [.residence, .job, .studies, .experience], "unknown is not a value")
         XCTAssertEqual(m.identity(.languages)?.value, "Portuguese native, English C1")
         let text = try String(contentsOf: dir.appendingPathComponent("me.md"), encoding: .utf8)
-        let head = "## WHO I AM\n[m081] Name: Dana | owner 2026-10-17\n[m084] Languages: Portuguese native, English C1 | owner 2026-10-17\n"
-            + "[m085] Current job: unknown | owner 2026-10-17\n[m001] "
+        let head = "## WHO I AM\n[m081] Name: Dana | owner:2026-10-17\n[m084] Languages: Portuguese native, English C1 | owner:2026-10-17\n"
+            + "[m085] Current job: unknown | owner:2026-10-17\n[m001] "
         XCTAssertTrue(text.hasPrefix(head), "first in the file, in the card's order")
         XCTAssertEqual(text.replacingOccurrences(of: head, with: "## WHO I AM\n[m001] "), Self.meMD, "nothing else changes")
         XCTAssertNil(m.setIdentity(.languages, to: " ").failure)
@@ -246,7 +246,7 @@ final class MeModelTests: XCTestCase {
         XCTAssertNil(later.confirmIdentity().failure)
         XCTAssertFalse(later.identityCheckDue)
         XCTAssertEqual(later.identity(.job)?.value, "Engineer at Larkspur Health")
-        XCTAssertTrue(try String(contentsOf: dir.appendingPathComponent("me.md"), encoding: .utf8).contains("| owner 2026-11-20\n"))
+        XCTAssertTrue(try String(contentsOf: dir.appendingPathComponent("me.md"), encoding: .utf8).contains("| owner:2026-11-20\n"))
     }
 
     func testALineUnderLookingForIsHisOwn() throws {
@@ -268,6 +268,20 @@ final class MeModelTests: XCTestCase {
         }
         XCTAssertEqual(IdentityField.allCases.map(\.rawValue), try labels("IDENTITY_LABELS"))
         XCTAssertEqual(IdentityField.allCases.filter(\.isRequired).map(\.rawValue), try labels("REQUIRED_IDENTITY"))
+    }
+
+    /// The persona review counts a line's text as confirmed facts and strips its source by this pattern: a source it does not know
+    /// would put the numbers of the date among them.
+    func testTheDatedSourceIsOneThePersonaReviewStrips() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../brain/verse_brain/persona/review.py")
+        let review = try String(contentsOf: file.standardizedFileURL, encoding: .utf8)
+        let start = try XCTUnwrap(review.range(of: "\n_PROVENANCE = re.compile(r\""))
+        let end = try XCTUnwrap(review.range(of: "\")", range: start.upperBound..<review.endIndex))
+        let m = model(try profile())
+        XCTAssertNil(m.setIdentity(.languages, to: "English C1").failure)
+        let source = try XCTUnwrap(m.lines(.who).first { $0.identity?.field == .languages }?.source)
+        XCTAssertNotNil(source.range(of: String(review[start.upperBound..<end.lowerBound]), options: .regularExpression), source)
+        XCTAssertNotNil(m.identity(.languages)?.confirmed, "and the page still reads the day from it")
     }
 
     // MARK: sources

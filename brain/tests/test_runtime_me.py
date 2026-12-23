@@ -16,11 +16,13 @@ from pathlib import Path
 import pytest
 from test_runtime_helpers import FIX, exchange, rolling_calls, run, settle, turn  # noqa: F401
 
+from verse_brain.persona.extract import Confirmed
+from verse_brain.persona.review import SourceBook
 from verse_brain.runtime.embed import PREFIX
 from verse_brain.runtime.engine import Brain
 from verse_brain.runtime.fake import FakeTransport, default_responder
-from verse_brain.runtime.me import (IDENTITY_HEADING, IDENTITY_LABELS, REQUIRED_IDENTITY, Chunk, Hit, conflicts, load_me, missing_identity,
-                                    model_sha, priorities_first, select_hits, write_emb)
+from verse_brain.runtime.me import (IDENTITY_HEADING, IDENTITY_LABELS, REQUIRED_IDENTITY, Chunk, Hit, conflicts, identity_entry, load_me,
+                                    missing_identity, model_sha, priorities_first, select_hits, write_emb)
 from verse_brain.runtime.prompt import NO_PACK_LINE, PRIORITIES_HEADING, render_about_block
 from verse_brain.runtime.protocol import ListEmitter
 from verse_brain.runtime.settings import Config
@@ -238,18 +240,27 @@ def test_style_guide_goes_into_the_block_only_when_the_pack_has_none(tmp_path):
 def test_the_identity_card_leads_the_about_block_even_before_his_notes(tmp_path):
     d = profile_copy(tmp_path)
     core = (d / "me.md").read_text(encoding="utf-8").replace(
-        "## WHO I AM\n", "## WHO I AM\n[m085] Current job: Engineer at Larkspur Health | alex-rivera 2026-10-16\n"
+        "## WHO I AM\n", "## WHO I AM\n[m085] Current job: Engineer at Larkspur Health | alex-rivera:2026-10-16\n"
         "[m092] Countries visited: unknown | alex-rivera\n[m001] Languages: a generated line | file:dana_profile.md#L3\n").rstrip()
     core = core.replace("## EXPERIENCE\n", "Languages: Portuguese native, English C1\n## EXPERIENCE\n", 1)   # typed by hand, without an id
     (d / "me.md").write_text(core + "\n[m701] Lead with Harbor Ledger. | alex-rivera\n", encoding="utf-8")
     body = load_me(me_spec(d)).about_block("").split("\n\n", 1)[1].splitlines()
     assert body[:3] == [IDENTITY_HEADING, "Languages: Portuguese native, English C1",
-                        "[m085] Current job: Engineer at Larkspur Health | alex-rivera 2026-10-16"]
+                        "[m085] Current job: Engineer at Larkspur Health | alex-rivera:2026-10-16"]
     assert body[4] == PRIORITIES_HEADING and "Lead with Harbor Ledger" in body[5] and body[7] == "## WHO I AM"
     text = "\n".join(body)
     assert text.count("Portuguese native") == text.count("Larkspur Health | alex-rivera") == 1
     assert "Countries visited" not in text                   # an unknown value is not told to the model
     assert "a generated line" in text[text.index("## WHO I AM"):]
+
+
+def test_the_day_he_confirmed_a_card_line_is_not_a_fact_about_him():
+    line = "[m084] Languages: Portuguese native, English C1 | alex-rivera:2026-12-23"
+    assert identity_entry(line) == ("Languages", "Portuguese native, English C1")
+    book = SourceBook.build(["## WHO I AM\n" + line])
+    assert book.lines == {"m084": "Languages: Portuguese native, English C1"}
+    facts = Confirmed(list(book.lines.values()))             # what an improved answer's numbers are checked against
+    assert not any(facts.has_numbers(s) for s in ("I led 12 engineers", "23 clients", "in 2026"))
 
 
 def test_a_profile_without_a_card_loads_as_before_and_names_what_is_missing():

@@ -68,7 +68,7 @@ public enum MeSection: CaseIterable, Sendable, RawRepresentable {
 }
 
 /// The identity card: the basics about him that every call gets first (brain: `IDENTITY_LABELS` in runtime/me.py, the same labels in
-/// the same order). Only he writes them, as `[m084] Languages: … | <owner tag> 2026-10-16` lines at the top of WHO I AM, so no rebuild
+/// the same order). Only he writes them, as `[m084] Languages: … | <owner tag>:2026-10-16` lines at the top of WHO I AM, so no rebuild
 /// removes or invents one. Pay and prices are not fields: the card also goes into calls with his employer.
 public enum IdentityField: String, CaseIterable, Sendable {
     // The raw value is the label in `me.md`.
@@ -156,7 +156,7 @@ public struct MeLine: Identifiable, Equatable, Sendable {
     /// The identity field this line fills (the brain's `identity_entry`): a line he wrote under WHO I AM that starts with one of the
     /// labels. A generated line never counts. A value that says it is not known is "".
     var identity: (field: IdentityField, value: String)? {
-        let author = source.split(separator: " ").first.map(String.init) ?? ""
+        let author = source.split(separator: ":").first.map(String.init) ?? ""
         guard section == .who, author.isEmpty || author == OwnerProfile.current.sourceTag else { return nil }
         let body = fields.joined(separator: " | ")
         guard let colon = body.firstIndex(of: ":") else { return nil }
@@ -595,7 +595,7 @@ public final class MeModel: ObservableObject {
     public func identity(_ field: IdentityField) -> IdentityEntry? {
         for line in sections[.who] ?? [] {
             guard let i = line.identity, i.field == field, !i.value.isEmpty else { continue }
-            return IdentityEntry(value: i.value, confirmed: line.source.split(separator: " ").dropFirst().first.flatMap { Self.day.date(from: String($0)) })
+            return IdentityEntry(value: i.value, confirmed: line.source.split(separator: ":").dropFirst().first.flatMap { Self.day.date(from: String($0)) })
         }
         return nil
     }
@@ -624,7 +624,8 @@ public final class MeModel: ObservableObject {
     private func writeIdentity(_ values: [(IdentityField, String)]) -> Result<Void, EditError> {
         guard !isRunning else { return .failure(.busy) }
         guard hasProfile else { return .failure(.noProfile) }
-        let source = "\(OwnerProfile.current.sourceTag) \(Self.day.string(from: now()))"
+        // `tag:day`, one word like every other source: the persona review strips that form, so the date never counts as a fact of his.
+        let source = "\(OwnerProfile.current.sourceTag):\(Self.day.string(from: now()))"
         var all = sections
         for (field, text) in values {
             let clean = MeFile.oneLine(text).replacingOccurrences(of: " | ", with: " / ")

@@ -288,7 +288,7 @@ def test_a_full_build_moves_the_old_file_aside(tmp_path):
 
 
 # ---------------------------------------------------------------- the identity card
-CARD = ["[m084] Languages: Portuguese native, English C1 | alex-rivera 2026-10-16", "[m085] Current job: Engineer at Larkspur Health | alex-rivera 2026-10-16",
+CARD = ["[m084] Languages: Portuguese native, English C1 | alex-rivera:2026-10-16", "[m085] Current job: Engineer at Larkspur Health | alex-rivera:2026-10-16",
         "[m001] Home city: Lisbon | alex-rivera"]           # typed by hand on an id the model uses too
 
 

@@ -89,13 +89,13 @@ _LINE_ID = re.compile(r"^\[m\d{3}\]\s*")
 
 
 def identity_entry(line: str) -> tuple[str, str] | None:
-    """(label, value) of an identity line, `[m084] Languages: ... | <owner tag> 2026-10-16`; None for any other line of WHO I AM. Only a
+    """(label, value) of an identity line, `[m084] Languages: ... | <owner tag>:2026-10-16`; None for any other line of WHO I AM. Only a
     line he wrote counts (his source tag, or no source at all), so a generated line never passes for one he confirmed. A value
     that says it is not known is ""."""
     body, bar, src = _LINE_ID.sub("", line.strip()).rpartition(" | ")
     if not bar:
         body = src
-    elif src.strip().split(" ")[0] != OWNER.source_tag:
+    elif src.strip().split(":")[0] != OWNER.source_tag:
         return None
     label, colon, value = body.partition(":")
     name = next((x for x in IDENTITY_LABELS if x.casefold() == label.strip().casefold()), None)
